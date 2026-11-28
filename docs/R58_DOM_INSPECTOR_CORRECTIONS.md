@@ -29,6 +29,13 @@ scrolling region and wrapped labels, leaving a usable page reader. The owned
 Avalonia experience checks exercise this surface with script/source doubles.
 Those checks are not native WebView, screen-reader or provider acceptance.
 
+Visual review also checks effective label sizes, not merely the window's
+inherited font size. The inspector supplies its own scaled body-text resource
+and explicit tab labels. This keeps its requested scale coherent even when a
+fixture or caller has not changed the application's global text resources.
+Layout assertions alone previously missed the unscaled labels in the rendered
+200% fixture; the original screenshots remain qualification evidence.
+
 ## What a staging receipt establishes
 
 A successful receipt establishes immediate text readback from the observed page.
@@ -51,6 +58,22 @@ serialize all later requests behind an unbounded read. The socket tests prove
 that fixture behavior independently. They do not establish that this defect
 caused R57's original navigation timeout, or make WebView2 support an unavailable
 extension API.
+
+## Native lifetime evidence
+
+A later public Windows run reached the real application and passed the workspace
+and review/staging journeys, then observed process exit 70. Its UIA launch did
+not retain the exception category or causal operation. That failure remains
+open evidence under #152.
+
+The candidate selectively reuses the established #205 diagnostic source at
+`9a2787f77505e4e4d38100069071201ff8e56a21`. The UIA process has its own bounded,
+redacted failure receipt, lifetime guards and finite operation labels. Optional
+application lifecycle markers classify managed throw components without
+exporting raw exception messages or stacks. These observations help distinguish
+an observer fault from an application exit; they do not establish a cause or
+repair the native failure. The original exception and qualification failure
+remain intact, and the separate #205 branch is unchanged.
 
 ## Remaining product boundaries
 

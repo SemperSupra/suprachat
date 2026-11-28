@@ -3,6 +3,7 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -125,6 +126,25 @@ internal static class BrowserInspectorExperienceChecks
                     .Where(control => control is Button or CheckBox &&
                         AutomationProperties.GetAutomationId(control)?.StartsWith("Browser.Page", StringComparison.Ordinal) == true)
                     .ToArray();
+                // Check the effective font on realized text, not Window.FontSize:
+                // application styles and tab templates can override inheritance.
+                var commandLabels = commandControls.SelectMany(control => control.GetVisualDescendants().OfType<TextBlock>()).ToArray();
+                var notices = scroll.GetVisualDescendants().OfType<TextBlock>().Except(commandLabels).ToArray();
+                var readerText = reader.GetVisualDescendants().OfType<TextPresenter>().ToArray();
+                var tabs = fixture.Inspector.GetVisualDescendants().OfType<TabItem>().ToArray();
+                check(commandLabels.Length == 7 && commandLabels.All(label => label.FontSize == 14 * scale),
+                    $"inspector_owned_text_command_labels_apply_scale_{tag}");
+                check(notices.Length >= 3 && notices.All(notice => notice.FontSize == 14 * scale),
+                    $"inspector_owned_text_help_and_both_statuses_apply_scale_{tag}");
+                check(readerText.Length == 1 && readerText[0].FontSize == 14 * scale,
+                    $"inspector_owned_text_realized_reader_applies_scale_{tag}");
+                check(tabs.Length == 3 && tabs.All(tab => tab.Header is TextBlock label &&
+                    label.FontSize == 14 * scale && tab.GetVisualDescendants().Contains(label)),
+                    $"inspector_owned_text_all_realized_tab_labels_apply_scale_{tag}");
+                check(tabs.Length == 3 && tabs.All(tab => tab.Header is TextBlock label &&
+                    label.Bounds.Width > 0 && label.Bounds.Height > 0 && Fits(label, tab) &&
+                    Fits(tab, fixture.Inspector) && !string.IsNullOrWhiteSpace(AutomationProperties.GetName(tab))),
+                    $"inspector_owned_layout_all_tab_labels_fit_and_are_named_{tag}");
                 check(reader.Bounds.Height >= 70 && reader.Bounds.Width >= 220 &&
                     Fits(reader, fixture.Inspector), $"inspector_owned_layout_reader_usable_{tag}");
                 check(commandControls.Length >= 7 && commandControls.All(control =>
@@ -147,12 +167,12 @@ internal static class BrowserInspectorExperienceChecks
         }
     }
 
-    private static bool Fits(Control control, Window window)
+    private static bool Fits(Control control, Control container)
     {
-        var point = control.TranslatePoint(default, window);
+        var point = control.TranslatePoint(default, container);
         return point is { } p && p.X >= -1 && p.Y >= -1 &&
-            p.X + control.Bounds.Width <= window.Bounds.Width + 1 &&
-            p.Y + control.Bounds.Height <= window.Bounds.Height + 1;
+            p.X + control.Bounds.Width <= container.Bounds.Width + 1 &&
+            p.Y + control.Bounds.Height <= container.Bounds.Height + 1;
     }
 
     private static void Complete(Task task, Fixture fixture)

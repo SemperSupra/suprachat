@@ -57,6 +57,9 @@ internal sealed class BrowserPageInspector : Window
         Width = Math.Min(940 * scale, Math.Max(360, owner.Bounds.Width - 24));
         Height = Math.Min(700 * scale, Math.Max(420, owner.Bounds.Height - 24));
         MinWidth = 340; MinHeight = 340; CanResize = true; FontSize = 14 * scale;
+        // App text styles override inherited Window.FontSize. Keep this window's
+        // requested scale local, including when its owner has different resources.
+        Resources["TextBodySize"] = FontSize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         AutomationProperties.SetAutomationId(this, "Browser.PageInspector");
         var refresh = new Button { Content = "Refresh" };
@@ -100,11 +103,23 @@ internal sealed class BrowserPageInspector : Window
         {
             Items =
             {
-                new TabItem { Header = "Page", Content = _page },
-                new TabItem { Header = "DOM", Content = _dom },
-                new TabItem { Header = "Changes", Content = _drift }
+                ReaderTab("Page", _page),
+                ReaderTab("DOM", _dom),
+                ReaderTab("Changes", _drift)
             }
         };
+        TabItem ReaderTab(string label, TextBox reader)
+        {
+            // The theme gives string tab headers a fixed 24px font. Body-sized
+            // labels scale with the inspector and keep all three tabs in reach.
+            var tab = new TabItem
+            {
+                Header = new TextBlock { Text = label, FontSize = FontSize, TextWrapping = TextWrapping.Wrap },
+                Content = reader, Padding = new Thickness(6, 4)
+            };
+            AutomationProperties.SetName(tab, label);
+            return tab;
+        }
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Margin = new Thickness(14), RowSpacing = 10 };
         var headerScroll = new ScrollViewer { Content = header,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
