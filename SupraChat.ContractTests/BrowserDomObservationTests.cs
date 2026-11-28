@@ -125,7 +125,61 @@ public static class BrowserDomObservationTests
         automationFixture.BeginDocument(new Uri("http://127.0.0.1:8080/"));
         Require(automationFixture.EvidenceKind == "SYNTHETIC_BROWSER_FIXTURE" && !automationFixture.IsConnected,
             "A separate automation fixture remains explicitly synthetic.");
+        VerifyExtendedObservation();
         return Task.CompletedTask;
+    }
+
+    private static void VerifyExtendedObservation()
+    {
+        var observer = new BrowserDomObservation(Guid.NewGuid());
+        observer.BeginDocument(Source);
+        var initial = Snapshot(observer, 1) with
+        {
+            Nodes = [Snapshot(observer, 1).Nodes[0] with { Identity = "n1", ParentIdentity = "n9",
+                Layout = new(10, 20, 100, 40, true, false) }],
+            DocumentState = new("complete", "visible", true, 1280, 720, "n1"),
+            FrameCount = 1, AccessibleFrameCount = 1, OpenShadowRootCount = 1,
+            Frames = [new("n10", "SAME_ORIGIN_OBSERVED", "n11", "complete")],
+            ShadowRoots = [new("n12", true, "OPEN")]
+        };
+        Require(observer.TryAccept(Serialize(initial), Source, out _), "Extended observation is accepted with bounded, content-free fields.");
+        var inserted = initial with { Revision = 2, Nodes = [
+            initial.Nodes[0] with { Key = "d/0", Identity = "n2", Tag = "label", Role = "", Layout = new(10, 10, 100, 10, true, false) },
+            initial.Nodes[0] with { Key = "d/1" }] };
+        Require(observer.TryAccept(Serialize(inserted), Source, out _) && observer.Drift is
+            { Correspondence: "DOCUMENT_OBJECT_IDENTITY", AddedNodes: 1, RemovedNodes: 0, ChangedNodes: 0, MovedNodes: 1 },
+            "Sibling insertion preserves actual object identity instead of relabeling an unchanged element as a different object.");
+        var layout = inserted with { Revision = 3, Nodes = [inserted.Nodes[0], inserted.Nodes[1] with
+            { Layout = inserted.Nodes[1].Layout! with { Y = 50 } }] };
+        Require(observer.TryAccept(Serialize(layout), Source, out _) && observer.Drift is
+            { StructuralChanged: false, LayoutChangedNodes: 1, LifecycleChanged: false, FrameDocumentsChanged: false, ShadowRootsChanged: false },
+            "Geometry drift is distinct from semantic structure and document lifecycle.");
+        var navigation = layout with { Revision = 4, Frames = [new("n10", "SAME_ORIGIN_OBSERVED", "n13", "complete")],
+            DocumentState = layout.DocumentState! with { ViewportWidth = 900 } };
+        Require(observer.TryAccept(Serialize(navigation), Source, out _) && observer.Drift is
+            { FrameDocumentsChanged: true, LifecycleChanged: true, StructuralChanged: false },
+            "An unchanged iframe host can contain a replaced document, and viewport state is independently observable.");
+        foreach (var mutation in new Action<JsonObject>[]
+        {
+            obj => obj["nodes"]![0]!["identity"] = "private-id-or-url",
+            obj => obj["nodes"]![0]!["parentIdentity"] = null,
+            obj => obj["nodes"]![0]!["layout"]!["width"] = -1,
+            obj => obj["nodes"]![0]!["layout"]!["x"] = 16777217,
+            obj => obj["documentState"]!["visibilityState"] = "PRIVATE_CONTENT",
+            obj => obj["documentState"]!["viewportWidth"] = -1,
+            obj => obj["frames"]![0]!["state"] = "CROSS_ORIGIN_FULLY_READ",
+            obj => obj["frames"]![0]!["readyState"] = "PRIVATE_URL",
+            obj => obj["shadowRoots"]![0]!["mode"] = "CLOSED",
+            obj => obj["nodes"] = new JsonArray(JsonNode.Parse(Serialize(initial.Nodes[0])), JsonNode.Parse(Serialize(initial.Nodes[0] with { Key = "d/1" })))
+        })
+        {
+            var json = JsonSerializer.SerializeToNode(initial with { Revision = 5 }, Options)!.AsObject();
+            mutation(json);
+            Require(!observer.TryAccept(json.ToJsonString(), Source, out _), "Malformed layout/lifecycle and duplicated object identity cannot enter a structural export.");
+        }
+        Require(observer.TryAccept(Serialize(Snapshot(observer, 6)), Source, out _) && observer.Drift is
+            { Correspondence: "TRAVERSAL_PATH", LayoutChangedNodes: null, LifecycleChanged: null, FrameDocumentsChanged: null },
+            "Older v1 snapshots remain readable and missing extended evidence is unknown.");
     }
 
     private static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);

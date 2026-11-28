@@ -78,6 +78,7 @@ internal static class Program
         Flush();
         WorkbenchExperienceChecks.Run(Check);
         LifetimeExperienceChecks.Run(Check);
+        BrowserInspectorExperienceChecks.Run(Check, output);
         Check(root.ItemCount == 5 && root.Items.Cast<TabItem>().All(item => AutomationProperties.GetAutomationId(item) != "Tab.Sessions"), "session_review_belongs_to_workspace");
         Check(root.Items.Cast<TabItem>().Any(item => AutomationProperties.GetAutomationId(item) == "Tab.Settings"), "settings_is_a_primary_destination");
 

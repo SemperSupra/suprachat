@@ -912,18 +912,19 @@ public partial class WorkbenchView : UserControl
         }
     }
 
-    private async Task W2PrepareAsync(string direction)
+    private async Task<string?> W2PrepareAsync(string direction, Func<bool>? sourceStillCurrent = null)
     {
         W2ClearReview();
         var selected = _selectedId;
         var generation = _draftGeneration;
         var selectionGeneration = _selectionGeneration;
         bool StillCurrent() => !_closed && !_selectionPending && selected is not null && selected == _selectedId &&
-            selected == _drafts.SelectedId && generation == _draftGeneration && selectionGeneration == _selectionGeneration;
+            selected == _drafts.SelectedId && generation == _draftGeneration && selectionGeneration == _selectionGeneration &&
+            (sourceStillCurrent?.Invoke() ?? true);
         if (!StillCurrent())
         {
             W2Status.Text = "Select an active session and wait for its drafts to load.";
-            return;
+            return null;
         }
         try
         {
@@ -932,10 +933,11 @@ public partial class WorkbenchView : UserControl
             if (TerminalTransferBridge.ContainsSensitiveTokens(sanitized))
                 sanitized = TerminalTransferBridge.RedactSensitiveTokens(sanitized);
             var review = await _drafts.PrepareAsync(selected!, direction, sanitized);
-            if (!StillCurrent() || review.SessionId != selected) return;
+            if (!StillCurrent() || review.SessionId != selected) return null;
             _w2ReviewId = review.ReviewId;
             W2ReviewOutput.Text = review.PreviewText;
             W2Status.Text = "Review the text, including any automatic redactions. This review is valid for two minutes and one use in the selected session. Nothing has been sent or run.";
+            return review.ReviewId;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
@@ -945,6 +947,7 @@ public partial class WorkbenchView : UserControl
         {
             if (StillCurrent()) W2Status.Text = "Could not contact the session owner. Your text is retained; reconnect and create a fresh review.";
         }
+        return null;
     }
 
     private async void W2ReviewToTerminal_Click(object? sender, RoutedEventArgs e) =>
@@ -1056,12 +1059,13 @@ public partial class WorkbenchView : UserControl
         return true;
     }
 
-    internal async Task<bool> ReviewObservedPageTextAsync(string text)
+    internal async Task<bool> ReviewObservedPageTextAsync(string text, Func<bool>? sourceStillCurrent = null)
     {
+        if (!(sourceStillCurrent?.Invoke() ?? true)) return false;
         if (!TryFillReviewInput(text)) return false;
         DraftReviewRequested?.Invoke();
-        await W2PrepareAsync("chat-to-terminal");
-        return _w2ReviewId is not null;
+        var reviewId = await W2PrepareAsync("chat-to-terminal", sourceStillCurrent);
+        return reviewId is not null && _w2ReviewId == reviewId && (sourceStillCurrent?.Invoke() ?? true);
     }
 
     internal BrowserPromptDraft? ReadPagePromptDraft()

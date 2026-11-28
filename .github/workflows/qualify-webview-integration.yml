@@ -29,6 +29,8 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Build public native environment and upstream fixture
         run: dotnet build SupraChat.WebViewIntegrationProbe/SupraChat.WebViewIntegrationProbe.csproj -c Release
+      - name: Regress idle speculative sockets and bounded fixture lifecycle
+        run: dotnet run --project SupraChat.WebViewIntegrationProbe/LoopbackChecks/LoopbackChecks.csproj -c Release
       - name: Acquire exact official upstream package
         shell: pwsh
         run: |
@@ -55,6 +57,8 @@ jobs:
           if (-not $observed.passed -or $observed.schema -ne 'suprachat-native-browser-integration/v1' -or
               -not $observed.gm_storage_readback -or -not $observed.gm_persistence_observed -or
               -not $observed.browser_process_exit_observed -or -not $observed.owned_files_removed -or
+              -not $observed.loopback_fixture.accept_loop_stopped -or -not $observed.loopback_fixture.owned_clients_drained -or
+              $observed.loopback_fixture.active_clients -ne 0 -or $observed.loopback_fixture.peak_active_clients -gt 8 -or
               $observed.mcp_qualified -or $observed.production_admitted) { throw 'Native receipt does not meet the declared synthetic scope.' }
       - name: Preserve bounded native receipt
         if: always()

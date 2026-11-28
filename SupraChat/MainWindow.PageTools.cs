@@ -13,6 +13,7 @@ public partial class MainWindow
         var inspector = new BrowserPageInspector(session.Settings.Id, session.Settings.Name, session.WebView,
             this, _accessibilityPreferences.InterfaceScale,
             () => !_applicationShutdownRequested && _pairedChatSessions.Contains(session) && !_closingWorkspaces.Contains(session.Settings.Id),
+            () => ReferenceEquals(_activeChatSession, session),
             session.Workbench.ReviewObservedPageTextAsync, session.Workbench.ReadPagePromptDraft);
         _pageInspectors.Add(session.Settings.Id, inspector);
         inspector.Closed += (_, _) => _pageInspectors.Remove(session.Settings.Id);
