@@ -5,7 +5,8 @@ namespace SupraChat.Core;
 internal sealed record PairedWorkspaceSettings(Guid Id, string Name, string? ProjectUrl = null,
     string? StartupDirectory = null, Dictionary<string, string>? EnvironmentOverrides = null,
     double ChatFraction = 0.7, bool ShowTerminal = true, bool StackPanes = false,
-    double StackedChatFraction = 0.58, string? DurableIssue = null);
+    double StackedChatFraction = 0.58, string? DurableIssue = null,
+    string? TerminalProfileId = null, string? TerminalSettingsPath = null);
 
 internal enum WorkspacePaneLayout { ChatOnly, TerminalOnly, SideBySide, Stacked }
 
@@ -124,7 +125,9 @@ public static class SavedWorkspaceInventory
                 project_pinned = PairedWorkspaceLayout.ProjectAddress(workspace.ProjectUrl) is not null,
                 durable_issue_configured = PairedWorkspaceLayout.IssueLocator(workspace.DurableIssue) is not null,
                 startup_directory_configured = !string.IsNullOrEmpty(workspace.StartupDirectory),
-                environment_overrides_configured = workspace.EnvironmentOverrides is { Count: > 0 }
+                environment_overrides_configured = workspace.EnvironmentOverrides is { Count: > 0 },
+                terminal_profile_selected = !string.IsNullOrEmpty(workspace.TerminalProfileId),
+                terminal_settings_file_selected = !string.IsNullOrEmpty(workspace.TerminalSettingsPath)
             }).ToArray()
         };
     }

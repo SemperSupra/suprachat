@@ -51,6 +51,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
+      AVALONIA_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       CODEX_TAG: rust-v0.159.3
       CODEX_VERSION: 0.159.3
 
@@ -79,6 +81,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Ledger draft contracts failed.' }
           dotnet run --project SupraChat.WorkbenchContractTests/SupraChat.WorkbenchContractTests.csproj -c Release --no-build -- --terminal-arguments
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic shell argument boundaries failed.' }
+          dotnet run --project SupraChat.WorkbenchContractTests/SupraChat.WorkbenchContractTests.csproj -c Release --no-build -- --terminal-profiles
+          if ($LASTEXITCODE -ne 0) { throw 'Terminal profile launch compatibility failed.' }
+
+      - name: Exercise actual interactive terminal history and completion
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          dotnet run --project SupraChat.WorkbenchContractTests/SupraChat.WorkbenchContractTests.csproj -c Release --no-build -- --interactive-terminal
+          if ($LASTEXITCODE -ne 0) { throw 'Actual ConPTY history, completion or environment checks failed.' }
 
       - name: Build automation and agent shell
         run: dotnet build SupraChat.Automation/SupraChat.Automation.csproj -c Release
