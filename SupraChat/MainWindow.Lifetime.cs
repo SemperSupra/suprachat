@@ -306,8 +306,12 @@ public partial class MainWindow
         _applicationShutdownRequested = true;
         try
         {
+            CloseBrowserExtensions();
             foreach (var session in _pairedChatSessions)
+            {
+                ClosePageInspector(session);
                 session.Workbench.CloseWorkspace();
+            }
             _windowsCompanionHotkey?.Dispose();
             _windowsCompanionHotkey = null;
             _trace.Dispose();

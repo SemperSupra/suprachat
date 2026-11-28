@@ -29,13 +29,16 @@ for executable in SupraChat SupraChat.Automation; do
   mv "$RESOURCES/$executable" "$MACOS/$executable"
 done
 
-for relative in .playwright runtime oracles docs build-info.json; do
+for relative in .playwright runtime oracles docs build-info.json libminipty_unix.dylib minipty_spawn_helper; do
   if [[ -e "$RESOURCES/$relative" ]]; then
     ln -s "../Resources/$relative" "$MACOS/$relative"
   fi
 done
 
 chmod +x "$MACOS/SupraChat" "$MACOS/SupraChat.Automation" "$RESOURCES/runtime/codex/codex"
+test -f "$RESOURCES/libminipty_unix.dylib"
+test -f "$RESOURCES/minipty_spawn_helper"
+chmod +x "$RESOURCES/minipty_spawn_helper"
 
 # Package lifecycle helpers before the outer app is sealed. The installer must
 # never add/remove files inside a signed app bundle after this point.

@@ -42,6 +42,12 @@
                       AutomationProperties.AutomationId="Terminal.DefaultSettings" />
             <MenuItem Header="Terminal profile details…" Click="ProfileDetails_Click"
                       AutomationProperties.AutomationId="Terminal.ProfileDetails" />
+            <MenuItem x:Name="RunProgramMenu" Header="Run a program…" Click="RunProgram_Click"
+                      AutomationProperties.AutomationId="Terminal.RunProgram"
+                      AutomationProperties.HelpText="Start a supported executable with explicit arguments in an interactive terminal." />
+            <MenuItem x:Name="ElevatedShellMenu" Header="Open elevated shell in a separate window" Click="ElevatedShell_Click"
+                      AutomationProperties.AutomationId="Terminal.ElevatedShell"
+                      AutomationProperties.HelpText="Request the selected shell through the operating system's normal elevation controls." />
             <Separator />
             <MenuItem Header="Focus terminal input" Click="FocusTerminal_Click"
                       AutomationProperties.AutomationId="Terminal.FocusInput"

@@ -1,5 +1,7 @@
 # Terminal and browser capabilities — 2026-11-28
 
+**Historical R56 snapshot.** The follow-on implementation and current boundaries are recorded in [R57 runtime and WebUI integration](R57_RUNTIME_AND_WEBUI_INTEGRATION.md). In particular, R57 adds POSIX PTYs, arbitrary-program launch, explicit OS elevation, an embedded DOM inspector, and an upstream Violentmonkey host path on Windows. Statements below describe the earlier candidate unless that guide says otherwise.
+
 This review starts from the exact product tree in draft [PR #210](https://github.com/SemperSupra/suprachat/pull/210), head `7bf5864e592b31d2ca60355070be1c5ac34e4d0c`. It distinguishes implemented product behavior, disconnected contract ports, synthetic qualification, and work that still needs native acceptance. The source in this candidate is reviewable implementation, not an installed release.
 
 Owning follow-on mission: [#211](https://github.com/SemperSupra/suprachat/issues/211). This candidate adds the terminal profile adapter and corrects browser capability reports while retaining the existing native acceptance gates.

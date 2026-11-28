@@ -26,6 +26,9 @@ public partial class InteractiveTerminalView
 
     private void InitializeProfiles()
     {
+        ChooseSettingsMenu.IsVisible = DefaultSettingsMenu.IsVisible = OperatingSystem.IsWindows();
+        ElevatedShellMenu.Header = OperatingSystem.IsWindows()
+            ? "Open elevated shell in a separate window" : "Start elevated shell";
         ShellChoice.SelectionChanged += ProfileSelectionChanged;
         TerminalView.Loaded += (_, _) =>
         {
@@ -51,6 +54,8 @@ public partial class InteractiveTerminalView
         ReloadProfilesMenu.IsEnabled = idle;
         ChooseSettingsMenu.IsEnabled = idle;
         DefaultSettingsMenu.IsEnabled = idle;
+        RunProgramMenu.IsEnabled = idle && _ready;
+        ElevatedShellMenu.IsEnabled = idle && ShellChoice.SelectedItem is TerminalLaunchProfile;
     }
 
     private void ShowProfileStatus()
@@ -193,10 +198,11 @@ public partial class InteractiveTerminalView
         var profile = ShellChoice.SelectedItem as TerminalLaunchProfile;
         var notes = (profile?.Notices ?? []).Concat(_profiles?.Notices ?? []);
         var details = $"Profile: {profile?.Name ?? "None selected"}\n" +
+            $"Executable: {profile?.Executable ?? "Unavailable"}\n" +
             $"Settings: {_profiles?.SettingsSource ?? "Not loaded"}\n" +
             (_settingsPath is null ? string.Empty : $"Selected settings file: {_settingsPath}\n") +
             $"Availability: {(profile?.Available == true ? "Available for the next shell" : profile?.UnavailableReason ?? "Choose a profile")}\n\n" +
-            "The shell runs as the same user and at the same elevation as SupraChat. It inherits SupraChat's environment, then applies supported profile and workspace overrides. Shell startup files, history and completion remain shell-owned.\n\n" +
+            "Ordinary sessions run as SupraChat's user and elevation. They inherit its environment, then apply profile and workspace overrides. Explicit elevated launches use normal Windows UAC in a separate window, or sudo inside the POSIX terminal; OS policy controls authorization and environment. Shell startup files, history and completion remain shell-owned.\n\n" +
             "An explicit workspace directory overrides the profile's starting directory. Existing shells keep their current settings. Windows Terminal appearance, actions, pane layouts and extension settings are not imported.\n\n" +
             string.Join("\n", notes.Select(notice => notice.Message));
         var text = new TextBox { Text = details, IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };

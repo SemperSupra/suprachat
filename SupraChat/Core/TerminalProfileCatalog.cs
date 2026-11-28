@@ -10,7 +10,11 @@ namespace SupraChat.Core;
 public sealed record TerminalProfileNotice(string Code, string Message);
 
 public sealed record TerminalLaunchSpec(string Executable, string Arguments, string Directory,
-    IReadOnlyDictionary<string, string?>? Environment);
+    IReadOnlyDictionary<string, string?>? Environment)
+{
+    [JsonIgnore] public IReadOnlyList<string>? ArgumentList { get; init; }
+    public bool RequiresExternalElevation { get; init; }
+}
 
 /// <summary>A launch choice, not a running shell. Sensitive launch strings are excluded from JSON discovery.</summary>
 public sealed record TerminalLaunchProfile(string Id, string Name, string Source, bool Imported,
@@ -20,22 +24,34 @@ public sealed record TerminalLaunchProfile(string Id, string Name, string Source
     [JsonIgnore] public string Arguments { get; init; } = string.Empty;
     [JsonIgnore] public string? StartingDirectory { get; init; }
     [JsonIgnore] public IReadOnlyDictionary<string, string?>? ProfileEnvironment { get; init; }
+    [JsonIgnore] public IReadOnlyList<string>? ArgumentList { get; init; }
+    public string Platform { get; init; } = "windows";
+    public bool RequiresElevation { get; init; }
+    public bool ElevationAvailable { get; init; }
     public bool StartingDirectoryConfigured => StartingDirectory is not null;
     public bool EnvironmentConfigured => ProfileEnvironment is { Count: > 0 };
 
     public TerminalLaunchSpec CreateLaunch(string? workspaceDirectory = null,
-        IReadOnlyDictionary<string, string>? environmentOverrides = null)
+        IReadOnlyDictionary<string, string>? environmentOverrides = null) =>
+        CreateLaunchForPlan(workspaceDirectory, environmentOverrides, elevated: false);
+
+    internal TerminalLaunchSpec CreateLaunchForPlan(string? workspaceDirectory,
+        IReadOnlyDictionary<string, string>? environmentOverrides, bool elevated)
     {
-        if (!Available || string.IsNullOrWhiteSpace(Executable))
+        if (RequiresElevation && !elevated)
+            throw new InvalidOperationException("This profile requires an explicit elevated launch.");
+        if ((!Available && !(elevated && ElevationAvailable)) || string.IsNullOrWhiteSpace(Executable))
             throw new InvalidOperationException(UnavailableReason ?? "This terminal profile is unavailable.");
         var directory = workspaceDirectory ?? StartingDirectory ?? System.IO.Directory.GetCurrentDirectory();
         if (!System.IO.Directory.Exists(directory))
             throw new InvalidOperationException("The selected terminal startup directory is unavailable. Update the workspace or Windows Terminal profile.");
-        var environment = ProfileEnvironment is null ? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
-            : new Dictionary<string, string?>(ProfileEnvironment, StringComparer.OrdinalIgnoreCase);
+        var comparer = Platform == "windows" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var environment = ProfileEnvironment is null ? new Dictionary<string, string?>(comparer)
+            : new Dictionary<string, string?>(ProfileEnvironment, comparer);
         if (environmentOverrides is not null)
             foreach (var (key, value) in environmentOverrides) environment[key] = value;
-        return new(Executable, Arguments, directory, environment.Count == 0 ? null : environment);
+        return new(Executable, Arguments, directory, environment.Count == 0 ? null : environment)
+        { ArgumentList = ArgumentList?.ToArray(), RequiresExternalElevation = elevated && Platform == "windows" };
     }
 
     public override string ToString() => Imported ? $"{Name} (Windows Terminal)" : Name;
@@ -44,7 +60,8 @@ public sealed record TerminalLaunchProfile(string Id, string Name, string Source
 /// <summary>
 /// Read-only adapter over installed shells and one Windows Terminal settings file.
 /// Discovery never starts a shell, WSL distribution, Windows Terminal, or a profile command.
-/// This imports launch behavior, not Terminal's renderer, actions, extensions or elevation.
+/// This imports launch behavior. Renderer settings and actions remain owned by each terminal;
+/// elevated profiles require a separately planned native authorization operation.
 /// </summary>
 public sealed class TerminalProfileCatalog
 {
@@ -62,9 +79,12 @@ public sealed class TerminalProfileCatalog
     public IReadOnlyList<TerminalProfileNotice> Notices { get; }
     public string SettingsSource { get; }
     public bool InteractiveSupported { get; }
+    public string Backend { get; }
+    public TerminalRuntimeSnapshot? Runtime { get; }
 
-    private TerminalProfileCatalog(IReadOnlyList<TerminalLaunchProfile> profiles,
-        IReadOnlyList<TerminalProfileNotice> notices, string settingsSource, bool supported, bool defaultProfileConfigured = false)
+    internal TerminalProfileCatalog(IReadOnlyList<TerminalLaunchProfile> profiles,
+        IReadOnlyList<TerminalProfileNotice> notices, string settingsSource, bool supported, bool defaultProfileConfigured = false,
+        string backend = "windows-conpty", TerminalRuntimeSnapshot? runtime = null)
     {
         Profiles = profiles;
         DefaultProfileId = profiles.FirstOrDefault(profile => profile.IsDefault)?.Id;
@@ -72,6 +92,8 @@ public sealed class TerminalProfileCatalog
         Notices = notices;
         SettingsSource = settingsSource;
         InteractiveSupported = supported;
+        Backend = backend;
+        Runtime = runtime;
     }
 
     public object Describe() => new
@@ -79,7 +101,8 @@ public sealed class TerminalProfileCatalog
         schema = Schema,
         scope = "read-only-launch-configuration",
         interactive_supported = InteractiveSupported,
-        backend = InteractiveSupported ? "windows-conpty" : "unavailable-on-this-platform",
+        backend = Backend,
+        runtime = Runtime,
         settings_source = SettingsSource,
         default_profile_id = DefaultProfileId,
         default_profile_configured = DefaultProfileConfigured,
@@ -87,7 +110,7 @@ public sealed class TerminalProfileCatalog
         notices = Notices,
         compatibility = "launch-settings-subset",
         environment = "SupraChat process environment, imported profile environment, then explicit workspace overrides; null profile values remove inherited variables; shell startup files may modify it",
-        permissions = "SupraChat process user and elevation; no automatic elevation",
+        permissions = "SupraChat process user and elevation; higher privileges require an explicit native UAC or sudo operation",
         history_and_completion = "provided by the selected interactive shell and its configuration",
         renderer_settings_imported = false,
         windows_terminal_settings_modified = false,
@@ -97,8 +120,7 @@ public sealed class TerminalProfileCatalog
     public static TerminalProfileCatalog Discover(string? settingsPath = null)
     {
         if (!OperatingSystem.IsWindows())
-            return new([], [new("PLATFORM_UNSUPPORTED", "Interactive terminal hosting currently requires Windows. Command mode is a separate, noninteractive runner.")],
-                "none", false);
+            return PosixShellDiscovery.Discover(settingsPath);
         var host = TerminalProfileDiscoveryHost.Native();
         var notices = new List<TerminalProfileNotice>();
         var source = "none";
@@ -220,7 +242,7 @@ public sealed class TerminalProfileCatalog
                     foreach (var profile in duplicate.ToArray())
                     {
                         var index = imported.IndexOf(profile);
-                        imported[index] = profile with { Available = false, UnavailableReason = "Duplicate Windows Terminal profile identity. Correct the settings file before launching." };
+                        imported[index] = profile with { Available = false, ElevationAvailable = false, UnavailableReason = "Duplicate Windows Terminal profile identity. Correct the settings file before launching." };
                     }
                 var matches = imported.Where(profile => profile.Id == $"{source}:{NormalizeIdentity(preferred)}" || profile.Name == preferred).ToArray();
                 if (matches.Length == 1)
@@ -257,7 +279,8 @@ public sealed class TerminalProfileCatalog
             if (index < 0) index = combined.FindIndex(profile => profile.Available);
             if (index >= 0) combined[index] = combined[index] with { IsDefault = true };
         }
-        return new(combined, notices, source, host.InteractiveSupported, defaultProfileConfigured);
+        return new(combined, notices, source, host.InteractiveSupported, defaultProfileConfigured,
+            "windows-conpty", OperatingSystem.IsWindows() ? InteractiveTerminalFactory.Observe() : null);
     }
 
     private static TerminalLaunchProfile ParseProfile(TerminalProfileDiscoveryHost host,
@@ -313,8 +336,8 @@ public sealed class TerminalProfileCatalog
         if (unsupported.Length > 0)
             notices.Add(new("PROFILE_SETTINGS_NOT_IMPORTED", "This profile also contains settings outside the supported launch subset."));
         string? refusal = null;
+        var requiresElevation = Flag("elevate");
         if (Flag("hidden")) refusal = "HIDDEN_PROFILE";
-        else if (Flag("elevate")) refusal = "This profile requests elevation. Open it in Windows Terminal; SupraChat does not elevate profiles automatically.";
         else if (disabled.Contains(generator)) refusal = "This profile's dynamic source is disabled in Windows Terminal settings.";
         else if (Flag("reloadEnvironmentVariables")) refusal = "This profile requests a fresh Windows environment. Use Windows Terminal; SupraChat inherits its process environment.";
         else if (fields.ContainsKey("connectionType")) refusal = "This profile requires a Windows Terminal connection adapter. Use Windows Terminal.";
@@ -359,8 +382,12 @@ public sealed class TerminalProfileCatalog
                 directory = null;
             }
         }
-        return new(id, name, origin, true, false, refusal is null && host.InteractiveSupported, refusal, notices)
-        { Executable = executable, Arguments = arguments, StartingDirectory = directory, ProfileEnvironment = profileEnvironment };
+        return new(id, name, origin, true, false, refusal is null && !requiresElevation && host.InteractiveSupported,
+            refusal ?? (requiresElevation ? "This profile requests elevation. Choose Open elevated to use the normal Windows UAC prompt in an external terminal." : null), notices)
+        {
+            Executable = executable, Arguments = arguments, StartingDirectory = directory, ProfileEnvironment = profileEnvironment,
+            RequiresElevation = requiresElevation, ElevationAvailable = refusal is null && executable is not null
+        };
     }
 
     private static List<TerminalLaunchProfile> Builtins(TerminalProfileDiscoveryHost host)
@@ -371,7 +398,7 @@ public sealed class TerminalProfileCatalog
             if (ResolveExecutable(host, executable) is not { } resolved) return;
             result.Add(new(id, name, "installed-shell", false, false, host.InteractiveSupported,
                 host.InteractiveSupported ? null : "Interactive terminals require Windows 10 build 17763 or later.", [])
-            { Executable = resolved, Arguments = arguments });
+            { Executable = resolved, Arguments = arguments, ElevationAvailable = true });
         }
         Add("builtin:windows-powershell", "Windows PowerShell", Join(host.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo");
         Add("builtin:powershell", "PowerShell (pwsh)", "pwsh.exe", "-NoLogo");
@@ -387,6 +414,17 @@ public sealed class TerminalProfileCatalog
                 Add("builtin:git-bash", "Git Bash", gitBash, "--login -i");
                 break;
             }
+        // Other installed shells can also be selected without inventing a Windows
+        // Terminal profile or invoking a shell to ask for its version.
+        foreach (var (file, name, arguments) in new (string, string, string)[]
+        {
+            ("bash.exe", "Bash (PATH)", "-i"), ("zsh.exe", "Zsh (PATH)", "-i"),
+            ("nu.exe", "Nushell (PATH)", ""), ("xonsh.exe", "Xonsh (PATH)", ""),
+            ("elvish.exe", "Elvish (PATH)", "")
+        })
+            if (ResolveExecutable(host, file) is { } executable &&
+                !result.Any(profile => string.Equals(profile.Executable, executable, StringComparison.OrdinalIgnoreCase)))
+                Add("builtin:path-" + file[..^4], name, executable, arguments);
         return result;
     }
 
@@ -417,7 +455,7 @@ public sealed class TerminalProfileCatalog
         return true;
     }
 
-    private static string? ResolveExecutable(TerminalProfileDiscoveryHost host, string value)
+    internal static string? ResolveExecutable(TerminalProfileDiscoveryHost host, string value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.IndexOfAny(['"', '\0', '\r', '\n']) >= 0) return null;
         string? Existing(string candidate)

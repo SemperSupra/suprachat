@@ -13,9 +13,14 @@ public static class BrowserConfiguration
     public static string HumanSummary =>
         "The ChatGPT pane uses its own browser profile for sign-in. Workspace tabs use the same browser profile; they are not separate accounts. " +
         "Use ChatGPT's own menu for its website settings, or Open in browser for your normal browser. " +
-        "The separate browser in Developer tools has its own session. SupraChat does not currently provide browser extension, userscript, proxy or engine-selection settings.";
+        "Inspect page observes this workspace's actual embedded page and can follow DOM changes. " +
+        "The separate browser in Developer tools has its own session. Browser developer tools can be enabled after restart. " +
+        "On Windows, enable extensions after restart and install the pinned official Violentmonkey package below; use its dashboard for scripts and MCP consent.";
 
-    public static object Describe() => new
+    public static object Describe()
+    {
+        var preferences = BrowserPreferences.Load();
+        return new
     {
         schema = Schema,
         scope = "configured-behavior-not-live-runtime-observation",
@@ -29,12 +34,23 @@ public static class BrowserConfiguration
             profile = "application-owned-persistent",
             workspace_account_isolation = false,
             shares_system_browser_profile = false,
-            devtools_enabled = ChatDevTools,
+            devtools_enabled = preferences.DevToolsEnabled,
+            settings_apply_after_restart = true,
             production_dom_tracker_connected = false,
-            managed_userscript_installed = false,
-            browser_extension_manager_available = false,
-            navigation = new[] { "back", "forward", "reload", "home", "open-in-system-browser" },
-            configurable_in_app = new[] { "workspace-project-homepage" },
+            embedded_dom_observer_available = true,
+            dom_connection_state = "per-workspace inspector; this configuration read does not inspect a running view",
+            dom_snapshot = "bounded semantic DOM, accessible frames and open shadow roots; optional memory-only page text",
+            dom_prompt_staging = "reviewed local draft into an empty observed composer; immediate readback; no submission",
+            managed_userscript_installed = (bool?)null,
+            browser_extension_manager_available = OperatingSystem.IsWindows(),
+            extensions_enabled_on_next_start = OperatingSystem.IsWindows() && preferences.ExtensionsEnabled,
+            userscript_manager = "unmodified upstream Violentmonkey MV3",
+            userscript_manager_version = WindowsBrowserExtensions.Version,
+            userscript_manager_package_url = WindowsBrowserExtensions.PackageUrl,
+            userscript_manager_sha256 = WindowsBrowserExtensions.ArchiveSha256,
+            extension_runtime_support = "registration, dashboard and script/API execution require separate native observations",
+            navigation = new[] { "back", "forward", "reload", "home", "open-in-system-browser", "inspect-page" },
+            configurable_in_app = new[] { "workspace-project-homepage", "devtools-after-restart", "windows-extensions-after-restart", "pinned-upstream-violentmonkey-install" },
             website_settings = "Use the ChatGPT website menu inside its pane. Native application appearance is separate."
         },
         separate_automation_browser = new
@@ -45,12 +61,15 @@ public static class BrowserConfiguration
             human_mode = "visible application-owned persistent profile in Developer tools",
             cli_mode = "one-shot headless isolated context per command",
             agent_mode = "headless context retained until browser/stop or agent process exit",
-            operations = new[] { "navigate", "on-demand-ARIA-snapshot", "click-by-role-and-name", "fill-by-label", "stop" },
+            operations = new[] { "navigate", "on-demand-ARIA-snapshot", "click-by-role-and-name", "fill-by-label", "bounded-DOM-read-and-drift", "stage-prompt-with-local-readback", "stop" },
             continuous_dom_tracking = false,
+            dom_mutations_tracked_between_reads = true,
+            dom_polling = "on-demand reads; no background host polling",
             arbitrary_script_rpc = false
         },
         browser_ports = BrowserCapabilityContract.Describe()
-    };
+        };
+    }
 
     internal static void ApplyChatEnvironment(WebViewEnvironmentRequestedEventArgs e)
     {

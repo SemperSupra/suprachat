@@ -70,10 +70,13 @@ public partial class MainWindow : Window
     internal MainWindow(bool previewMode)
     {
         _previewMode = previewMode;
+        _browserPreferences = previewMode ? new() : BrowserPreferences.Load();
+        _startupBrowserPreferences = _browserPreferences;
         _responses = new ResponsesClient(_trace.Binding, _trace.Controls);
         _core = new SupraChatCore(responses: _responses);
         InitializeComponent();
         BrowserConfigurationSummary.Text = BrowserConfiguration.HumanSummary;
+        InitializeBrowserPreferences();
         InitializeExperience();
         InitializeApplicationLifetime();
         var shortcutModifier = OperatingSystem.IsMacOS() ? "Command" : "Control";
@@ -252,6 +255,7 @@ public partial class MainWindow : Window
         var workbench = new WorkbenchView(enableNativeTerminal: !_previewMode);
         workbench.ApplyTerminalSettings(settings);
         var session = new PairedChatSession(webView, workbench, tab, settings);
+        InitializePageObservation(session);
         workbench.SaveTerminalProfileSelection = (path, profile) =>
         {
             if (_previewMode || !_pairedChatSessions.Contains(session) || _closingWorkspaces.Contains(session.Settings.Id))
@@ -707,8 +711,8 @@ public partial class MainWindow : Window
     private void Reload_Click(object? sender, RoutedEventArgs e) => ChatView.Refresh();
     private void Home_Click(object? sender, RoutedEventArgs e) => ChatView.Navigate(new Uri("https://chatgpt.com/"));
 
-    private void ChatView_EnvironmentRequested(object? sender, WebViewEnvironmentRequestedEventArgs e)
-        => BrowserConfiguration.ApplyChatEnvironment(e);
+    private async void ChatView_EnvironmentRequested(object? sender, WebViewEnvironmentRequestedEventArgs e)
+        => await ApplyBrowserEnvironmentAsync(sender as NativeWebView, e);
 
     private void ChatView_NavigationCompleted(object? sender, WebViewNavigationCompletedEventArgs e)
     {
