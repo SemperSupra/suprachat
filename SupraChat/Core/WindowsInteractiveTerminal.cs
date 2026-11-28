@@ -22,7 +22,7 @@ internal sealed class WindowsInteractiveTerminal
     internal static bool IsSupported => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763);
 
     internal WindowsInteractiveTerminal(string executable, string arguments, string directory,
-        IReadOnlyDictionary<string, string>? environment, int columns, int rows, Action<string> output)
+        IReadOnlyDictionary<string, string?>? environment, int columns, int rows, Action<string> output)
     {
         if (!IsSupported)
             throw new PlatformNotSupportedException("Interactive terminals require Windows 10 build 17763 or later.");
@@ -147,7 +147,7 @@ internal sealed class WindowsInteractiveTerminal
     }
 
     private static SafeFileHandle StartProcess(string executable, string arguments, string directory,
-        IReadOnlyDictionary<string, string>? overrides, IntPtr console)
+        IReadOnlyDictionary<string, string?>? overrides, IntPtr console)
     {
         nuint size = 0;
         _ = InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
@@ -168,7 +168,8 @@ internal sealed class WindowsInteractiveTerminal
                 foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
                     values[(string)entry.Key] = (string)entry.Value!;
                 foreach (var (key, value) in overrides)
-                    values[key] = value;
+                    if (value is null) values.Remove(key);
+                    else values[key] = value;
                 environment = Marshal.StringToHGlobalUni(
                     string.Join('\0', values.Select(pair => $"{pair.Key}={pair.Value}")) + "\0\0");
             }

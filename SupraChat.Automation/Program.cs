@@ -104,7 +104,9 @@ internal static class Program
                 "sandbox-readiness" => WriteSuccess(await CodexRpcAsync(new[] { "--method", "windowsSandbox/readiness" })),
                 "screen-status" => WriteSuccess(DesktopScreenCapture.Describe()),
                 "screen-capture" => WriteSuccess(await ScreenCaptureAsync(args[1..])),
+                "terminal-profiles" => WriteSuccess(TerminalProfiles(args[1..])),
                 "browser-status" => WriteSuccess(BrowserStatus()),
+                "browser-configuration" => WriteSuccess(ReadBrowserConfiguration(args[1..])),
                 "browser-sensors" => WriteSuccess(BrowserCapabilityRegistry.Default.GetSensors()),
                 "browser-actuators" => WriteSuccess(BrowserCapabilityRegistry.Default.GetActuators()),
                 "browser-sensor-observe" => WriteSuccess(await BrowserSensorObserveAsync(args[1..])),
@@ -165,6 +167,7 @@ internal static class Program
             new { name = "capabilities", description = "Read machine/product capability metadata." },
             new { name = "accessibility", description = "Read the cross-platform accessibility/UI/UX/DX contract." },
             new { name = "workspace-list", description = "List saved local workspace identities and configuration status." },
+            new { name = "terminal-profiles", description = "Read installed shell and Windows Terminal launch-profile metadata without starting a shell or exporting command lines or environment values.", syntax = "terminal-profiles [--settings <settings.json>]" },
             new { name = "accessibility-preferences", description = "Read saved local accessibility preferences; does not inspect a running GUI." },
             new { name = "accessibility-set", description = "Save local accessibility preferences for the next window start.", syntax = "accessibility-set [--scale <0.8-2.0>] [--reduced-motion <true|false>] [--appearance <System|Light|Dark>] [--companion-shortcut <true|false>]" },
             new { name = "parity", description = "Read machine-readable human/accessibility/automation/agent parity by capability." },
@@ -200,10 +203,11 @@ internal static class Program
             new { name = "screen-status", description = "Read the current platform screen-capture adapter and permission boundary." },
             new { name = "screen-capture", description = "Explicitly capture the current desktop to a PNG file.", syntax = "screen-capture --output <path.png>" },
             new { name = "browser-status", description = "Read bundled clean-room browser runtime status." },
-            new { name = "browser-sensors", description = "List registered typed browser sensors and capability contracts." },
-            new { name = "browser-actuators", description = "List registered typed browser actuators and authority requirements." },
-            new { name = "browser-sensor-observe", description = "Query observation data from a registered browser sensor.", syntax = "browser-sensor-observe [--id <sensor-id>]" },
-            new { name = "browser-actuator-execute", description = "Execute actuation through an authorized lease gate.", syntax = "browser-actuator-execute --id <actuator-id> --lease <lease-id> [--url <url>] [--selector <sel>] [--action <act>]" },
+            new { name = "browser-configuration", description = "Read embedded ChatGPT and separate automation browser configuration and current control boundaries. Does not inspect a running browser." },
+            new { name = "browser-sensors", description = "List browser sensor contracts. Default ports are disconnected from the embedded ChatGPT page." },
+            new { name = "browser-actuators", description = "List browser actuator contracts. Default ports are disabled until a real adapter is connected." },
+            new { name = "browser-sensor-observe", description = "Read a sensor result; default ports report NOT_CONNECTED, not live page observations.", syntax = "browser-sensor-observe [--id <sensor-id>]" },
+            new { name = "browser-actuator-execute", description = "Request a browser actuator operation. Default disconnected ports refuse without performing an action.", syntax = "browser-actuator-execute --id <actuator-id> --lease <lease-id> [--url <url>] [--selector <sel>] [--action <act>]" },
             new { name = "browser-mode-preflight", description = "Evaluate fail-closed Chat vs Work experience mode policy preflight.", syntax = "browser-mode-preflight [--intent <CHAT|WORK>] [--session <id>] [--epoch <num>] [--lease-confirmed] [--audience <human|automation|agent>]" },
             new { name = "browser-trace-snapshot", description = "Read synthetic-only consented browser trace shape snapshot with HMAC aliases and capture gaps.", syntax = "browser-trace-snapshot [--origin <url>] [--limit <num>]" },
             new { name = "browser-differential-evaluate", description = "Evaluate multi-vantage two-session differential, security invariant, and accessibility acceptance.", syntax = "browser-differential-evaluate [--session-a <id>] [--session-b <id>] [--intent-a <CHAT|WORK>] [--intent-b <CHAT|WORK>] [--lease-b]" },
@@ -212,9 +216,9 @@ internal static class Program
             new { name = "codex-egress-status", description = "Evaluate Codex CLI/OTEL posture, host/WSL/Hyper-V egress flow correlation, and Playwright sidecar decoupling.", syntax = "codex-egress-status [--seed <session-seed>]" },
             new { name = "first-party-hil-evaluate", description = "Evaluate first-party Chat-only HIL readback and physical/auth fallback (P8: T13, T16).", syntax = "first-party-hil-evaluate [--seed <session-seed>] [--intent <CHAT|WORK>] [--consented]" },
             new { name = "parity-drift-evaluate", description = "Evaluate cross-platform capability parity, provenance, and browser/locale drift revalidation (P9: T16, T17, T18).", syntax = "parity-drift-evaluate [--engine <version>] [--locale <lang>] [--ab-perturbation]" },
-            new { name = "browser-snapshot", description = "Navigate and return an ARIA semantic snapshot.", syntax = "browser-snapshot --url <https-url>" },
-            new { name = "browser-click", description = "Explicitly click one element by ARIA role and accessible name.", syntax = "browser-click --confirm --url <https-url> --role <role> --name <accessible-name>" },
-            new { name = "browser-fill", description = "Explicitly fill one field by accessible label.", syntax = "browser-fill --confirm --url <https-url> --label <label> --value <text>" },
+            new { name = "browser-snapshot", description = "Navigate a separate isolated browser and return an ARIA snapshot; does not inspect the embedded ChatGPT session.", syntax = "browser-snapshot --url <https-url>" },
+            new { name = "browser-click", description = "Click one element by ARIA role and name in a new isolated browser, separate from the embedded ChatGPT session.", syntax = "browser-click --confirm --url <https-url> --role <role> --name <accessible-name>" },
+            new { name = "browser-fill", description = "Fill one field by label in a new isolated browser, separate from the embedded ChatGPT session.", syntax = "browser-fill --confirm --url <https-url> --label <label> --value <text>" },
             new { name = "respond", description = "Run a typed streamed Responses request.", syntax = "respond --model <id> --input <text> [--file <path>]... [--web-search]" },
             new { name = "responses-raw", description = "Run an arbitrary SIWC Responses body.", syntax = "responses-raw --model <id> [--body <json>]; stdin is used when --body is omitted" },
             new { name = "codex-rpc", description = "Invoke one Codex app-server RPC.", syntax = "codex-rpc --method <name> [--params <json>]" },
@@ -315,6 +319,7 @@ internal static class Program
             "capabilities/read",
             "accessibility/read",
             "workspace/list",
+            "terminal/profiles/list",
             "accessibility/preferences/read",
             "accessibility/preferences/write",
             "parity/read",
@@ -349,6 +354,7 @@ internal static class Program
             "screen/status",
             "screen/capture",
             "browser/status",
+            "browser/configuration/read",
             "browser/sensors/list",
             "browser/actuators/list",
             "browser/sensor/observe",
@@ -396,6 +402,42 @@ internal static class Program
     private static AccessibilityDescriptor Accessibility() => AccessibilityContract.Describe();
 
     private static object BrowserStatus() => BrowserSession.Status();
+
+    private static object TerminalProfiles(string[] args)
+    {
+        if (args.Length == 0) return TerminalProfileCatalog.Discover().Describe();
+        if (args is ["--settings", var path] && !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path))
+            return TerminalProfileCatalog.Discover(path).Describe();
+        throw new MachineException(2, "INVALID_PARAMS", "Use terminal-profiles [--settings <absolute settings.json path>].");
+    }
+
+    private static object RpcTerminalProfiles(JsonElement? parameters)
+    {
+        if (parameters is null) return TerminalProfiles([]);
+        var p = RequireObject(parameters);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in p.EnumerateObject())
+            if (property.Name != "settings_path" || !seen.Add(property.Name))
+                throw new MachineException(2, "INVALID_PARAMS", "Only one settings_path parameter is accepted.");
+        if (!p.TryGetProperty("settings_path", out var path)) return TerminalProfiles([]);
+        if (path.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(path.GetString()))
+            throw new MachineException(2, "INVALID_PARAMS", "settings_path must be a non-empty absolute file path.");
+        return TerminalProfiles(["--settings", path.GetString()!]);
+    }
+
+    private static object ReadBrowserConfiguration(string[] args)
+    {
+        if (args.Length != 0)
+            throw new MachineException(2, "INVALID_PARAMS", "browser-configuration does not accept arguments.");
+        return BrowserConfiguration.Describe();
+    }
+
+    private static object RpcBrowserConfiguration(JsonElement? parameters)
+    {
+        if (parameters is { } p && RequireObject(p).EnumerateObject().Any())
+            throw new MachineException(2, "INVALID_PARAMS", "browser/configuration/read does not accept parameters.");
+        return BrowserConfiguration.Describe();
+    }
 
     private static async Task<object> BrowserSnapshotAsync(string[] args)
     {
@@ -1640,6 +1682,7 @@ internal static class Program
             "capabilities/read" => Capabilities(),
             "accessibility/read" => Accessibility(),
             "workspace/list" => SavedWorkspaceInventory.Read(),
+            "terminal/profiles/list" => RpcTerminalProfiles(parameters),
             "accessibility/preferences/read" => await AccessibilityPreferencesAsync(),
             "accessibility/preferences/write" => await RpcAccessibilityPreferencesWriteAsync(parameters),
             "parity/read" => ReadCatalog("audience-parity-20261001.json"),
@@ -1681,6 +1724,7 @@ internal static class Program
             "screen/status" => DesktopScreenCapture.Describe(),
             "screen/capture" => await RpcScreenCaptureAsync(parameters),
             "browser/status" => BrowserStatus(),
+            "browser/configuration/read" => RpcBrowserConfiguration(parameters),
             "browser/sensors/list" => BrowserCapabilityRegistry.Default.GetSensors(),
             "browser/actuators/list" => BrowserCapabilityRegistry.Default.GetActuators(),
             "browser/sensor/observe" => await RpcBrowserSensorObserveAsync(parameters),

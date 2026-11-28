@@ -1,12 +1,9 @@
-using System.Text.Json;
-using System.Text.RegularExpressions;
-
 namespace SupraChat.Core;
 
 /// <summary>
 /// Architectural capability ports for typed browser sensors and actuators (COA C / Package P1).
-/// Enforces single-authority governance, fail-closed policy gates, and 3-audience readback
-/// (GUI / CLI JSON / Agent JSON-RPC).
+/// Describes disconnected browser ports and fail-closed 3-audience readback.
+/// The default registry has no live provider adapter; synthetic evidence is never a live observation.
 /// </summary>
 public static class BrowserCapabilityContract
 {
@@ -29,7 +26,10 @@ public static class BrowserCapabilityContract
     {
         schema = Schema,
         source = "suprachat-p1-capability-contract",
-        version = "1.0.0",
+        version = "1.1.0",
+        state = "CONTRACT_ONLY_NOT_CONNECTED",
+        live_provider_adapter_connected = false,
+        live_dom_observed = false,
         audiences = new[] { "human", "automation", "agent" },
         invariants = Invariants,
         default_sensors = new[] { "page-metadata", "aria-snapshot", "network-metadata", "experience-mode-detector" },
@@ -194,6 +194,21 @@ public sealed class BrowserCapabilityRegistry
                 "An authorized active lease is required for browser actuation.");
         }
 
+        // A lease-shaped string does not connect a browser or authenticate authority.
+        // Default ports remain disabled until an actual adapter is admitted.
+        if (!actuator.Descriptor.Enabled)
+        {
+            return new BrowserActuatorResult(
+                BrowserCapabilityContract.ActuationResultSchema,
+                request.RequestId,
+                request.ActuatorId,
+                false,
+                "REFUSED_ADAPTER_NOT_CONNECTED",
+                false,
+                DateTimeOffset.UtcNow,
+                "No live browser adapter is connected; no browser action was performed.");
+        }
+
         return await actuator.ExecuteAsync(request, cancellationToken);
     }
 
@@ -215,12 +230,12 @@ public sealed class BrowserExperienceModeSensor : IBrowserSensor
     public BrowserSensorDescriptor Descriptor { get; } = new(
         "experience-mode-detector",
         OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux",
-        "BrowserParity/ModeDetector",
+        "NOT_CONNECTED",
         BrowserExperienceModePolicy.Origin,
         "EXPERIENCE_MODE_POLICY",
         "OBSERVER_READ_ONLY",
-        "SYNTHETIC_MODE_STATE",
-        true);
+        "SYNTHETIC_MODE_POLICY_ONLY",
+        false);
 
     public ValueTask<BrowserSensorObservation> ObserveAsync(CancellationToken cancellationToken = default)
     {
@@ -232,14 +247,15 @@ public sealed class BrowserExperienceModeSensor : IBrowserSensor
             ["default_mode"] = "CHAT",
             ["work_lease_required"] = true,
             ["evidence"] = "SYNTHETIC_ONLY",
-            ["adapter"] = "NOT_CONNECTED"
+            ["adapter"] = "NOT_CONNECTED",
+            ["live_observation"] = false
         };
 
         return ValueTask.FromResult(new BrowserSensorObservation(
             BrowserCapabilityContract.ObservationSchema,
             Descriptor.SensorId,
             DateTimeOffset.UtcNow,
-            "COMPLETE",
+            "NOT_CONNECTED",
             data,
             0));
     }
@@ -250,30 +266,30 @@ public sealed class PageMetadataSensor : IBrowserSensor
     public BrowserSensorDescriptor Descriptor { get; } = new(
         "page-metadata",
         OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux",
-        "Avalonia/WebView2/Playwright",
+        "NOT_CONNECTED",
         "https://chatgpt.com",
         "PAGE_METADATA",
         "OBSERVER_READ_ONLY",
-        "REDACTED_ORIGIN_ONLY",
-        true);
+        "NO_LIVE_OBSERVATION",
+        false);
 
     public ValueTask<BrowserSensorObservation> ObserveAsync(CancellationToken cancellationToken = default)
     {
-        // Safe synthetic page observation with privacy guarantees
         var data = new Dictionary<string, object?>
         {
-            ["page_state"] = "READY",
-            ["title"] = "ChatGPT",
-            ["sanitized_origin"] = "https://chatgpt.com",
-            ["query_stripped"] = true,
-            ["has_active_session"] = true
+            ["page_state"] = "UNKNOWN",
+            ["scope_origin"] = Descriptor.OriginScope,
+            ["has_active_session"] = null,
+            ["evidence"] = "NONE",
+            ["adapter"] = "NOT_CONNECTED",
+            ["live_observation"] = false
         };
 
         return ValueTask.FromResult(new BrowserSensorObservation(
             BrowserCapabilityContract.ObservationSchema,
             Descriptor.SensorId,
             DateTimeOffset.UtcNow,
-            "COMPLETE",
+            "NOT_CONNECTED",
             data,
             0));
     }
@@ -284,28 +300,29 @@ public sealed class AriaSnapshotSensor : IBrowserSensor
     public BrowserSensorDescriptor Descriptor { get; } = new(
         "aria-snapshot",
         OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux",
-        "Microsoft.Playwright/1.63.0",
+        "NOT_CONNECTED",
         "https://chatgpt.com",
         "ARIA_ACCESSIBILITY_SNAPSHOT",
         "OBSERVER_READ_ONLY",
-        "SANITIZED_ACCESSIBILITY_TREE",
-        true);
+        "NO_LIVE_OBSERVATION",
+        false);
 
     public ValueTask<BrowserSensorObservation> ObserveAsync(CancellationToken cancellationToken = default)
     {
         var data = new Dictionary<string, object?>
         {
-            ["semantic_engine"] = "aria-ai",
             ["snapshot_format"] = "yaml-aria",
-            ["role_count"] = 12,
-            ["contains_sensitive_attributes"] = false
+            ["role_count"] = null,
+            ["evidence"] = "NONE",
+            ["adapter"] = "NOT_CONNECTED",
+            ["live_observation"] = false
         };
 
         return ValueTask.FromResult(new BrowserSensorObservation(
             BrowserCapabilityContract.ObservationSchema,
             Descriptor.SensorId,
             DateTimeOffset.UtcNow,
-            "COMPLETE",
+            "NOT_CONNECTED",
             data,
             0));
     }
@@ -313,60 +330,73 @@ public sealed class AriaSnapshotSensor : IBrowserSensor
 
 public sealed class NetworkMetadataSensor : IBrowserSensor
 {
-    private readonly SyntheticTraceShapeOracle _oracle;
-    private readonly TraceShapeSessionHandle _session;
+    private readonly SyntheticTraceShapeOracle? _oracle;
+    private readonly TraceShapeSessionHandle? _session;
 
-    public SyntheticTraceShapeOracle Oracle => _oracle;
-    public TraceShapeSessionHandle SessionHandle => _session;
+    public SyntheticTraceShapeOracle Oracle => _oracle ??
+        throw new InvalidOperationException("Pass an explicit synthetic oracle to use the fixture port.");
+    public TraceShapeSessionHandle SessionHandle => _session ??
+        throw new InvalidOperationException("The disconnected production port has no synthetic session.");
 
+    // Synthetic fixtures must opt in explicitly. The default production registry
+    // neither starts capture nor fabricates an attached CDP connection.
     public NetworkMetadataSensor(SyntheticTraceShapeOracle? oracle = null)
     {
-        _oracle = oracle ?? new SyntheticTraceShapeOracle();
-        _session = _oracle.Session();
-        _oracle.Enable(_session, true);
+        _oracle = oracle;
+        if (oracle is not null)
+        {
+            _session = oracle.Session();
+            oracle.Enable(_session, true);
+        }
     }
 
     public BrowserSensorDescriptor Descriptor { get; } = new(
         "network-metadata",
         OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux",
-        "WebView2/CDP",
+        "NOT_CONNECTED",
         "https://chatgpt.com",
         "NETWORK_SHAPE_METADATA",
-        "CONSENTED_OBSERVER",
-        "ZERO_PAYLOAD_BODY_REDACTION",
-        true);
+        "CONTRACT_ONLY",
+        "NO_LIVE_OBSERVATION",
+        false);
 
     public ValueTask<BrowserSensorObservation> ObserveAsync(CancellationToken cancellationToken = default)
     {
-        var snapshot = _oracle.Snapshot(_session);
+        var snapshot = _oracle is not null && _session is not null ? _oracle.Snapshot(_session) : null;
         var data = new Dictionary<string, object?>
         {
-            ["cdp_attached"] = true,
-            ["observed_http_requests"] = snapshot.Events.Count(e => e.Kind is "requestWillBeSent" or "responseReceived"),
-            ["observed_sse_streams"] = snapshot.Events.Count(e => e.Kind == "eventSourceMessageReceived"),
-            ["observed_ws_frames"] = snapshot.Events.Count(e => e.Kind is "webSocketFrameSent" or "webSocketFrameReceived"),
-            ["loss_incidents"] = snapshot.Gaps,
+            ["cdp_attached"] = false,
+            ["adapter"] = "NOT_CONNECTED",
+            ["live_observation"] = false,
+            ["evidence"] = snapshot is null ? "NONE" : "SYNTHETIC_ONLY",
             ["contains_authorization_header"] = false,
             ["contains_cookie_header"] = false,
             ["contains_body_payload"] = false,
-            ["trace_shape_schema"] = snapshot.Schema,
-            ["trace_grade"] = snapshot.Grade,
-            ["completeness"] = snapshot.Completeness,
-            ["events_count"] = snapshot.Events.Count
+            ["trace_shape_schema"] = SyntheticTraceShapeOracle.Schema
         };
+        if (snapshot is not null)
+        {
+            data["synthetic_http_requests"] = snapshot.Events.Count(e => e.Kind is "requestWillBeSent" or "responseReceived");
+            data["synthetic_sse_streams"] = snapshot.Events.Count(e => e.Kind == "eventSourceMessageReceived");
+            data["synthetic_ws_frames"] = snapshot.Events.Count(e => e.Kind is "webSocketFrameSent" or "webSocketFrameReceived");
+            data["synthetic_loss_incidents"] = snapshot.Gaps;
+            data["synthetic_trace_grade"] = snapshot.Grade;
+            data["synthetic_completeness"] = snapshot.Completeness;
+            data["synthetic_events_count"] = snapshot.Events.Count;
+        }
 
         return ValueTask.FromResult(new BrowserSensorObservation(
             BrowserCapabilityContract.ObservationSchema,
             Descriptor.SensorId,
             DateTimeOffset.UtcNow,
-            snapshot.Completeness,
+            snapshot?.Completeness ?? "NOT_CONNECTED",
             data,
-            snapshot.Gaps));
+            snapshot?.Gaps ?? 0));
     }
 }
+
 public sealed class PageNavigationActuator : IBrowserActuator
 {
-    private static readonly Regex SafeUrlPattern = new(@"^https://(chatgpt\.com|openai\.com)(/.*)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public BrowserActuatorDescriptor Descriptor { get; } = new(
         "page-navigation",
@@ -374,14 +404,17 @@ public sealed class PageNavigationActuator : IBrowserActuator
         "https://chatgpt.com",
         "LEASE_OR_HUMAN_CONFIRMED",
         "MEDIUM",
-        true,
-        true);
+        false,
+        false);
 
     public ValueTask<BrowserActuatorResult> ExecuteAsync(BrowserActuationRequest request, CancellationToken cancellationToken = default)
     {
         if (request.Parameters.TryGetValue("url", out var urlObj) && urlObj is string targetUrl)
         {
-            if (!SafeUrlPattern.IsMatch(targetUrl))
+            if (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var target) ||
+                target.Scheme != Uri.UriSchemeHttps ||
+                !string.Equals(target.IdnHost, "chatgpt.com", StringComparison.OrdinalIgnoreCase) ||
+                !target.IsDefaultPort || !string.IsNullOrEmpty(target.UserInfo))
             {
                 return ValueTask.FromResult(new BrowserActuatorResult(
                     BrowserCapabilityContract.ActuationResultSchema,
@@ -398,11 +431,11 @@ public sealed class PageNavigationActuator : IBrowserActuator
                 BrowserCapabilityContract.ActuationResultSchema,
                 request.RequestId,
                 Descriptor.ActuatorId,
-                true,
-                "NAVIGATION_COMPLETED",
-                true,
+                false,
+                "REFUSED_ADAPTER_NOT_CONNECTED",
+                false,
                 DateTimeOffset.UtcNow,
-                null));
+                "No live browser adapter is connected; no navigation was performed."));
         }
 
         return ValueTask.FromResult(new BrowserActuatorResult(
@@ -426,7 +459,7 @@ public sealed class DomInteractionActuator : IBrowserActuator
         "LEASE_OR_HUMAN_CONFIRMED",
         "HIGH",
         false,
-        true);
+        false);
 
     public ValueTask<BrowserActuatorResult> ExecuteAsync(BrowserActuationRequest request, CancellationToken cancellationToken = default)
     {
@@ -447,10 +480,10 @@ public sealed class DomInteractionActuator : IBrowserActuator
             BrowserCapabilityContract.ActuationResultSchema,
             request.RequestId,
             Descriptor.ActuatorId,
-            true,
-            "INTERACTION_COMPLETED",
-            true,
+            false,
+            "REFUSED_ADAPTER_NOT_CONNECTED",
+            false,
             DateTimeOffset.UtcNow,
-            null));
+            "No live browser adapter is connected; no DOM action was performed."));
     }
 }

@@ -91,6 +91,57 @@ with tempfile.TemporaryDirectory(prefix="suprachat-audience-dx-") as temporary:
     require(not any(shortcut.endswith("+L") for shortcut in accessibility["human"]["shortcuts"]),
             "Removed browser-conflicting shortcut must not remain in discovery")
 
+    # Own the settings fixture; discovery must not execute its command, disclose
+    # its launch values, or silently describe a live shell/browser attachment.
+    fixture_settings = Path(temporary) / "terminal-settings.json"
+    fixture_secret = "SYNTHETIC_LAUNCH_VALUE_MUST_NOT_BE_EXPORTED"
+    fixture_settings.write_text(json.dumps({"profiles": {"list": [{
+        "name": "Synthetic launch profile",
+        "commandline": "cmd.exe /k echo " + fixture_secret,
+        "environment": {"SUPRACHAT_SYNTHETIC_PROFILE_VALUE": fixture_secret},
+    }]}}), encoding="utf-8")
+    profile_result = cli(["terminal-profiles", "--settings", str(fixture_settings)])["value"]
+    require(profile_result["schema"] == "suprachat-terminal-profiles/v1"
+            and profile_result["launches_processes"] is False
+            and profile_result["windows_terminal_settings_modified"] is False,
+            "Profile discovery overclaimed execution or modified the source")
+    require(fixture_secret not in json.dumps(profile_result), "Profile discovery disclosed launch arguments/environment")
+    for arguments in (["--settings"], ["--settings", "relative.json"], ["--unknown", "x"],
+                      ["--settings", str(fixture_settings), "--settings", str(fixture_settings)]):
+        require(cli(["terminal-profiles", *arguments], 2)["error"]["code"] == "INVALID_PARAMS",
+                "Profile discovery must reject malformed parameters")
+    configured = cli(["browser-configuration"])["value"]
+    require(configured["running_gui_inspected"] is False
+            and configured["embedded_chatgpt"]["production_dom_tracker_connected"] is False
+            and configured["separate_automation_browser"]["embedded_chatgpt_attachment"] is False,
+            "Browser configuration confused distinct browser surfaces or claimed live observation")
+    require(cli(["browser-configuration", "--unexpected"], 2)["error"]["code"] == "INVALID_PARAMS",
+            "Browser configuration must reject arguments")
+    require(all(not item["active"] for item in cli(["browser-sensors"])["value"]),
+            "Disconnected browser sensors claimed activity")
+    require(all(not item["enabled"] for item in cli(["browser-actuators"])["value"]),
+            "Disconnected browser actuators claimed availability")
+    observation = cli(["browser-sensor-observe", "--id", "page-metadata"])["value"]
+    require(observation["completeness"] == "NOT_CONNECTED" and observation["data"]["live_observation"] is False,
+            "Default sensor fabricated a live page observation")
+    actuation = cli(["browser-actuator-execute", "--id", "page-navigation", "--lease", "synthetic-untrusted",
+                     "--url", "https://chatgpt.com/"])["value"]
+    require(actuation["success"] is False and actuation["effect_verified"] is False
+            and actuation["outcome"] == "REFUSED_ADAPTER_NOT_CONNECTED",
+            "An arbitrary lease string fabricated browser action success")
+    new_reads = rpc([
+        {"jsonrpc": "2.0", "id": "profiles", "method": "terminal/profiles/list", "params": {"settings_path": str(fixture_settings)}},
+        {"jsonrpc": "2.0", "id": "browser", "method": "browser/configuration/read"},
+        {"jsonrpc": "2.0", "id": "bad-profile", "method": "terminal/profiles/list", "params": {"settings_path": 4}},
+        {"jsonrpc": "2.0", "id": "bad-browser", "method": "browser/configuration/read", "params": {"enable": True}},
+        '{"jsonrpc":"2.0","id":"duplicate","method":"terminal/profiles/list","params":{"settings_path":"a","settings_path":"b"}}',
+    ])
+    require(new_reads[0]["result"] == profile_result and new_reads[1]["result"] == configured,
+            "CLI/agent configuration parity diverged")
+    for invalid in new_reads[2:]:
+        require(invalid["error"]["code"] == -32602, "New read method accepted invalid parameters")
+    checks += len(new_reads)
+
     messages = [
         "{broken",
         [],

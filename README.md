@@ -4,7 +4,7 @@ Windows-first, cross-platform ChatGPT parity client and actor-interview surface.
 
 ## Architecture
 
-1. ChatGPT parity surface: an Avalonia NativeWebView pointed at the official https://chatgpt.com/ top-level experience. This inherits the user's normal ChatGPT product/session instead of cloning undocumented backend APIs.
+1. ChatGPT parity surface: an Avalonia NativeWebView pointed at the official https://chatgpt.com/ top-level experience. Sign in to the official website in SupraChat's own persistent browser profile. It does not import the system browser's cookies, extensions or session.
 2. Agent Lab: OpenAI's documented Sign in with ChatGPT / ChatGPT-plan usage flow, direct streamed Responses API calls, and an optional Codex app-server binding.
 
 The separation is intentional: the SIWC preview route does not expose every ChatGPT product capability. The official ChatGPT surface remains the parity path; Agent Lab is the empirical actor qualification path.
@@ -55,6 +55,39 @@ suprachat-cli help accessibility-set
 suprachat-cli accessibility
 suprachat-cli accessibility-preferences
 ```
+
+## Terminal profiles and browser control
+
+On Windows, the workspace's **Interactive shell** hosts a persistent local shell
+through ConPTY. History, completion, aliases and startup files belong to that
+shell. Choose an installed shell or a supported Windows Terminal profile in the
+terminal dropdown; **Terminal actions** can reload profiles, read another
+`settings.json`, or show compatibility details. Selection is saved per workspace.
+**One-off commands** remains a separate noninteractive command runner. Linux and
+macOS currently have that runner but do not yet have an interactive PTY backend.
+
+The profile adapter reads Windows Terminal launch settings, including command,
+directory and environment, without changing the original file. It does not import
+Windows Terminal's appearance, key bindings, pane layouts or every dynamic source.
+An unavailable configured profile remains unavailable rather than silently
+starting a different shell. Workspace overrides apply to the next shell.
+
+The embedded ChatGPT pane and the Playwright browser in **Developer tools** have
+separate profiles and control paths. Playwright can navigate, read an ARIA snapshot,
+click and fill in its own session. The embedded page has no connected production
+DOM tracker or managed userscript runner; default browser sensor/action ports
+report that fact. No additional extension is required for implemented features.
+
+```text
+suprachat-cli terminal-profiles
+suprachat-cli browser-configuration
+suprachat-cli help browser-snapshot
+```
+
+Agent methods: `terminal/profiles/list`, `browser/configuration/read`.
+See [the terminal and browser capability guide](docs/BROWSER_TERMINAL_CAPABILITIES_2026_11_28.md)
+for configuration, scope, compatibility and acceptance evidence. This candidate
+is not an installed release or proof of native screen-reader acceptance.
 
 ## Security boundaries
 

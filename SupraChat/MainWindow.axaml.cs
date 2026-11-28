@@ -73,6 +73,7 @@ public partial class MainWindow : Window
         _responses = new ResponsesClient(_trace.Binding, _trace.Controls);
         _core = new SupraChatCore(responses: _responses);
         InitializeComponent();
+        BrowserConfigurationSummary.Text = BrowserConfiguration.HumanSummary;
         InitializeExperience();
         InitializeApplicationLifetime();
         var shortcutModifier = OperatingSystem.IsMacOS() ? "Command" : "Control";
@@ -251,6 +252,23 @@ public partial class MainWindow : Window
         var workbench = new WorkbenchView(enableNativeTerminal: !_previewMode);
         workbench.ApplyTerminalSettings(settings);
         var session = new PairedChatSession(webView, workbench, tab, settings);
+        workbench.SaveTerminalProfileSelection = (path, profile) =>
+        {
+            if (_previewMode || !_pairedChatSessions.Contains(session) || _closingWorkspaces.Contains(session.Settings.Id))
+                return "This workspace cannot save terminal settings right now.";
+            var updated = session.Settings with { TerminalSettingsPath = path, TerminalProfileId = profile };
+            try
+            {
+                new PairedWorkspaceLayout(_activeChatSession?.Settings.Id,
+                    _pairedChatSessions.Select(item => ReferenceEquals(item, session) ? updated : item.Settings).ToList()).Save();
+                session.Settings = updated;
+                return null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return "Could not save the terminal selection. Check storage access, then try again.";
+            }
+        };
         session.DraftReviewHandler = () =>
         {
             if (ReferenceEquals(_activeChatSession, session)) OpenDraftReview();
@@ -690,30 +708,7 @@ public partial class MainWindow : Window
     private void Home_Click(object? sender, RoutedEventArgs e) => ChatView.Navigate(new Uri("https://chatgpt.com/"));
 
     private void ChatView_EnvironmentRequested(object? sender, WebViewEnvironmentRequestedEventArgs e)
-    {
-        var webRoot = Path.Combine(AppState.DirectoryPath, "webview");
-        Directory.CreateDirectory(webRoot);
-
-        e.EnableDevTools = false;
-        if (e is Avalonia.Platform.WindowsWebView2EnvironmentRequestedEventArgs windows)
-        {
-            windows.ProfileName = "SupraChat";
-            windows.UserDataFolder = Path.Combine(webRoot, "windows");
-            windows.IsInPrivateModeEnabled = false;
-        }
-        else if (e is Avalonia.Platform.AppleWKWebViewEnvironmentRequestedEventArgs apple)
-        {
-            apple.NonPersistentDataStore = false;
-            apple.DataStoreIdentifier = new Guid("9f2d1f5f-11b7-4e6d-befa-8c69694254af");
-            apple.ApplicationNameForUserAgent = "SupraChat";
-        }
-        else if (e is Avalonia.Platform.GtkWebViewEnvironmentRequestedEventArgs gtk)
-        {
-            gtk.EphemeralDataManager = false;
-            gtk.BaseDataDirectory = Path.Combine(webRoot, "linux", "data");
-            gtk.BaseCacheDirectory = Path.Combine(webRoot, "linux", "cache");
-        }
-    }
+        => BrowserConfiguration.ApplyChatEnvironment(e);
 
     private void ChatView_NavigationCompleted(object? sender, WebViewNavigationCompletedEventArgs e)
     {

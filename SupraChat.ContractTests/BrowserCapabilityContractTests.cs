@@ -12,104 +12,93 @@ public static class BrowserCapabilityContractTests
 
     public static async Task RunAsync()
     {
-        // 1. Contract metadata and 3-audience parity
-        var contractObj = BrowserCapabilityContract.Describe();
-        var json = JsonSerializer.Serialize(contractObj);
-        Require(json.Contains("suprachat-browser-capability/v1", StringComparison.Ordinal), "Schema missing in contract description");
-        Require(json.Contains("human", StringComparison.Ordinal) && json.Contains("automation", StringComparison.Ordinal) && json.Contains("agent", StringComparison.Ordinal), "3-audience parity missing");
+        using var contract = JsonDocument.Parse(JsonSerializer.Serialize(BrowserCapabilityContract.Describe()));
+        var root = contract.RootElement;
+        Require(root.GetProperty("schema").GetString() == BrowserCapabilityContract.Schema, "Schema missing");
+        Require(root.GetProperty("state").GetString() == "CONTRACT_ONLY_NOT_CONNECTED", "Connection boundary missing");
+        Require(!root.GetProperty("live_provider_adapter_connected").GetBoolean(), "No provider is connected");
+        Require(!root.GetProperty("live_dom_observed").GetBoolean(), "No DOM has been observed");
+        Require(root.GetProperty("audiences").EnumerateArray().Select(x => x.GetString()).SequenceEqual(
+            new[] { "human", "automation", "agent" }), "Three audience contract missing");
 
-        // 2. Default registry configuration
-        var registry = BrowserCapabilityRegistry.Default;
+        var registry = BrowserCapabilityRegistry.CreateDefault();
         var sensors = registry.GetSensors();
         var actuators = registry.GetActuators();
+        Require(sensors.Select(x => x.SensorId).Order().SequenceEqual(new[]
+            { "aria-snapshot", "experience-mode-detector", "network-metadata", "page-metadata" }), "Sensor catalog mismatch");
+        Require(actuators.Select(x => x.ActuatorId).Order().SequenceEqual(new[]
+            { "dom-interaction", "page-navigation" }), "Actuator catalog mismatch");
+        Require(sensors.All(x => !x.Active && x.EngineVersion == "NOT_CONNECTED"), "Disconnected sensors cannot report active or a running engine");
+        Require(actuators.All(x => !x.Enabled && !x.RollbackSupported), "Disconnected actions cannot report enabled or rollback support");
 
-        Require(sensors.Count >= 4, "Expected at least 4 default sensors");
-        Require(sensors.Any(s => s.SensorId == "page-metadata"), "page-metadata sensor missing");
-        Require(sensors.Any(s => s.SensorId == "aria-snapshot"), "aria-snapshot sensor missing");
-        Require(sensors.Any(s => s.SensorId == "network-metadata"), "network-metadata sensor missing");
-        Require(sensors.Any(s => s.SensorId == "experience-mode-detector"), "experience-mode-detector sensor missing");
+        foreach (var sensor in sensors)
+        {
+            var observation = await registry.ObserveSensorAsync(sensor.SensorId);
+            Require(observation.Schema == BrowserCapabilityContract.ObservationSchema, "Observation schema mismatch");
+            Require(observation.Completeness == "NOT_CONNECTED", $"{sensor.SensorId} must not claim a complete observation");
+            Require(observation.Data["adapter"] as string == "NOT_CONNECTED", "Adapter state missing");
+            Require(observation.Data["live_observation"] is false, "No default sensor has observed a page");
+        }
+        var page = await registry.ObserveSensorAsync("page-metadata");
+        Require(page.Data["page_state"] as string == "UNKNOWN" && page.Data["has_active_session"] is null,
+            "Disconnected page state and session presence are unknown");
+        Require(!page.Data.ContainsKey("title") && !page.Data.ContainsKey("sanitized_origin"), "No unobserved page title or origin");
+        var aria = await registry.ObserveSensorAsync("aria-snapshot");
+        Require(aria.Data["role_count"] is null, "No invented ARIA role count");
+        var network = await registry.ObserveSensorAsync("network-metadata");
+        Require(network.Data["cdp_attached"] is false && network.Data["evidence"] as string == "NONE",
+            "Default network port is not a CDP attachment or a fixture capture");
+        Require(!network.Data.ContainsKey("observed_http_requests") && !network.Data.ContainsKey("synthetic_events_count"),
+            "Default network port must not invent an observed zero or start a fixture");
+        foreach (var key in new[] { "contains_authorization_header", "contains_cookie_header", "contains_body_payload" })
+            Require(network.Data[key] is false, $"Network port must not contain {key}");
+        Require((await registry.ObserveSensorAsync("missing")).Completeness == "NOT_FOUND", "Unknown sensor must remain distinguishable");
 
-        Require(actuators.Count >= 2, "Expected at least 2 default actuators");
-        Require(actuators.Any(a => a.ActuatorId == "page-navigation"), "page-navigation actuator missing");
-        Require(actuators.Any(a => a.ActuatorId == "dom-interaction"), "dom-interaction actuator missing");
-
-        // 3. Sensor observation & redaction invariants
-        var pageObs = await registry.ObserveSensorAsync("page-metadata");
-        Require(pageObs.Schema == BrowserCapabilityContract.ObservationSchema, "Observation schema mismatch");
-        Require(pageObs.Completeness == "COMPLETE", "Observation completeness mismatch");
-        Require(pageObs.Data.ContainsKey("sanitized_origin"), "Sanitized origin missing from page-metadata");
-
-        var netObs = await registry.ObserveSensorAsync("network-metadata");
-        Require((bool)(netObs.Data["contains_authorization_header"] ?? true) == false, "Network observation must not contain authorization header");
-        Require((bool)(netObs.Data["contains_cookie_header"] ?? true) == false, "Network observation must not contain cookie header");
-        Require((bool)(netObs.Data["contains_body_payload"] ?? true) == false, "Network observation must not contain raw body payloads");
-
-        var unknownObs = await registry.ObserveSensorAsync("non-existent-sensor");
-        Require(unknownObs.Completeness == "NOT_FOUND", "Unknown sensor must report NOT_FOUND completeness");
-
-        // 4. Actuator lease gating (fail-closed)
-        var unleasedReq = new BrowserActuationRequest(
-            RequestId: "req-unleased-001",
-            ActuatorId: "page-navigation",
-            LeaseId: null,
-            RequestedAt: DateTimeOffset.UtcNow,
-            Parameters: new Dictionary<string, object?> { ["url"] = "https://chatgpt.com" });
-
-        var unleasedResult = await registry.ExecuteActuatorAsync(unleasedReq);
-        Require(!unleasedResult.Success, "Unleased actuation must fail");
-        Require(unleasedResult.Outcome == "REFUSED_LEASE_REQUIRED", "Unleased actuation must fail closed with REFUSED_LEASE_REQUIRED");
-
-        // 5. Actuator origin scope gating
-        var outOfScopeReq = new BrowserActuationRequest(
-            RequestId: "req-scope-001",
-            ActuatorId: "page-navigation",
-            LeaseId: "lease-valid-001",
-            RequestedAt: DateTimeOffset.UtcNow,
-            Parameters: new Dictionary<string, object?> { ["url"] = "https://malicious-site.example.com/exploit" });
-
-        var outOfScopeResult = await registry.ExecuteActuatorAsync(outOfScopeReq);
-        Require(!outOfScopeResult.Success, "Out-of-scope actuation must fail");
-        Require(outOfScopeResult.Outcome == "REFUSED_ORIGIN_OUT_OF_SCOPE", "Out-of-scope actuation must report REFUSED_ORIGIN_OUT_OF_SCOPE");
-
-        // 6. Actuator parameter validation
-        var missingParamReq = new BrowserActuationRequest(
-            RequestId: "req-param-001",
-            ActuatorId: "page-navigation",
-            LeaseId: "lease-valid-001",
-            RequestedAt: DateTimeOffset.UtcNow,
-            Parameters: new Dictionary<string, object?>());
-
-        var missingParamResult = await registry.ExecuteActuatorAsync(missingParamReq);
-        Require(!missingParamResult.Success, "Missing parameter actuation must fail");
-        Require(missingParamResult.Outcome == "REFUSED_MISSING_PARAMETER", "Missing parameter must report REFUSED_MISSING_PARAMETER");
-
-        // 7. Successful authorized actuation within origin scope
-        var validNavReq = new BrowserActuationRequest(
-            RequestId: "req-nav-001",
-            ActuatorId: "page-navigation",
-            LeaseId: "lease-valid-001",
-            RequestedAt: DateTimeOffset.UtcNow,
-            Parameters: new Dictionary<string, object?> { ["url"] = "https://chatgpt.com/chat" });
-
-        var validNavResult = await registry.ExecuteActuatorAsync(validNavReq);
-        Require(validNavResult.Success, "Valid in-scope leased navigation must succeed");
-        Require(validNavResult.Outcome == "NAVIGATION_COMPLETED", "Navigation outcome mismatch");
-        Require(validNavResult.EffectVerified, "Navigation effect must be verified");
-
-        // 8. Dom interaction actuator
-        var domReq = new BrowserActuationRequest(
-            RequestId: "req-dom-001",
-            ActuatorId: "dom-interaction",
-            LeaseId: "lease-valid-001",
-            RequestedAt: DateTimeOffset.UtcNow,
-            Parameters: new Dictionary<string, object?>
+        // A caller can supply plausible request data and an arbitrary lease string.
+        // Neither authorizes an effect nor connects a native WebView.
+        foreach (var id in new[] { "page-navigation", "dom-interaction" })
+        {
+            foreach (var lease in new[] { null, "", " ", "lease-valid-001", "owner-claimed-token" })
             {
-                ["target_selector"] = "button[data-testid='send-button']",
-                ["action"] = "CLICK"
-            });
+                var result = await registry.ExecuteActuatorAsync(Request(id, lease));
+                Require(!result.Success && !result.EffectVerified, "An unbound port cannot report an executed/verified effect");
+                Require(result.Outcome == (string.IsNullOrWhiteSpace(lease)
+                    ? "REFUSED_LEASE_REQUIRED" : "REFUSED_ADAPTER_NOT_CONNECTED"), "Precise refusal boundary missing");
+            }
+        }
+        var missingAction = await registry.ExecuteActuatorAsync(Request("missing", "lease"));
+        Require(!missingAction.Success && !missingAction.EffectVerified && missingAction.Outcome == "REFUSED_NOT_FOUND",
+            "Unknown actuator must remain distinguishable");
 
-        var domResult = await registry.ExecuteActuatorAsync(domReq);
-        Require(domResult.Success, "Valid dom interaction must succeed");
-        Require(domResult.Outcome == "INTERACTION_COMPLETED", "Dom interaction outcome mismatch");
+        // Calling the implementations directly cannot bypass the disconnected state.
+        var navigation = new PageNavigationActuator();
+        var directNavigation = await navigation.ExecuteAsync(Request("page-navigation", "lease"));
+        Require(!directNavigation.Success && !directNavigation.EffectVerified &&
+            directNavigation.Outcome == "REFUSED_ADAPTER_NOT_CONNECTED", "Direct navigation cannot invent an effect");
+        var directDom = await new DomInteractionActuator().ExecuteAsync(Request("dom-interaction", "lease"));
+        Require(!directDom.Success && !directDom.EffectVerified &&
+            directDom.Outcome == "REFUSED_ADAPTER_NOT_CONNECTED", "Direct DOM call cannot invent an effect");
+
+        foreach (var url in new[] { "https://other.example/", "https://openai.com/", "https://chatgpt.com.example/",
+                     "https://chatgpt.com:444/", "https://user@chatgpt.com/", "http://chatgpt.com/" })
+        {
+            var result = await navigation.ExecuteAsync(Request("page-navigation", "lease") with
+                { Parameters = new Dictionary<string, object?> { ["url"] = url } });
+            Require(!result.Success && !result.EffectVerified && result.Outcome == "REFUSED_ORIGIN_OUT_OF_SCOPE",
+                "Navigation contract scope must match its exact HTTPS origin");
+        }
+        var missingParameter = await navigation.ExecuteAsync(Request("page-navigation", "lease") with
+            { Parameters = new Dictionary<string, object?>() });
+        Require(!missingParameter.Success && !missingParameter.EffectVerified &&
+            missingParameter.Outcome == "REFUSED_MISSING_PARAMETER", "Direct contract retains parameter diagnosis");
     }
+
+    private static BrowserActuationRequest Request(string id, string? lease) => new(
+        "request-1", id, lease, DateTimeOffset.UtcNow,
+        new Dictionary<string, object?>
+        {
+            ["url"] = "https://chatgpt.com/c/synthetic",
+            ["target_selector"] = "button[data-testid='send-button']",
+            ["action"] = "CLICK"
+        });
 }

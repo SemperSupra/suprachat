@@ -3,13 +3,10 @@
              x:Class="SupraChat.InteractiveTerminalView">
   <Grid RowDefinitions="Auto,Auto,*">
     <WrapPanel x:Name="TerminalControls" Margin="0,0,0,6" ItemSpacing="6" LineSpacing="4" AutomationProperties.Name="Terminal controls">
-      <ComboBox x:Name="ShellChoice" SelectedIndex="0"
+      <ComboBox x:Name="ShellChoice" MaxWidth="320" MinWidth="150"
                 AutomationProperties.AutomationId="Terminal.ShellChoice"
-                AutomationProperties.Name="Interactive terminal shell">
-        <ComboBoxItem Content="Windows PowerShell" />
-        <ComboBoxItem Content="PowerShell (pwsh)" />
-        <ComboBoxItem Content="Command Prompt (cmd)" />
-      </ComboBox>
+                AutomationProperties.Name="Interactive terminal profile"
+                AutomationProperties.HelpText="Choose an installed shell or a profile read from Windows Terminal settings. Your selection applies to the next shell you start." />
       <Button x:Name="StartShell" Click="StartShell_Click" IsEnabled="False"
               AutomationProperties.AutomationId="Terminal.StartShell" AutomationProperties.Name="Start shell">
         <StackPanel Orientation="Horizontal" Spacing="5">
@@ -35,6 +32,17 @@
               ToolTip.Tip="Focus input, reconnect the view, or stage selected text for chat.">
         <Button.Flyout>
           <MenuFlyout>
+            <MenuItem x:Name="ReloadProfilesMenu" Header="Reload terminal profiles" Click="ReloadProfiles_Click"
+                      AutomationProperties.AutomationId="Terminal.ReloadProfiles"
+                      AutomationProperties.HelpText="Read installed shells and Windows Terminal settings again. No shell is started." />
+            <MenuItem x:Name="ChooseSettingsMenu" Header="Choose Windows Terminal settings…" Click="ChooseSettings_Click"
+                      AutomationProperties.AutomationId="Terminal.ChooseSettings"
+                      AutomationProperties.HelpText="Read a settings.json file for this workspace. The original file is not changed." />
+            <MenuItem x:Name="DefaultSettingsMenu" Header="Use default Windows Terminal settings" Click="DefaultSettings_Click"
+                      AutomationProperties.AutomationId="Terminal.DefaultSettings" />
+            <MenuItem Header="Terminal profile details…" Click="ProfileDetails_Click"
+                      AutomationProperties.AutomationId="Terminal.ProfileDetails" />
+            <Separator />
             <MenuItem Header="Focus terminal input" Click="FocusTerminal_Click"
                       AutomationProperties.AutomationId="Terminal.FocusInput"
                       AutomationProperties.Name="Focus terminal"

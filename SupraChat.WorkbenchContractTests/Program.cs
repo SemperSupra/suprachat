@@ -25,6 +25,13 @@ static class Program
     {
         if (args is ["--terminal-arguments"])
             return TerminalCommandArgumentChecks.RunAsync().GetAwaiter().GetResult();
+        if (args is ["--interactive-terminal"])
+            return InteractiveTerminalChecks.RunAsync().GetAwaiter().GetResult();
+        if (args is ["--terminal-profiles"])
+        {
+            Console.WriteLine($"TERMINAL_PROFILES_PASS cases={TerminalProfileChecks.Run()} synthetic_only=true launches_processes=false");
+            return 0;
+        }
         // No local desktop, browser, credential, network, terminal process or profile.
         Check(WorkspacePaneSizing.Choose(750, 400, 48, true, true, false) == WorkspacePaneLayout.ChatOnly,
             "short_stack_gives_chat_full_viewport");

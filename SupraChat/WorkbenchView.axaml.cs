@@ -24,6 +24,8 @@ public partial class WorkbenchView : UserControl
     private readonly LedgerLocalDrafts _drafts;
     private readonly SessionTerminalHost _terminalHost = new();
     private InteractiveTerminalView? _interactiveTerminal;
+    private PairedWorkspaceSettings? _terminalSettings;
+    internal Func<string?, string?, string?>? SaveTerminalProfileSelection { get; set; }
     private string? _w2ReviewId;
     private bool _refreshing;
     private string? _selectedId;
@@ -236,11 +238,12 @@ public partial class WorkbenchView : UserControl
             {
                 GetSettings = () =>
                 {
-                    var directory = _terminalHost.StartupDirectory ??
-                        (Directory.Exists(_terminalHost.WorkingDirectory) ? _terminalHost.WorkingDirectory : Directory.GetCurrentDirectory());
-                    return (directory, _terminalHost.EnvironmentOverrides);
-                }
+                    return (_terminalHost.StartupDirectory, _terminalHost.EnvironmentOverrides);
+                },
+                SaveProfileSelection = (path, profile) => SaveTerminalProfileSelection?.Invoke(path, profile)
             };
+            if (_terminalSettings is { } saved)
+                _interactiveTerminal.ApplyProfileSettings(saved.TerminalSettingsPath, saved.TerminalProfileId);
             _interactiveTerminal.SelectionRequestStarted += () =>
             {
                 if (!_closed) _terminalSelectionContext = (_selectedId, _selectionGeneration, _draftGeneration);
@@ -255,6 +258,7 @@ public partial class WorkbenchView : UserControl
         }
         TerminalModeButton.Content = interactive ? "One-off commands" : "Interactive shell";
         TerminalStatusPill.IsVisible = !interactive;
+        TerminalWorkingDirectory.IsVisible = !interactive;
         TerminalStopButton.IsVisible = !interactive;
         TerminalClearButton.IsVisible = !interactive;
         TerminalConsoleOutput.IsVisible = !interactive;
@@ -265,14 +269,16 @@ public partial class WorkbenchView : UserControl
 
     internal void ApplyTerminalSettings(PairedWorkspaceSettings settings)
     {
+        _terminalSettings = settings;
         DraftWorkspaceName.Text = $"Drafts for workspace: {settings.Name}";
         _terminalHost.StartupDirectory = settings.StartupDirectory;
         _terminalHost.EnvironmentOverrides = settings.EnvironmentOverrides;
+        _interactiveTerminal?.ApplyProfileSettings(settings.TerminalSettingsPath, settings.TerminalProfileId);
         UpdateTerminalDirectory();
     }
 
     private void UpdateTerminalDirectory() =>
-        TerminalWorkingDirectory.Text = "Working Dir: " + (_terminalHost.StartupDirectory ?? _terminalHost.WorkingDirectory);
+        TerminalWorkingDirectory.Text = "Command start directory: " + (_terminalHost.StartupDirectory ?? _terminalHost.WorkingDirectory);
 
     private void TerminalStageSelection_Click(object? sender, RoutedEventArgs e)
     {

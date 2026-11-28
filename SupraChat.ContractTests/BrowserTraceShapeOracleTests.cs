@@ -228,15 +228,31 @@ public static class BrowserTraceShapeOracleTests
             Require(closedRefused, "Ingest on closed session handle must be refused");
         }
 
-        // 6. NetworkMetadataSensor wiring check
+        // 6. Explicit synthetic sensor wiring never implies a native connection
         {
-            var sensor = new NetworkMetadataSensor();
+            var sensor = new NetworkMetadataSensor(new SyntheticTraceShapeOracle());
             Require(sensor.Descriptor.SensorId == "network-metadata", "SensorId mismatch");
             Require(sensor.Descriptor.ObservationKind == "NETWORK_SHAPE_METADATA", "ObservationKind mismatch");
 
             var observation = await sensor.ObserveAsync();
             Require(observation.Schema == BrowserCapabilityContract.ObservationSchema, "Observation schema mismatch");
             Require(observation.Completeness == "UNKNOWN", "Completeness must report UNKNOWN");
+            Require(!sensor.Descriptor.Active, "A synthetic fixture cannot be an active live sensor");
+            Require(observation.Data["cdp_attached"] is false && observation.Data["live_observation"] is false,
+                "Synthetic network fixture cannot claim an attached live browser");
+            Require(observation.Data["evidence"] as string == "SYNTHETIC_ONLY", "Fixture evidence must be explicit");
+            var fixtureEvent = JsonSerializer.Serialize(new
+            {
+                requestId = "sensor-fixture-request",
+                request = new { url = "https://chatgpt.com/synthetic-fixture" }
+            });
+            Require(sensor.Oracle.Ingest(sensor.SessionHandle, "requestWillBeSent", fixtureEvent) == TraceIngestOutcome.Observed,
+                "Explicit fixture remains executable");
+            var populated = await sensor.ObserveAsync();
+            Require(populated.Data["synthetic_events_count"] is 1 && populated.Data["synthetic_http_requests"] is 1,
+                "Synthetic fixture counters must reflect the ingested event");
+            Require(populated.Data["cdp_attached"] is false && populated.Data["live_observation"] is false,
+                "An ingested synthetic event must never promote live observation");
             Require((bool)(observation.Data["contains_authorization_header"] ?? true) == false, "Must not contain auth header");
             Require((bool)(observation.Data["contains_cookie_header"] ?? true) == false, "Must not contain cookie header");
             Require((bool)(observation.Data["contains_body_payload"] ?? true) == false, "Must not contain body payload");

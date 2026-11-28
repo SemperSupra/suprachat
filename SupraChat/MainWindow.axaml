@@ -819,6 +819,13 @@
             <TextBlock Text="Keyboard navigation" FontWeight="SemiBold" />
             <TextBlock Text="Use F6 or Shift+F6 to move between navigation, workspaces, chat controls and terminal controls. Use Tab and Shift+Tab within a region. The embedded terminal forwards F6; the hosted ChatGPT page may require its browser's own navigation keys." TextWrapping="Wrap" />
             <TextBlock Text="Application settings: Command+, on macOS or Control+, on Windows/Linux. Text size: Command/Control with +, − or 0. Session drafts: Command/Control+5." TextWrapping="Wrap" />
+            <TextBlock Text="Browser sessions" FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold"
+                       AutomationProperties.ControlTypeOverride="Header" AutomationProperties.HeadingLevel="2" />
+            <TextBlock x:Name="BrowserConfigurationSummary" TextWrapping="Wrap"
+                       AutomationProperties.AutomationId="Settings.BrowserConfiguration" />
+            <TextBlock Text="Terminal profiles" FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold"
+                       AutomationProperties.ControlTypeOverride="Header" AutomationProperties.HeadingLevel="2" />
+            <TextBlock Text="On Windows, choose your shell in the interactive terminal. Terminal actions can reload Windows Terminal profiles or read a different settings file. Workspace settings can override the starting directory and environment for the next shell. History and completion use the shell's own configuration." TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>

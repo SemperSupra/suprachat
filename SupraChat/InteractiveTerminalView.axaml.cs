@@ -50,7 +50,7 @@ public partial class InteractiveTerminalView : UserControl
     private int _columns = 80;
     private int _rows = 24;
 
-    internal Func<(string Directory, IReadOnlyDictionary<string, string>? Environment)>? GetSettings { get; set; }
+    internal Func<(string? Directory, IReadOnlyDictionary<string, string>? Environment)>? GetSettings { get; set; }
     internal event Action<string>? SelectionForChat;
     internal event Action? SelectionRequestStarted;
     internal event Action<TerminalFocusRequest>? FocusRegionRequested;
@@ -73,6 +73,7 @@ public partial class InteractiveTerminalView : UserControl
     public InteractiveTerminalView()
     {
         InitializeComponent();
+        InitializeProfiles();
         _renderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         _renderTimer.Tick += (_, _) => _ = RenderOutputAsync();
         TerminalView.EnvironmentRequested += (_, args) =>
@@ -156,6 +157,7 @@ public partial class InteractiveTerminalView : UserControl
         _renderTimer.Stop();
         _shell?.Stop();
         _outputReader?.Close();
+        _profileDetails?.Close();
         lock (_outputGate)
         {
             _history.Clear();
@@ -249,10 +251,9 @@ public partial class InteractiveTerminalView : UserControl
                     _ready = true;
                     _ = SendPreferencesAsync();
                     _renderTimer.Start();
-                    StartShell.IsEnabled = !_starting && _shell is null;
-                    InteractiveStatus.Text = _shell is null
-                        ? "Choose a shell, then select Start shell. F6 moves between workspace regions."
-                        : "Shell running. F6 moves between workspace regions.";
+                    UpdateStartAvailability();
+                    if (_shell is null) ShowProfileStatus();
+                    else InteractiveStatus.Text = "Shell running. F6 moves between workspace regions.";
                     break;
                 case "focus-region" when _ready:
                     if (data.GetProperty("direction").GetString() is "next")
@@ -333,11 +334,14 @@ public partial class InteractiveTerminalView : UserControl
         var completion = _shellCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         StartShell.IsEnabled = false;
         ShellChoice.IsEnabled = false;
+        UpdateStartAvailability();
         var ownedShellCreated = false;
         try
         {
             var (directory, variables) = GetSettings();
-            var (executable, arguments) = SelectedShell();
+            if (ShellChoice.SelectedItem is not TerminalLaunchProfile profile)
+                throw new InvalidOperationException("Choose an available terminal profile.");
+            var variablesSnapshot = variables?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
             lock (_outputGate)
             {
                 _history.Clear();
@@ -345,8 +349,14 @@ public partial class InteractiveTerminalView : UserControl
             }
             await SendToViewAsync(_documentToken, "reset");
             var (columns, rows) = (_columns, _rows);
-            var shell = await Task.Run(() => new WindowsInteractiveTerminal(executable, arguments,
-                directory, variables, columns, rows, AppendOutput));
+            var shell = await Task.Run(() =>
+            {
+                // A WSL/UNC startup directory may take time to become available.
+                // Resolve the captured launch settings away from the UI thread.
+                var launch = profile.CreateLaunch(directory, variablesSnapshot);
+                return new WindowsInteractiveTerminal(launch.Executable, launch.Arguments,
+                    launch.Directory, launch.Environment, columns, rows, AppendOutput);
+            });
             ownedShellCreated = true;
             _starting = false;
             if (_closing || _stopWhenStarted)
@@ -357,7 +367,7 @@ public partial class InteractiveTerminalView : UserControl
                 if ((columns, rows) != (_columns, _rows) && !_resizing)
                     _ = ResizeShellAsync(shell);
                 StopShell.IsEnabled = true;
-                InteractiveStatus.Text = "Shell running. Type shell commands here. F6 moves between workspace regions.";
+                InteractiveStatus.Text = $"{profile.Name} is running. History and completion follow this shell's settings. F6 moves between workspace regions.";
                 FocusInput();
             }
             var exitCode = await shell.Completion;
@@ -377,33 +387,12 @@ public partial class InteractiveTerminalView : UserControl
             _shell = null;
             if (!_closing)
             {
-                StartShell.IsEnabled = _ready;
+                UpdateStartAvailability();
                 ShellChoice.IsEnabled = true;
                 StopShell.IsEnabled = false;
             }
             completion.TrySetResult();
         }
-    }
-
-    private (string Executable, string Arguments) SelectedShell() => ShellChoice.SelectedIndex switch
-    {
-        1 => (FindPowerShell(), "-NoLogo"),
-        2 => (Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/D"),
-        _ => (Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo")
-    };
-
-    private static string FindPowerShell()
-    {
-        var directories = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7"));
-        foreach (var directory in directories)
-        {
-            var absolute = directory.Trim().Trim('"');
-            if (Path.IsPathFullyQualified(absolute) && File.Exists(Path.Combine(absolute, "pwsh.exe")))
-                return Path.Combine(absolute, "pwsh.exe");
-        }
-        throw new InvalidOperationException("PowerShell 7 (pwsh) was not found on PATH.");
     }
 
     private void StopShell_Click(object? sender, RoutedEventArgs e)
