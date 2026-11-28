@@ -144,29 +144,16 @@ try {
     } while ([datetime]::UtcNow -lt $deadline)
     throw "UIA_MISSING:$id"
   }
-  $rootTabs = Get-Control 'RootTabs'
-  $tab = $null
-  try { $tab = Get-Control 'Tab.Sessions' 5 } catch {}
-  if (!$tab) {
-    try {
-      $children = $rootTabs.FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-      foreach ($c in $children) {
-        if ($c.Current.AutomationId -eq 'Tab.Sessions' -or $c.Current.Name -eq 'Sessions') {
-          $tab = $c
-          break
-        }
-      }
-      if (!$tab -and $children.Count -ge 4) {
-        $tab = $children[3]
-      }
-    } catch {}
+  # SUPRACHAT_INITIAL_TAB=Sessions opens the workspace-local review directly.
+  # If it is not attached yet, navigate semantically without a positional fallback.
+  $entry = $null
+  try { $entry = Get-Control 'Sessions.NewTitle' 3 } catch {}
+  if (!$entry) {
+    (Get-Control 'Tab.ChatGPT').GetCurrentPattern(
+      [System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    (Get-Control 'Tab.Sessions').GetCurrentPattern(
+      [System.Windows.Automation.InvokePattern]::Pattern).Invoke()
   }
-  if (!$tab) { throw 'UIA_MISSING:Tab.Sessions' }
-  try {
-    $selection = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-    $selection.Select()
-  } catch {}
   $entry = Get-Control 'Sessions.NewTitle' 20
   $entry.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Synthetic W1')
   (Get-Control 'Sessions.Create').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()

@@ -2,14 +2,61 @@
 
 Windows-first, cross-platform ChatGPT parity client and actor-interview surface.
 
-Architecture:
+## Architecture
 
 1. ChatGPT parity surface: an Avalonia NativeWebView pointed at the official https://chatgpt.com/ top-level experience. This inherits the user's normal ChatGPT product/session instead of cloning undocumented backend APIs.
 2. Agent Lab: OpenAI's documented Sign in with ChatGPT / ChatGPT-plan usage flow, direct streamed Responses API calls, and an optional Codex app-server binding.
 
 The separation is intentional: the SIWC preview route does not expose every ChatGPT product capability. The official ChatGPT surface remains the parity path; Agent Lab is the empirical actor qualification path.
 
-Security boundaries:
+## Desktop navigation and accessibility
+
+**Workspace** contains paired chat/terminal workspaces and their **Session
+drafts** action. **Agent Lab**, **Developer tools**, **Connections**, and
+**Settings** provide the other application areas. Session drafts belong to the
+selected workspace rather than a separate top-level destination.
+On macOS, Settings opens in a separate window from the application menu or
+Command+Comma; Windows and Linux use the Settings navigation area.
+
+Use Command on macOS and Control on Windows/Linux for these application
+shortcuts:
+
+| Shortcut | Action |
+| --- | --- |
+| `Command/Control+1` | Workspace |
+| `Command/Control+2` | Agent Lab |
+| `Command/Control+3` | Developer tools |
+| `Command/Control+4` | Connections |
+| `Command/Control+5` | Session drafts in Workspace |
+| `Command/Control+Comma` | Settings |
+| `Command/Control+T` | New workspace |
+| `Command/Control` with `+`, `-`, or `0` | Increase, decrease, or reset native text size |
+
+`F6` and `Shift+F6` move between interface regions; Tab and Shift+Tab move within
+a region. The embedded terminal forwards F6 to the host. Keyboard traversal of
+the hosted ChatGPT page still depends on its native browser integration.
+
+Settings contains native text size, reduced terminal motion, and System/Light/Dark
+appearance. The Windows companion shortcut is an explicit Settings opt-in and
+is disabled by default, retaining Alt+Space for the native window menu.
+Embedded websites manage their own appearance and text size; an
+**Open in browser** action remains available. These implementation features do
+not establish native screen-reader or high-contrast acceptance. See
+[ACCESSIBILITY.md](ACCESSIBILITY.md) for the required runtime evidence and
+[AUDIENCES.md](AUDIENCES.md) for CLI/agent behavior and verification commands.
+Platform adaptation is partial; the accessibility contract records remaining
+native menu, settings-window, theme and assistive-technology qualification.
+
+For the installed CLI shim, command discovery is available without invoking an
+operation:
+
+```text
+suprachat-cli help accessibility-set
+suprachat-cli accessibility
+suprachat-cli accessibility-preferences
+```
+
+## Security boundaries
 
 - no browser-cookie scraping;
 - no undocumented ChatGPT backend endpoints;
@@ -20,14 +67,16 @@ Security boundaries:
 - Codex app-server receives the token only through ACCESS_TOKEN;
 - local credential state remains outside Git.
 
-Current parity posture:
+## Current parity posture
 
 The embedded official ChatGPT surface is intended to carry normal chat/history/model selection, files/images, memory/projects/search/images and web voice according to the user's account and the official web product. Mobile-only Advanced Voice video/screen-share behavior remains a tracked parity gap until an official desktop/web surface or a native adapter is qualified.
 
-Build:
+## Build
 
+```text
 dotnet build SupraChat/SupraChat.csproj -c Release
 dotnet run --project SupraChat.ContractTests/SupraChat.ContractTests.csproj -c Release
+```
 
 Windows 11 includes the Edge WebView2 runtime. Windows 10 may require the WebView2 runtime as an installer prerequisite.
 

@@ -10,7 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="../SupraChat/SupraChat.csproj" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="Avalonia.Desktop" Version="12.1.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
     <PackageReference Include="Avalonia.Controls.WebView" Version="12.1.0" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" GeneratePathProperty="true" ExcludeAssets="all" />
     <!-- Use only the SDK's Core wrapper; Avalonia owns the native browser and loader.

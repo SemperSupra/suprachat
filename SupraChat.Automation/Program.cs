@@ -38,16 +38,36 @@ internal static class Program
     {
         try
         {
-            if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+            if (args.Length == 0)
             {
                 WriteJson(Help());
                 return 0;
             }
 
+            if (args[0] is "-h" or "--help" or "help")
+            {
+                if (args.Length == 1)
+                {
+                    WriteJson(Help());
+                    return 0;
+                }
+                return args.Length == 2
+                    ? WriteCommandHelp(args[1])
+                    : WriteFailure(2, "USAGE", "Use help or help <command>.");
+            }
+
+            // Discovering a command must never invoke it, even if it normally
+            // starts authorization, captures the screen or changes local state.
+            // Only the first option is a help switch. Later tokens can be
+            // literal data, for example: respond --input "--help".
+            if (args.Length > 1 && (args[1] is "-h" or "--help"))
+                return WriteCommandHelp(args[0]);
+
             return args[0] switch
             {
                 "capabilities" => WriteSuccess(Capabilities()),
                 "accessibility" => WriteSuccess(Accessibility()),
+                "workspace-list" => WriteSuccess(SavedWorkspaceInventory.Read()),
                 "accessibility-preferences" => WriteSuccess(await AccessibilityPreferencesAsync()),
                 "accessibility-set" => WriteSuccess(await SetAccessibilityPreferencesAsync(args[1..])),
                 "parity" => WriteSuccess(ReadCatalog("audience-parity-20261001.json")),
@@ -144,8 +164,9 @@ internal static class Program
         {
             new { name = "capabilities", description = "Read machine/product capability metadata." },
             new { name = "accessibility", description = "Read the cross-platform accessibility/UI/UX/DX contract." },
-            new { name = "accessibility-preferences", description = "Read effective local accessibility preferences." },
-            new { name = "accessibility-set", description = "Set local accessibility preferences.", syntax = "accessibility-set [--scale <0.8-2.0>] [--reduced-motion <true|false>]" },
+            new { name = "workspace-list", description = "List saved local workspace identities and configuration status." },
+            new { name = "accessibility-preferences", description = "Read saved local accessibility preferences; does not inspect a running GUI." },
+            new { name = "accessibility-set", description = "Save local accessibility preferences for the next window start.", syntax = "accessibility-set [--scale <0.8-2.0>] [--reduced-motion <true|false>] [--appearance <System|Light|Dark>] [--companion-shortcut <true|false>]" },
             new { name = "parity", description = "Read machine-readable human/accessibility/automation/agent parity by capability." },
             new { name = "catalog", description = "Read the packaged SIWC + Codex capability catalogs." },
             new { name = "codex-catalog", description = "Read packaged Codex stable-runtime + upstream-frontier surfaces." },
@@ -215,8 +236,27 @@ internal static class Program
             new { name = "session-restore", description = "Restore an archived session back to the active list.", syntax = "session-restore --session <id> [--port <port>]" },
             new { name = "stdio", description = "Serve line-delimited JSON-RPC 2.0 for agent clients with sessionful Codex events." }
         },
-        auth_boundary = "Interactive authorization is completed by a human through the GUI. Machine shells reuse the same protected local credential store."
+        help = "Use help <command> or <command> --help to inspect a command without invoking it.",
+        auth_boundary = "Interactive authorization is completed by a human. Machine shells reuse the same protected local credential store."
     };
+
+    private static int WriteCommandHelp(string commandName)
+    {
+        var help = JsonSerializer.SerializeToElement(Help(), CliJsonOptions);
+        var command = help.GetProperty("commands").EnumerateArray()
+            .FirstOrDefault(item => item.GetProperty("name").GetString() == commandName);
+        if (command.ValueKind == JsonValueKind.Undefined)
+            return WriteFailure(2, "USAGE", $"Unknown command: {commandName}. Use help to list commands.");
+
+        WriteJson(new
+        {
+            schema = Schema,
+            product = "SupraChat",
+            command,
+            invoked = false
+        });
+        return 0;
+    }
 
     private static object Capabilities() => new
     {
@@ -228,6 +268,27 @@ internal static class Program
             human = new { ui = "desktop-gui", supported = true },
             automation = new { ui = "console-json", supported = true },
             agent = new { ui = "json-rpc-stdio", supported = true }
+        },
+        protocol = new
+        {
+            version = "2.0",
+            framing = "one-json-object-per-line",
+            parameters = "named-object",
+            batch_requests = false,
+            notification_responses = false,
+            concurrent_methods = new[] { "responses/create", "responses/raw" },
+            maximum_concurrent_owned_requests = 8,
+            other_methods = "serialized; a pending call can delay subsequent requests",
+            cancellation = "control/preview followed by control/apply for owned local streams; remote stop is not verified",
+            end_of_input = "waits for pending owned requests, then closes session transports",
+            errors = new
+            {
+                parse_error = -32700,
+                invalid_request = -32600,
+                method_not_found = -32601,
+                invalid_params = -32602,
+                application_error_type = "error.data.type"
+            }
         },
         bindings = new[]
         {
@@ -253,6 +314,7 @@ internal static class Program
             "session/restore",
             "capabilities/read",
             "accessibility/read",
+            "workspace/list",
             "accessibility/preferences/read",
             "accessibility/preferences/write",
             "parity/read",
@@ -771,41 +833,86 @@ internal static class Program
             platform = PlatformName(),
             interface_scale = value.InterfaceScale,
             reduced_motion = value.ReducedMotion,
+            appearance = value.Appearance,
+            companion_shortcut = value.CompanionShortcut,
+            companion_shortcut_supported = OperatingSystem.IsWindows(),
             minimum_scale = AccessibilityPreferencesStore.MinimumScale,
             maximum_scale = AccessibilityPreferencesStore.MaximumScale,
-            scale_step = AccessibilityPreferencesStore.ScaleStep
+            scale_step = AccessibilityPreferencesStore.ScaleStep,
+            source = "saved_preferences",
+            gui_state_inspected = false
         };
     }
 
     private static async Task<object> SetAccessibilityPreferencesAsync(string[] args)
     {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < args.Length; index += 2)
+        {
+            var option = args[index];
+            if (option is not ("--scale" or "--reduced-motion" or "--appearance" or "--companion-shortcut"))
+                throw new MachineException(2, "USAGE", $"Unknown accessibility preference option: {option}.");
+            if (!seen.Add(option))
+                throw new MachineException(2, "USAGE", $"Option {option} may only be supplied once.");
+            if (index + 1 >= args.Length)
+                throw new MachineException(2, "USAGE", $"Option {option} requires a value.");
+        }
+
         var current = await AccessibilityPreferencesStore.LoadAsync();
         var scale = current.InterfaceScale;
         var reducedMotion = current.ReducedMotion;
+        var appearance = current.Appearance;
+        var companionShortcut = current.CompanionShortcut;
 
         var scaleText = Option(args, "--scale");
-        if (!string.IsNullOrWhiteSpace(scaleText))
+        if (scaleText is not null)
         {
             if (!double.TryParse(scaleText, NumberStyles.Float, CultureInfo.InvariantCulture, out scale))
                 throw new MachineException(2, "INVALID_PARAMS", "--scale must be a number.");
+            ValidateAccessibilityScale(scale);
         }
 
         var motionText = Option(args, "--reduced-motion");
-        if (!string.IsNullOrWhiteSpace(motionText))
+        if (motionText is not null)
         {
             if (!bool.TryParse(motionText, out reducedMotion))
                 throw new MachineException(2, "INVALID_PARAMS", "--reduced-motion must be true or false.");
         }
 
-        var saved = await AccessibilityPreferencesStore.SaveAsync(scale, reducedMotion);
+        if (Option(args, "--appearance") is { } appearanceText)
+            appearance = ValidateAccessibilityAppearance(appearanceText);
+
+        if (Option(args, "--companion-shortcut") is { } companionText &&
+            !bool.TryParse(companionText, out companionShortcut))
+            throw new MachineException(2, "INVALID_PARAMS", "--companion-shortcut must be true or false.");
+
+        var saved = await AccessibilityPreferencesStore.SaveAsync(scale, reducedMotion, appearance, companionShortcut);
         return new
         {
             schema = AccessibilityPreferencesStore.Schema,
             platform = PlatformName(),
             interface_scale = saved.InterfaceScale,
-            reduced_motion = saved.ReducedMotion
+            reduced_motion = saved.ReducedMotion,
+            appearance = saved.Appearance,
+            companion_shortcut = saved.CompanionShortcut,
+            companion_shortcut_supported = OperatingSystem.IsWindows(),
+            application = "saved_for_next_window_start",
+            gui_state_inspected = false
         };
     }
+
+    private static void ValidateAccessibilityScale(double scale)
+    {
+        if (!double.IsFinite(scale) ||
+            scale < AccessibilityPreferencesStore.MinimumScale ||
+            scale > AccessibilityPreferencesStore.MaximumScale)
+            throw new MachineException(2, "INVALID_PARAMS", "Interface scale must be a finite number between 0.8 and 2.0.");
+    }
+
+    private static string ValidateAccessibilityAppearance(string appearance) =>
+        new[] { "System", "Light", "Dark" }.FirstOrDefault(
+            value => string.Equals(value, appearance, StringComparison.OrdinalIgnoreCase))
+        ?? throw new MachineException(2, "INVALID_PARAMS", "Appearance must be System, Light or Dark.");
 
     private static object ReadCombinedCatalog() => new
     {
@@ -1411,7 +1518,7 @@ internal static class Program
                 if (concurrent)
                 {
                     if (pending.Count >= 8)
-                        await WriteRpcLineAsync(RpcError(line, -32000, "BUSY", "Owned request capacity reached."));
+                        await ProcessRpcLineAsync(line, brokerSession, capacityReached: true);
                     else pending.Add(ProcessRpcLineAsync(line, brokerSession));
                 }
                 else await ProcessRpcLineAsync(line, brokerSession);
@@ -1427,23 +1534,64 @@ internal static class Program
         return 0;
     }
 
-    private static async Task ProcessRpcLineAsync(string line, BrokerStdioSession brokerSession)
+    private static async Task ProcessRpcLineAsync(
+        string line,
+        BrokerStdioSession brokerSession,
+        bool capacityReached = false)
     {
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(line);
+        }
+        catch (JsonException)
+        {
+            await WriteRpcLineAsync(RpcError(null, -32700, "PARSE_ERROR", "Input is not valid JSON."));
+            return;
+        }
+
+        using var requestDocument = document;
+        JsonElement? id = null;
+        var notification = false;
         object response;
         try
         {
-            using var document = JsonDocument.Parse(line);
             var root = document.RootElement;
-            var id = root.TryGetProperty("id", out var idValue) ? idValue.Clone() : default(JsonElement?);
-            var method = root.TryGetProperty("method", out var methodValue)
-                ? methodValue.GetString()
-                : null;
-            var parameters = root.TryGetProperty("params", out var p) ? p.Clone() : default(JsonElement?);
+            if (root.ValueKind != JsonValueKind.Object)
+                throw new MachineException(2, "INVALID_REQUEST", "Each line must contain one JSON-RPC request object; batches are not supported.");
 
-            if (string.IsNullOrWhiteSpace(method))
-                throw new MachineException(2, "INVALID_REQUEST", "JSON-RPC method is required.");
+            var envelopeMembers = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in root.EnumerateObject())
+                if ((property.Name is "jsonrpc" or "method" or "id" or "params") && !envelopeMembers.Add(property.Name))
+                    throw new MachineException(2, "INVALID_REQUEST", "JSON-RPC envelope members must be unique.");
 
-            var result = await DispatchRpcAsync(method, parameters, brokerSession);
+            if (!root.TryGetProperty("jsonrpc", out var version) ||
+                version.ValueKind != JsonValueKind.String || version.GetString() != "2.0")
+                throw new MachineException(2, "INVALID_REQUEST", "jsonrpc must be the string 2.0.");
+            if (!root.TryGetProperty("method", out var methodValue) ||
+                methodValue.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(methodValue.GetString()))
+                throw new MachineException(2, "INVALID_REQUEST", "JSON-RPC method must be a non-empty string.");
+
+            if (root.TryGetProperty("id", out var idValue))
+            {
+                if (idValue.ValueKind is not (JsonValueKind.String or JsonValueKind.Number or JsonValueKind.Null))
+                    throw new MachineException(2, "INVALID_REQUEST", "JSON-RPC id must be a string, number or null.");
+                id = idValue.Clone();
+            }
+            else
+                notification = true;
+
+            JsonElement? parameters = null;
+            if (root.TryGetProperty("params", out var parameterValue))
+            {
+                if (parameterValue.ValueKind != JsonValueKind.Object)
+                    throw new MachineException(2, "INVALID_PARAMS", "SupraChat methods accept named parameters in a JSON object.");
+                parameters = parameterValue.Clone();
+            }
+            if (capacityReached)
+                throw new MachineException(4, "BUSY", "Owned request capacity reached.");
+
+            var result = await DispatchRpcAsync(methodValue.GetString()!, parameters, brokerSession);
             response = new
             {
                 jsonrpc = "2.0",
@@ -1453,18 +1601,23 @@ internal static class Program
         }
         catch (MachineException ex)
         {
-            response = RpcError(line, -32000, ex.Code, ex.Message);
-        }
-        catch (JsonException ex)
-        {
-            response = RpcError(line, -32700, "PARSE_ERROR", ex.Message);
+            var code = ex.Code switch
+            {
+                "INVALID_REQUEST" => -32600,
+                "METHOD_NOT_FOUND" => -32601,
+                "INVALID_PARAMS" or "USAGE" => -32602,
+                _ => -32000
+            };
+            response = RpcError(id, code, ex.Code, ex.Message);
         }
         catch (Exception ex)
         {
-            response = RpcError(line, -32001, "FAILED", SafeMessage(ex));
+            response = RpcError(id, -32001, "FAILED", SafeMessage(ex));
         }
 
-        await WriteRpcLineAsync(response);
+        // A valid notification has no reply, including when its method fails.
+        if (!notification)
+            await WriteRpcLineAsync(response);
     }
 
     private static async Task<object> DispatchRpcAsync(string method, JsonElement? parameters, BrokerStdioSession brokerSession)
@@ -1486,6 +1639,7 @@ internal static class Program
             "session/restore" => await RpcSessionRestoreAsync(parameters),
             "capabilities/read" => Capabilities(),
             "accessibility/read" => Accessibility(),
+            "workspace/list" => SavedWorkspaceInventory.Read(),
             "accessibility/preferences/read" => await AccessibilityPreferencesAsync(),
             "accessibility/preferences/write" => await RpcAccessibilityPreferencesWriteAsync(parameters),
             "parity/read" => ReadCatalog("audience-parity-20261001.json"),
@@ -1852,11 +2006,18 @@ internal static class Program
         var current = await AccessibilityPreferencesStore.LoadAsync();
         var scale = current.InterfaceScale;
         var reducedMotion = current.ReducedMotion;
+        var appearance = current.Appearance;
+        var companionShortcut = current.CompanionShortcut;
+
+        foreach (var property in p.EnumerateObject())
+            if (property.Name is not ("interface_scale" or "reduced_motion" or "appearance" or "companion_shortcut"))
+                throw new MachineException(2, "INVALID_PARAMS", $"Unknown accessibility preference: {property.Name}.");
 
         if (p.TryGetProperty("interface_scale", out var scaleValue))
         {
             if (scaleValue.ValueKind != JsonValueKind.Number || !scaleValue.TryGetDouble(out scale))
                 throw new MachineException(2, "INVALID_PARAMS", "interface_scale must be a number.");
+            ValidateAccessibilityScale(scale);
         }
 
         if (p.TryGetProperty("reduced_motion", out var motionValue))
@@ -1866,13 +2027,32 @@ internal static class Program
             reducedMotion = motionValue.GetBoolean();
         }
 
-        var saved = await AccessibilityPreferencesStore.SaveAsync(scale, reducedMotion);
+        if (p.TryGetProperty("appearance", out var appearanceValue))
+        {
+            if (appearanceValue.ValueKind != JsonValueKind.String)
+                throw new MachineException(2, "INVALID_PARAMS", "appearance must be System, Light or Dark.");
+            appearance = ValidateAccessibilityAppearance(appearanceValue.GetString()!);
+        }
+
+        if (p.TryGetProperty("companion_shortcut", out var companionValue))
+        {
+            if (companionValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new MachineException(2, "INVALID_PARAMS", "companion_shortcut must be a boolean.");
+            companionShortcut = companionValue.GetBoolean();
+        }
+
+        var saved = await AccessibilityPreferencesStore.SaveAsync(scale, reducedMotion, appearance, companionShortcut);
         return new
         {
             schema = AccessibilityPreferencesStore.Schema,
             platform = PlatformName(),
             interface_scale = saved.InterfaceScale,
-            reduced_motion = saved.ReducedMotion
+            reduced_motion = saved.ReducedMotion,
+            appearance = saved.Appearance,
+            companion_shortcut = saved.CompanionShortcut,
+            companion_shortcut_supported = OperatingSystem.IsWindows(),
+            application = "saved_for_next_window_start",
+            gui_state_inspected = false
         };
     }
 
@@ -2297,20 +2477,8 @@ internal static class Program
         }
     }
 
-    private static object RpcError(string line, int code, string type, string message)
-    {
-        JsonElement? id = null;
-        try
-        {
-            using var doc = JsonDocument.Parse(line);
-            if (doc.RootElement.TryGetProperty("id", out var value))
-                id = value.Clone();
-        }
-        catch
-        {
-        }
-
-        return new
+    private static object RpcError(JsonElement? id, int code, string type, string message) =>
+        new
         {
             jsonrpc = "2.0",
             id,
@@ -2321,7 +2489,6 @@ internal static class Program
                 data = new { type }
             }
         };
-    }
 
     private static async Task<ResolvedAuthCredential> RequireAuthAsync(string[]? args = null, bool requirePlanUsage = false, bool requireDirectRestAccess = false)
     {
@@ -3051,8 +3218,10 @@ internal static class Program
 
     private static string SafeMessage(Exception ex)
     {
-        var message = ex.Message.Replace("\r", " ").Replace("\n", " ").Trim();
-        message = message.Replace("Bearer ", "Bearer <redacted> ", StringComparison.OrdinalIgnoreCase);
+        var message = System.Text.RegularExpressions.Regex.Replace(
+                TerminalTransferBridge.RedactSecrets(ex.Message), @"\bBearer\s+\S+", "Bearer [REDACTED]",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)
+            .Replace("\r", " ").Replace("\n", " ").Trim();
         return message.Length <= 1000 ? message : message[..1000] + "…";
     }
 

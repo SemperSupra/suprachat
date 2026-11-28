@@ -19,15 +19,41 @@ namespace SupraChat;
 public partial class WorkbenchView : UserControl
 {
     private readonly IWorkbenchSessionAuthority _authority;
+    private readonly WorkbenchSessionClose _sessionClose;
+    private readonly WorkbenchSessionRestore _sessionRestore;
     private readonly LedgerLocalDrafts _drafts;
     private readonly SessionTerminalHost _terminalHost = new();
+    private InteractiveTerminalView? _interactiveTerminal;
     private string? _w2ReviewId;
     private bool _refreshing;
     private string? _selectedId;
     private int _refreshGeneration;
+    private int _previewGeneration;
+    private int _selectionGeneration;
+    private int _draftGeneration;
+    private int _metadataGeneration;
+    private int _archiveSelectionGeneration;
+    private string? _requestedSelectedId;
+    private string _editorTargetId = "__workspace__";
+    private bool _selectionPending;
+    private bool _restoringEditor;
+    private bool _creating;
+    private bool _commandRunning;
+    private Task _commandCompletion = Task.CompletedTask;
+    private bool _closed;
+    private int _metadataMutations;
+    private (string? Target, int SelectionGeneration, int DraftGeneration)? _terminalSelectionContext;
+    private AccessibilityPreferences _accessibilityPreferences = AccessibilityPreferences.Default;
+    private double _minimumTerminalHeight;
+    private double _minimumTerminalWidth;
+    private readonly Dictionary<string, LedgerDiscardedDrafts> _discardedDrafts = new(StringComparer.Ordinal);
     private IReadOnlyList<CodeSnippet> _extractedSnippets = Array.Empty<CodeSnippet>();
 
     public WorkbenchView() : this(CreateDefaultAuthority())
+    {
+    }
+
+    public WorkbenchView(bool enableNativeTerminal) : this(CreateDefaultAuthority(), enableNativeTerminal)
     {
     }
 
@@ -42,29 +68,322 @@ public partial class WorkbenchView : UserControl
         return new W6SyntheticWorkbenchSessionAuthority(port);
     }
 
-    public WorkbenchView(IWorkbenchSessionAuthority authority)
+    public WorkbenchView(IWorkbenchSessionAuthority authority, bool enableNativeTerminal = true)
     {
         _authority = authority ?? throw new ArgumentNullException(nameof(authority));
+        _sessionClose = new WorkbenchSessionClose(_authority);
+        _sessionRestore = new WorkbenchSessionRestore(_authority);
         _drafts = new LedgerLocalDrafts(_authority);
         InitializeComponent();
+        var runShortcut = OperatingSystem.IsMacOS() ? "Command+Enter" : "Ctrl+Enter";
+        ToolTip.SetTip(TerminalRunButton, "Run command (" + runShortcut + ")");
+        Avalonia.Automation.AutomationProperties.SetAcceleratorKey(TerminalRunButton, runShortcut);
+        Avalonia.Automation.AutomationProperties.SetHelpText(TerminalCommandInput,
+            runShortcut + " runs the command. Enter inserts a line break. Review multiline text before running.");
+        W0NewTitle.TextChanging += (_, _) => _metadataGeneration++;
+        TerminalCommandInput.TextChanging += (_, _) =>
+        {
+            if (!_closed && !_restoringEditor) W2ClearReview();
+            SaveCurrentEditor();
+        };
 
         _terminalHost.OutputReceived += OnTerminalOutputReceived;
         _terminalHost.StateChanged += OnTerminalStateChanged;
+        if (enableNativeTerminal && WindowsInteractiveTerminal.IsSupported)
+        {
+            TerminalModeButton.IsVisible = true;
+            SetInteractiveMode(true);
+        }
 
         _ = RefreshAsync();
+    }
+
+    internal void MoveTerminalTo(ContentControl? destination)
+    {
+        if (_closed) return;
+        SessionTerminalDock.Content = null;
+        (destination ?? SessionTerminalDock).Content = SessionTerminalPane;
+        SplitPaneGrid.ColumnDefinitions = destination is null
+            ? new ColumnDefinitions("*,*") : new ColumnDefinitions("*,0");
+        SessionTerminalDock.IsVisible = destination is null;
+    }
+
+    internal double MinimumTerminalWidth
+    {
+        get
+        {
+            var required = InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
+                ? _interactiveTerminal.MinimumUsableWidth + 34
+                : Math.Max(320, TerminalRunButton.DesiredSize.Width + 180 * _accessibilityPreferences.InterfaceScale + 40);
+            return _minimumTerminalWidth = Math.Max(_minimumTerminalWidth, required);
+        }
+    }
+
+    internal double MinimumTerminalHeight
+    {
+        get
+        {
+            var scale = _accessibilityPreferences.InterfaceScale;
+            var header = Math.Max(TerminalHeader.Bounds.Height, 76 * scale) + 8;
+            var body = InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
+                ? _interactiveTerminal.MinimumUsableHeight
+                : Math.Max(TerminalCommandRow.Bounds.Height, 36 * scale) +
+                    Math.Max(TerminalTransferExpander.Bounds.Height, 36 * scale) +
+                    6 * 12 * scale * 1.5 + 34;
+            // Retain the conservative size across side/single-pane reflow; a wider
+            // compact pane must not trigger a split/compact oscillation.
+            return _minimumTerminalHeight = Math.Max(_minimumTerminalHeight, header + body + 26);
+        }
+    }
+
+    internal void FocusDraftInput()
+    {
+        if (W2DraftInput.IsEffectivelyEnabled) W2DraftInput.Focus();
+        else W0NewTitle.Focus();
+    }
+    internal void FocusSessionList()
+    {
+        if (W0Sessions.ItemCount > 0) W0Sessions.Focus();
+        else W0NewTitle.Focus();
+    }
+    internal event Action<TerminalFocusRequest>? FocusRegionRequested;
+    internal void ApplyAccessibilityPreferences(AccessibilityPreferences preferences)
+    {
+        if (_closed) return;
+        if (_accessibilityPreferences.InterfaceScale != preferences.InterfaceScale)
+            _minimumTerminalHeight = _minimumTerminalWidth = 0;
+        _accessibilityPreferences = preferences;
+        _interactiveTerminal?.ApplyAccessibilityPreferences(preferences);
+    }
+    internal void FocusCommandInput()
+    {
+        if (InteractiveTerminalHost.IsVisible)
+            _interactiveTerminal?.FocusInput();
+        else
+            TerminalCommandInput.Focus();
+    }
+
+    internal bool HasTransientWork => !_closed && (_drafts.HasContent || _creating || _metadataMutations > 0 ||
+        _commandRunning || _sessionClose.HasPendingWork || _sessionRestore.HasPendingWork ||
+        _discardedDrafts.Values.Any(value => value.Buffers.TerminalInput.Length > 0 || value.Buffers.ChatInput.Length > 0 ||
+            value.Editor.Input.Length > 0 || value.Editor.CommandInput.Length > 0) ||
+        (_interactiveTerminal?.HasTransientWork ?? false));
+
+    internal Task CloseCompletion => Task.WhenAll(ObserveCommandStoppedAsync(),
+        _interactiveTerminal?.CloseCompletion ?? Task.CompletedTask);
+
+    internal Task StopForApplicationCloseAsync()
+    {
+        _terminalHost.Stop();
+        var terminal = _interactiveTerminal?.StopAsync() ?? Task.CompletedTask;
+        return Task.WhenAll(ObserveCommandStoppedAsync(), terminal);
+    }
+
+    private async Task ObserveCommandStoppedAsync()
+    {
+        try { await _commandCompletion; }
+        // A predispatch refusal is not a live process. Preserve real ownership
+        // failures, but do not prevent closing after a previously failed command.
+        catch (Exception) when (!_terminalHost.IsRunning) { }
+    }
+
+    /// <summary>Final workspace teardown; ordinary Stop remains a separate, reusable terminal action.</summary>
+    internal void CloseWorkspace()
+    {
+        if (_closed) return;
+        _closed = true;
+        _refreshGeneration++;
+        _selectionGeneration++;
+        _draftGeneration++;
+        _previewGeneration++;
+        _archiveSelectionGeneration++;
+        _terminalSelectionContext = null;
+        _terminalHost.OutputReceived -= OnTerminalOutputReceived;
+        _terminalHost.StateChanged -= OnTerminalStateChanged;
+        if (_interactiveTerminal is not null)
+        {
+            _interactiveTerminal.SelectionForChat -= StageRequestedTerminalSelection;
+            _interactiveTerminal.CloseShell();
+        }
+        _terminalHost.Dispose();
+        _drafts.Dispose();
+        _discardedDrafts.Clear();
+        _w2ReviewId = null;
+        _extractedSnippets = Array.Empty<CodeSnippet>();
+        _restoringEditor = true;
+        try
+        {
+            W2DraftInput.Text = TerminalCommandInput.Text = W2ReviewOutput.Text = string.Empty;
+            W2TerminalDraft.Text = W2ChatDraft.Text = W0Output.Text = TerminalConsoleOutput.Text = string.Empty;
+            SnippetsList.ItemsSource = null;
+            SnippetsContainer.IsVisible = false;
+        }
+        finally { _restoringEditor = false; }
+    }
+
+    internal void CloseTerminal() => CloseWorkspace();
+    internal event Action? DraftReviewRequested;
+
+    private void TerminalMode_Click(object? sender, RoutedEventArgs e) =>
+        SetInteractiveMode(!InteractiveTerminalHost.IsVisible);
+
+    private void SetInteractiveMode(bool interactive)
+    {
+        _minimumTerminalHeight = _minimumTerminalWidth = 0;
+        if (interactive && _interactiveTerminal is null)
+        {
+            _interactiveTerminal = new InteractiveTerminalView
+            {
+                GetSettings = () =>
+                {
+                    var directory = _terminalHost.StartupDirectory ??
+                        (Directory.Exists(_terminalHost.WorkingDirectory) ? _terminalHost.WorkingDirectory : Directory.GetCurrentDirectory());
+                    return (directory, _terminalHost.EnvironmentOverrides);
+                }
+            };
+            _interactiveTerminal.SelectionRequestStarted += () =>
+            {
+                if (!_closed) _terminalSelectionContext = (_selectedId, _selectionGeneration, _draftGeneration);
+            };
+            _interactiveTerminal.SelectionForChat += StageRequestedTerminalSelection;
+            _interactiveTerminal.FocusRegionRequested += request =>
+            {
+                if (!_closed) FocusRegionRequested?.Invoke(request);
+            };
+            _interactiveTerminal.ApplyAccessibilityPreferences(_accessibilityPreferences);
+            InteractiveTerminalHost.Content = _interactiveTerminal;
+        }
+        TerminalModeButton.Content = interactive ? "One-off commands" : "Interactive shell";
+        TerminalStatusPill.IsVisible = !interactive;
+        TerminalStopButton.IsVisible = !interactive;
+        TerminalClearButton.IsVisible = !interactive;
+        TerminalConsoleOutput.IsVisible = !interactive;
+        TerminalCommandRow.IsVisible = !interactive;
+        TerminalTransferControls.IsVisible = !interactive;
+        InteractiveTerminalHost.IsVisible = interactive;
+    }
+
+    internal void ApplyTerminalSettings(PairedWorkspaceSettings settings)
+    {
+        DraftWorkspaceName.Text = $"Drafts for workspace: {settings.Name}";
+        _terminalHost.StartupDirectory = settings.StartupDirectory;
+        _terminalHost.EnvironmentOverrides = settings.EnvironmentOverrides;
+        UpdateTerminalDirectory();
+    }
+
+    private void UpdateTerminalDirectory() =>
+        TerminalWorkingDirectory.Text = "Working Dir: " + (_terminalHost.StartupDirectory ?? _terminalHost.WorkingDirectory);
+
+    private void TerminalStageSelection_Click(object? sender, RoutedEventArgs e)
+    {
+        var selected = TerminalConsoleOutput.SelectedText;
+        if (string.IsNullOrWhiteSpace(selected))
+        {
+            TerminalStatusText.Text = "Select terminal output first.";
+            return;
+        }
+        StageTerminalSelectionAsync(selected);
+    }
+
+    private void StageRequestedTerminalSelection(string text)
+    {
+        if (_closed) return;
+        var context = _terminalSelectionContext;
+        _terminalSelectionContext = null;
+        if (context is null || _selectionPending || context.Value.Target != _selectedId ||
+            context.Value.SelectionGeneration != _selectionGeneration || context.Value.DraftGeneration != _draftGeneration)
+        {
+            TerminalStatusText.Text = "The session or draft changed while reading the selection. Select the output again.";
+            return;
+        }
+        StageTerminalSelectionAsync(text);
+    }
+
+    private async void StageTerminalSelectionAsync(string text)
+    {
+        if (!TryFillReviewInput(text)) return;
+        DraftReviewRequested?.Invoke();
+        await W2PrepareAsync("terminal-to-chat");
+    }
+
+    private async void TerminalPasteClipboard_Click(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (TopLevel.GetTopLevel(SessionTerminalPane)?.Clipboard is not { } clipboard)
+                return;
+            var selectionGeneration = _selectionGeneration;
+            var selected = _selectedId;
+            var text = await clipboard.TryGetTextAsync();
+            if (_closed || _selectionPending || _selectionGeneration != selectionGeneration || _selectedId != selected) return;
+            if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > 16 * 1024)
+            {
+                TerminalStatusText.Text = "Copy text up to 16 KiB first.";
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(TerminalCommandInput.Text))
+            {
+                TerminalStatusText.Text = "Clear the current command draft before pasting.";
+                return;
+            }
+            if (!SessionTerminalPane.IsEffectivelyVisible)
+                return;
+            TerminalCommandInput.Text = text;
+            TerminalStatusText.Text = "Pasted into command draft. Review before running.";
+            FocusCommandInput();
+        }
+        catch (InvalidOperationException)
+        {
+            TerminalStatusText.Text = "Clipboard unavailable.";
+        }
+    }
+
+    private async void TerminalCopyChatDraft_Click(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var chatDraft = _drafts.ReadSelected().ChatInput;
+            if (string.IsNullOrWhiteSpace(chatDraft))
+            {
+                TerminalStatusText.Text = "Review and stage a chat draft first.";
+                return;
+            }
+            if (TopLevel.GetTopLevel(SessionTerminalPane)?.Clipboard is not { } clipboard)
+            {
+                TerminalStatusText.Text = "Clipboard unavailable.";
+                return;
+            }
+            await clipboard.SetTextAsync(chatDraft);
+            if (_closed) return;
+            TerminalStatusText.Text = "Copied draft. Paste into ChatGPT to review and send.";
+        }
+        catch (InvalidOperationException)
+        {
+            TerminalStatusText.Text = "No current session draft to copy.";
+        }
     }
 
     private void OnTerminalOutputReceived(string line)
     {
         Dispatcher.UIThread.Post(() =>
         {
+            if (_closed) return;
             if (line == "\x1Bc")
             {
                 TerminalConsoleOutput.Text = string.Empty;
                 return;
             }
+            var selectionStart = TerminalConsoleOutput.SelectionStart;
+            var selectionEnd = TerminalConsoleOutput.SelectionEnd;
+            var preserveSelection = selectionStart != selectionEnd;
             TerminalConsoleOutput.Text += line + Environment.NewLine;
-            TerminalConsoleOutput.CaretIndex = TerminalConsoleOutput.Text?.Length ?? 0;
+            if (preserveSelection)
+            {
+                TerminalConsoleOutput.SelectionStart = selectionStart;
+                TerminalConsoleOutput.SelectionEnd = selectionEnd;
+            }
+            else
+                TerminalConsoleOutput.CaretIndex = TerminalConsoleOutput.Text?.Length ?? 0;
         });
     }
 
@@ -72,6 +391,7 @@ public partial class WorkbenchView : UserControl
     {
         Dispatcher.UIThread.Post(() =>
         {
+            if (_closed) return;
             TerminalRunButton.IsEnabled = !isRunning;
             TerminalStopButton.IsEnabled = isRunning;
             TerminalStatusText.Text = isRunning ? "Running..." : "Shell Ready";
@@ -82,19 +402,19 @@ public partial class WorkbenchView : UserControl
     // or apply an older response after another selection/refresh has begun.
     private async Task RefreshAsync(string? notice = null)
     {
+        if (_closed) return;
         var generation = ++_refreshGeneration;
+        var selectionGeneration = _selectionGeneration;
         LedgerWorkbenchReadReceipt receipt;
         try
         {
-            receipt = await _authority.ReadAsync(_selectedId);
+            receipt = await _authority.ReadAsync(_selectionPending ? _requestedSelectedId : _selectedId);
         }
         catch (Exception)
         {
             if (generation == _refreshGeneration)
             {
-                W0Sessions.ItemsSource = null;
-                W0Output.Text = string.Empty;
-                W0Status.Text = "OWNER_UNAVAILABLE: session view cannot connect; no local fallback.";
+                W0Status.Text = "Session owner unavailable. Your drafts are retained. Use Refresh sessions to reconnect.";
             }
             return;
         }
@@ -102,29 +422,37 @@ public partial class WorkbenchView : UserControl
         if (generation != _refreshGeneration) return;
         if (receipt.Snapshot is null)
         {
-            W0Sessions.ItemsSource = null;
-            W0Output.Text = string.Empty;
-            W0Status.Text = "Session view refused: " + receipt.Status;
+            W0Status.Text = "Session view refused: " + receipt.Status + ". Your drafts are retained.";
             W0CollisionBorder.IsVisible = false;
             return;
         }
-        _selectedId = receipt.Snapshot.ActiveSessionId;
-        if (_drafts.SelectedId != _selectedId)
+        var nextId = receipt.Snapshot.ActiveSessionId;
+        if (_drafts.SelectedId != nextId)
         {
-            try
+            SetSelectionPending(true);
+            try { await _drafts.SelectAsync(nextId); }
+            catch (Exception)
             {
-                await _drafts.SelectAsync(_selectedId);
+                if (generation == _refreshGeneration && selectionGeneration == _selectionGeneration)
+                    W0Status.Text = "The selected session could not be loaded. Drafts are retained; refresh the session list to reconnect.";
+                return;
             }
-            catch (ArgumentException)
-            {
-                // Stale or uncommitted selection ignored
-            }
-            W2ClearReview();
+            if (generation != _refreshGeneration || selectionGeneration != _selectionGeneration) return;
+            if (_drafts.SelectedId != nextId) return;
         }
+        _selectedId = nextId;
+        _requestedSelectedId = null;
+        SetSelectionPending(false);
+        ShowEditor(nextId);
         RefreshDraftFields();
+        RefreshPendingOperations();
         _refreshing = true;
         try
         {
+            var archivedSelection = (W0ArchivedSessions.SelectedItem as WorkbenchSession)?.Id;
+            W0ArchivedSessions.ItemsSource = receipt.Snapshot.ArchivedSessions;
+            W0ArchivedSessions.SelectedItem = receipt.Snapshot.ArchivedSessions
+                ?.FirstOrDefault(session => session.Id == archivedSelection);
             W0Sessions.ItemsSource = receipt.Snapshot.Sessions;
             var active = receipt.Snapshot.Sessions.FirstOrDefault(s => s.Id == _selectedId);
             W0Sessions.SelectedItem = active;
@@ -133,14 +461,14 @@ public partial class WorkbenchView : UserControl
             if (active is not null && !string.IsNullOrWhiteSpace(active.WorkspaceKey))
             {
                 _terminalHost.WorkingDirectory = active.WorkspaceKey;
-                TerminalWorkingDirectory.Text = "Working Dir: " + active.WorkspaceKey;
+                UpdateTerminalDirectory();
                 WorkbenchPairStatusText.Text = $"Session: {active.Title}";
             }
             else
             {
                 _terminalHost.WorkingDirectory = Directory.GetCurrentDirectory();
-                TerminalWorkingDirectory.Text = "Working Dir: " + Directory.GetCurrentDirectory();
-                WorkbenchPairStatusText.Text = "Local Execution Bound";
+                UpdateTerminalDirectory();
+                WorkbenchPairStatusText.Text = "Local session records";
             }
         }
         finally { _refreshing = false; }
@@ -162,23 +490,72 @@ public partial class WorkbenchView : UserControl
         W0Status.Text = (notice ?? receipt.Status) +
             $"; sessions={receipt.Snapshot.Sessions.Count}/{receipt.Snapshot.MaxSessions}" +
             $"; collision warnings={receipt.Snapshot.Collisions.Count}." +
-            " Metadata-only; no provider, terminal, actor identity or persistence.";
+            " Local records are kept only for this app session.";
     }
+
+    private async void W0Refresh_Click(object? sender, RoutedEventArgs e) => await RefreshAsync();
 
     private async void W0Sessions_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_refreshing || W0Sessions.SelectedItem is not WorkbenchSession item) return;
-        _selectedId = item.Id;
+        SaveCurrentEditor();
+        _selectionGeneration++;
+        _requestedSelectedId = item.Id;
+        SetSelectionPending(true);
         W2ClearReview();
         W0Output.Text = string.Empty;
-        await RefreshAsync("Selected a local session");
+        await RefreshAsync("Selected session");
+    }
+
+    private void SetSelectionPending(bool pending)
+    {
+        _selectionPending = pending;
+        DraftReviewPanel.IsEnabled = !pending && _selectedId is not null;
+        TerminalCommandInput.IsEnabled = !pending;
+        if (pending) W2Status.Text = "Loading the selected session. Your drafts are retained.";
+    }
+
+    private void SaveCurrentEditor()
+    {
+        if (_closed || _restoringEditor) return;
+        _drafts.SaveEditor(_editorTargetId, W2DraftInput.Text ?? string.Empty,
+            TerminalCommandInput.Text ?? string.Empty);
+    }
+
+    private void ShowEditor(string? selectedId)
+    {
+        var targetId = selectedId ?? "__workspace__";
+        if (_editorTargetId == targetId) return;
+        SaveCurrentEditor();
+        _editorTargetId = targetId;
+        var editor = _drafts.ReadEditor(targetId);
+        _restoringEditor = true;
+        try
+        {
+            W2ClearReview();
+            W2DraftInput.Text = editor.Input;
+            TerminalCommandInput.Text = editor.CommandInput;
+            _extractedSnippets = Array.Empty<CodeSnippet>();
+            SnippetsList.ItemsSource = null;
+            SnippetsContainer.IsVisible = false;
+            W2Status.Text = selectedId is null ? "Select or create a session to review drafts."
+                : "Draft restored for the selected session. Create a fresh review before staging.";
+        }
+        finally { _restoringEditor = false; }
     }
 
     private async void W0Create_Click(object? sender, RoutedEventArgs e)
     {
+        if (_closed || _creating) return;
+        _creating = true;
+        var selectionGeneration = _selectionGeneration;
+        var title = W0NewTitle.Text;
+        var conversation = W0Conversation.Text;
+        var workspace = W0Workspace.Text;
         try
         {
             var view = await _authority.ReadAsync();
+            if (_closed) return;
             if (view.Status != "OBSERVED" || view.Snapshot is null)
             {
                 W0Status.Text = "Create refused: " + view.Status;
@@ -186,117 +563,188 @@ public partial class WorkbenchView : UserControl
             }
             if (view.Snapshot.Sessions.Count >= SessionWorkbench.MaximumSessions)
             {
-                W0Status.Text = "WORKBENCH_CAPACITY_REACHED: nothing created.";
+                W0Status.Text = "The session limit has been reached. Archive an unused session first.";
                 return;
             }
-            var title = string.IsNullOrWhiteSpace(W0NewTitle.Text)
-                ? "Local session " + (view.Snapshot.Sessions.Count + 1)
-                : W0NewTitle.Text;
+            title = string.IsNullOrWhiteSpace(title) ? "Local session " + (view.Snapshot.Sessions.Count + 1) : title;
             var outcome = await _authority.CreateAsync("workbench-ui-" + Guid.NewGuid().ToString("N"),
-                title!, W0Conversation.Text, W0Workspace.Text);
+                title!, conversation, workspace);
+            if (_closed) return;
             if (outcome.Applied && outcome.Session is not null)
             {
-                _selectedId = outcome.Session.Id;
-                W2ClearReview();
-                W0Output.Text = string.Empty;
-                await RefreshAsync("Local metadata created; no browser or terminal started");
+                if (selectionGeneration == _selectionGeneration)
+                {
+                    _selectionGeneration++;
+                    _requestedSelectedId = outcome.Session.Id;
+                    SetSelectionPending(true);
+                    W2ClearReview();
+                    W0Output.Text = string.Empty;
+                }
+                await RefreshAsync("Local session record created");
             }
             else await RefreshAsync("Create refused: " + outcome.Status);
         }
-        catch (ArgumentException) { W0Status.Text = "INVALID_SESSION_METADATA: nothing created."; }
-        catch (Exception) { W0Status.Text = "OUTCOME_UNKNOWN: create may have committed; reconnect and refresh before retrying."; }
+        catch (ArgumentException) { if (!_closed) W0Status.Text = "Check the session title and references. Nothing was created."; }
+        catch (Exception) { if (!_closed) W0Status.Text = "Create outcome unknown. Refresh before trying again; a session may already exist."; }
+        finally { _creating = false; }
     }
 
     private async void W0Rename_Click(object? sender, RoutedEventArgs e)
     {
         var selected = _selectedId;
-        if (selected is null)
+        if (selected is null || _selectionPending)
         {
-            W0Status.Text = "SESSION_SELECTION_REQUIRED";
+            W0Status.Text = "Select a session before renaming it.";
             return;
         }
+        var selectionGeneration = _selectionGeneration;
+        var metadataGeneration = _metadataGeneration;
+        var title = W0NewTitle.Text ?? string.Empty;
+        bool StillCurrent() => !_closed && !_selectionPending && _selectedId == selected &&
+            _selectionGeneration == selectionGeneration;
+        _metadataMutations++;
         try
         {
             var existing = await _authority.InspectAsync(selected);
-            if (existing is null || _selectedId != selected)
+            if (existing is null || existing.IsArchived || !StillCurrent() || metadataGeneration != _metadataGeneration)
             {
-                W0Status.Text = "SESSION_SELECTION_STALE";
+                if (StillCurrent()) W0Status.Text = "The title or session changed. Review the new value and rename again.";
                 return;
             }
-            var outcome = await _authority.RenameAsync("workbench-ui-" + Guid.NewGuid().ToString("N"),
-                existing.Id, existing.Version, W0NewTitle.Text ?? string.Empty);
-            W0Output.Text = string.Empty;
             W2ClearReview();
-            await RefreshAsync(outcome.Applied ? "Ledger title updated" : "Update refused: " + outcome.Status);
+            var outcome = await _authority.RenameAsync("workbench-ui-" + Guid.NewGuid().ToString("N"),
+                existing.Id, existing.Version, title);
+            if (!StillCurrent()) return;
+            W0Output.Text = string.Empty;
+            await RefreshAsync(outcome.Applied ? "Session renamed" : "Rename refused: " + outcome.Status);
         }
-        catch (ArgumentException) { W0Status.Text = "INVALID_SESSION_TITLE: no change."; }
-        catch (Exception) { W0Status.Text = "OUTCOME_UNKNOWN: rename may have committed; reconnect and refresh before retrying."; }
+        catch (ArgumentException) { if (StillCurrent()) W0Status.Text = "Enter a valid session title. No change was made."; }
+        catch (Exception) { if (StillCurrent()) W0Status.Text = "Rename outcome unknown. Refresh to check the title before retrying."; }
+        finally { _metadataMutations--; }
     }
 
     private async void W0Close_Click(object? sender, RoutedEventArgs e)
     {
         var selected = _selectedId;
-        if (selected is null)
+        if (selected is null || _selectionPending)
         {
-            W0Status.Text = "SESSION_SELECTION_REQUIRED";
+            W0Status.Text = "Select a session to archive.";
             return;
         }
-        try
+        SaveCurrentEditor();
+        var selectionGeneration = _selectionGeneration;
+        bool StillSelected() => !_closed && !_selectionPending && _selectedId == selected && _selectionGeneration == selectionGeneration;
+        var outcome = await _sessionClose.ExecuteAsync(selected, StillSelected);
+        RefreshPendingOperations();
+        if (!StillSelected()) return;
+        if (outcome.Status != "ARCHIVED")
         {
-            var existing = await _authority.InspectAsync(selected);
-            if (existing is null || _selectedId != selected)
-            {
-                W0Status.Text = "SESSION_SELECTION_STALE";
-                return;
-            }
-            _drafts.Forget(selected);
-            W2ClearReview();
-            var outcome = await _authority.CloseAsync("workbench-ui-" + Guid.NewGuid().ToString("N"),
-                existing.Id, existing.Version);
-            _selectedId = null;
-            W0Output.Text = string.Empty;
-            await RefreshAsync(outcome.Applied ? "Session archived; draft buffers cleared." : "Close refused: " + outcome.Status);
+            W0Status.Text = outcome.Status == "OUTCOME_UNKNOWN"
+                ? "Archive outcome unknown. Drafts are retained. Select the pending request to check its state or explicitly retry it."
+                : "Archive: " + outcome.Status + ". Drafts are retained.";
+            return;
         }
-        catch (Exception) { W0Status.Text = "OUTCOME_UNKNOWN: close may have committed; reconnect and refresh before retrying."; }
+        W2ClearReview();
+        W0Output.Text = string.Empty;
+        _selectionGeneration++;
+        _requestedSelectedId = null;
+        SetSelectionPending(true);
+        await RefreshAsync("Session archived. Restore it to recover its drafts during this app session.");
+    }
+
+    private WorkbenchSessionTransition PendingAuthority(WorkbenchPendingSessionOperation request) =>
+        request.Action == "Archive" ? _sessionClose : _sessionRestore;
+
+    private void RefreshPendingOperations()
+    {
+        if (_closed) return;
+        var selected = W0PendingOperations.SelectedItem as WorkbenchPendingSessionOperation;
+        var pending = _sessionClose.PendingRequests().Concat(_sessionRestore.PendingRequests()).ToArray();
+        W0PendingOperations.ItemsSource = pending;
+        W0PendingOperations.SelectedItem = pending.FirstOrDefault(request => request.OperationId == selected?.OperationId);
+        W0PendingPanel.IsVisible = pending.Length > 0;
+    }
+
+    private async void W0ReconcileClose_Click(object? sender, RoutedEventArgs e)
+    {
+        if (W0PendingOperations.SelectedItem is not WorkbenchPendingSessionOperation request)
+        {
+            W0Status.Text = "Select one pending archive or restore request to check.";
+            return;
+        }
+        var result = await PendingAuthority(request).ObserveAsync(request.SessionId);
+        if (_closed) return;
+        if ((W0PendingOperations.SelectedItem as WorkbenchPendingSessionOperation)?.OperationId != request.OperationId) return;
+        await RefreshAsync($"Checked {request.Action.ToLowerInvariant()} for {request.Title}: {result.Status}. No request was retried. Drafts are retained.");
+    }
+
+    private async void W0RetryPending_Click(object? sender, RoutedEventArgs e)
+    {
+        if (W0PendingOperations.SelectedItem is not WorkbenchPendingSessionOperation request)
+        {
+            W0Status.Text = "Select the exact request you want to retry.";
+            return;
+        }
+        bool StillSelected() => (W0PendingOperations.SelectedItem as WorkbenchPendingSessionOperation)?.OperationId == request.OperationId;
+        var result = await PendingAuthority(request).ExecuteAsync(request.SessionId, StillSelected, retryOnly: true);
+        await RefreshAsync($"{request.Action} retry for {request.Title}: {result.Status}. Drafts are retained.");
+    }
+
+    private void W0ForgetPending_Click(object? sender, RoutedEventArgs e)
+    {
+        if (W0PendingOperations.SelectedItem is not WorkbenchPendingSessionOperation request) return;
+        if (PendingAuthority(request).ForgetPending(request.SessionId))
+        {
+            RefreshPendingOperations();
+            W0Status.Text = $"Forgot the pending {request.Action.ToLowerInvariant()} request for {request.Title}. This does not cancel or undo an operation at its owner.";
+        }
+    }
+
+    private void W0ArchivedSessions_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (!_refreshing) _archiveSelectionGeneration++;
     }
 
     private async void W0Restore_Click(object? sender, RoutedEventArgs e)
     {
-        try
+        if (W0ArchivedSessions.SelectedItem is not WorkbenchSession toRestore)
         {
-            var receipt = await _authority.ReadAsync(_selectedId);
-            if (receipt.Snapshot?.ArchivedSessions is null || receipt.Snapshot.ArchivedSessions.Count == 0)
-            {
-                W0Status.Text = "NO_ARCHIVED_SESSIONS";
-                return;
-            }
-            var toRestore = receipt.Snapshot.ArchivedSessions.Last();
-            var existing = await _authority.InspectAsync(toRestore.Id);
-            if (existing is null)
-            {
-                W0Status.Text = "SESSION_SELECTION_STALE";
-                return;
-            }
-            var outcome = await _authority.RestoreAsync("workbench-ui-" + Guid.NewGuid().ToString("N"),
-                existing.Id, existing.Version);
-            if (outcome.Applied && outcome.Session is not null)
-            {
-                _selectedId = outcome.Session.Id;
-                await RefreshAsync("Session restored to active list");
-            }
-            else
-            {
-                await RefreshAsync("Restore refused: " + outcome.Status);
-            }
+            W0Status.Text = "Select an archived session to restore.";
+            return;
         }
-        catch (Exception) { W0Status.Text = "OUTCOME_UNKNOWN: restore may have committed; reconnect and refresh before retrying."; }
+        var selectionGeneration = _selectionGeneration;
+        var archiveGeneration = _archiveSelectionGeneration;
+        bool StillSelected() => !_closed && archiveGeneration == _archiveSelectionGeneration &&
+            W0ArchivedSessions.SelectedItem is WorkbenchSession current && current.Id == toRestore.Id;
+        var outcome = await _sessionRestore.ExecuteAsync(toRestore.Id, StillSelected);
+        RefreshPendingOperations();
+        if (!StillSelected()) return;
+        if (outcome.Status == "RESTORED")
+        {
+            if (_selectionGeneration == selectionGeneration)
+            {
+                _selectionGeneration++;
+                _requestedSelectedId = toRestore.Id;
+                SetSelectionPending(true);
+            }
+            await RefreshAsync("Session restored with its retained local drafts");
+        }
+        else W0Status.Text = outcome.Status == "OUTCOME_UNKNOWN"
+            ? "Restore outcome unknown. Select the retained request to check its state or explicitly retry it."
+            : "Restore refused: " + outcome.Status;
     }
 
     private async Task PreviewAsync(string format)
     {
+        var selectionGeneration = _selectionGeneration;
+        var previewGeneration = ++_previewGeneration;
+        var selected = _selectedId;
+        bool StillCurrent() => !_closed && previewGeneration == _previewGeneration && selectionGeneration == _selectionGeneration &&
+            selected == _selectedId && !_selectionPending;
         try
         {
-            var receipt = await _authority.ReadAsync(_selectedId);
+            var receipt = await _authority.ReadAsync(selected);
+            if (!StillCurrent()) return;
             if (receipt.Status != "OBSERVED" || receipt.Snapshot is null)
             {
                 W0Output.Text = string.Empty;
@@ -309,8 +757,9 @@ public partial class WorkbenchView : UserControl
         }
         catch (Exception)
         {
+            if (!StillCurrent()) return;
             W0Output.Text = string.Empty;
-            W0Status.Text = "OWNER_UNAVAILABLE: preview refused.";
+            W0Status.Text = "Session owner unavailable. Preview could not be loaded.";
         }
     }
 
@@ -341,10 +790,13 @@ public partial class WorkbenchView : UserControl
                 SuggestedFileName = $"suprachat-workbench-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.{ext}",
                 DefaultExtension = ext
             });
-            if (file is null) return;
+            if (_closed || file is null) return;
             await using var stream = await file.OpenWriteAsync();
+            if (stream.CanSeek) stream.SetLength(0);
             await using var writer = new StreamWriter(stream, Encoding.UTF8);
             await writer.WriteAsync(preview.Content);
+            await writer.FlushAsync();
+            if (_closed) return;
             W0Status.Text = $"Exported metadata ({format}) to {file.Name}. Contains no transcripts, credentials, or terminal output.";
         }
         catch (Exception ex)
@@ -358,6 +810,7 @@ public partial class WorkbenchView : UserControl
 
     private void W2ClearReview()
     {
+        _draftGeneration++;
         _w2ReviewId = null;
         _drafts.DiscardPending();
         W2ReviewOutput.Text = string.Empty;
@@ -384,15 +837,20 @@ public partial class WorkbenchView : UserControl
         }
     }
 
-    private void W2DraftInput_TextChanged(object? sender, TextChangedEventArgs e)
+    private void W2DraftInput_TextChanging(object? sender, TextChangingEventArgs e)
     {
-        var text = W2DraftInput.Text ?? string.Empty;
-        var hasSensitive = TerminalTransferBridge.ContainsSensitiveTokens(text);
-        DraftSafetyText.Text = hasSensitive ? "Secret / Token Detected!" : "Secret Scan Clean";
-        if (this.FindResource(hasSensitive ? "IconWarning" : "IconShield") is Avalonia.Media.Geometry geom)
+        if (!_closed && !_restoringEditor)
         {
-            DraftSafetyIcon.Data = geom;
+            W2ClearReview();
+            SaveCurrentEditor();
+            _extractedSnippets = Array.Empty<CodeSnippet>();
+            SnippetsList.ItemsSource = null;
+            SnippetsContainer.IsVisible = false;
         }
+        var hasSensitive = TerminalTransferBridge.ContainsSensitiveTokens(W2DraftInput.Text ?? string.Empty);
+        DraftSafetyText.Text = hasSensitive ? "Possible secret detected" : "No known secret pattern found";
+        if (this.FindResource(hasSensitive ? "IconWarning" : "IconInfo") is Geometry geom)
+            DraftSafetyIcon.Data = geom;
     }
 
     private void ExtractSnippets_Click(object? sender, RoutedEventArgs e)
@@ -426,8 +884,8 @@ public partial class WorkbenchView : UserControl
             return;
         }
         var snippet = _extractedSnippets[idx];
-        TerminalCommandInput.Text = string.Join(" ", snippet.Lines.Select(l => l.Trim()));
-        W2Status.Text = $"Injected Snippet #{idx + 1} into terminal command line.";
+        if (!TryFillCommandDraft(snippet.Content)) return;
+        W2Status.Text = $"Copied snippet {idx + 1} into the command draft with its line breaks preserved. Review before running.";
     }
 
     private async void CopySnippet_Click(object? sender, RoutedEventArgs e)
@@ -443,6 +901,7 @@ public partial class WorkbenchView : UserControl
         if (top?.Clipboard is not null)
         {
             await top.Clipboard.SetTextAsync(snippet.Content);
+            if (_closed) return;
             W2Status.Text = $"Copied Snippet #{idx + 1} to clipboard.";
         }
     }
@@ -450,25 +909,35 @@ public partial class WorkbenchView : UserControl
     private async Task W2PrepareAsync(string direction)
     {
         W2ClearReview();
+        var selected = _selectedId;
+        var generation = _draftGeneration;
+        var selectionGeneration = _selectionGeneration;
+        bool StillCurrent() => !_closed && !_selectionPending && selected is not null && selected == _selectedId &&
+            selected == _drafts.SelectedId && generation == _draftGeneration && selectionGeneration == _selectionGeneration;
+        if (!StillCurrent())
+        {
+            W2Status.Text = "Select an active session and wait for its drafts to load.";
+            return;
+        }
         try
         {
             var rawText = W2DraftInput.Text ?? string.Empty;
-            // Clean ANSI escape codes and redact sensitive tokens before staging
             var sanitized = TerminalTransferBridge.StripAnsi(rawText);
             if (TerminalTransferBridge.ContainsSensitiveTokens(sanitized))
-            {
                 sanitized = TerminalTransferBridge.RedactSensitiveTokens(sanitized);
-            }
-
-            var review = await _drafts.PrepareAsync(direction, sanitized);
+            var review = await _drafts.PrepareAsync(selected!, direction, sanitized);
+            if (!StillCurrent() || review.SessionId != selected) return;
             _w2ReviewId = review.ReviewId;
             W2ReviewOutput.Text = review.PreviewText;
-            W2Status.Text = "Review valid for two minutes, one use, selected session/version only. " +
-                "Nothing has been staged, submitted or executed.";
+            W2Status.Text = "Review the text, including any automatic redactions. This review is valid for two minutes and one use in the selected session. Nothing has been sent or run.";
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            W2Status.Text = "Draft review refused; check selection, direction and 16 KiB UTF-8 bound.";
+            if (StillCurrent()) W2Status.Text = "Review unavailable. Select an active session and enter up to 16 KiB of text, then try again.";
+        }
+        catch (Exception)
+        {
+            if (StillCurrent()) W2Status.Text = "Could not contact the session owner. Your text is retained; reconnect and create a fresh review.";
         }
     }
 
@@ -480,50 +949,123 @@ public partial class WorkbenchView : UserControl
 
     private async void W2Stage_Click(object? sender, RoutedEventArgs e)
     {
+        var selected = _selectedId;
+        var selectionGeneration = _selectionGeneration;
+        var generation = ++_draftGeneration;
         var id = _w2ReviewId;
         _w2ReviewId = null;
-        if (id is null)
+        bool StillCurrent() => !_closed && !_selectionPending && _selectedId == selected && _drafts.SelectedId == selected &&
+            _selectionGeneration == selectionGeneration && generation == _draftGeneration;
+        if (id is null || selected is null || !StillCurrent())
         {
-            W2Status.Text = "STAGE_REFUSED: create and inspect a fresh review first.";
+            W2Status.Text = "Create and inspect a fresh review before staging.";
             return;
         }
         try
         {
             var receipt = await _drafts.StageReviewedAsync(id, W2ReviewOutput.Text ?? string.Empty);
-            W2DraftInput.Text = string.Empty;
-            W2ReviewOutput.Text = string.Empty;
+            if (!StillCurrent() || receipt.SessionId != selected) return;
+            // Keep the editor text for correction or reuse; staging never erases unreviewed edits.
+            W2ClearReview();
             RefreshDraftFields();
             W2Status.Text = receipt.Staged
-                ? "Staged only to this session's local inert text buffer. Nothing transmitted or executed."
+                ? "Staged in this session's local draft buffer. The editor text is retained. Nothing was sent or run."
                 : "Stage refused.";
         }
         catch (InvalidOperationException)
         {
+            if (!StillCurrent()) return;
             W2ClearReview();
-            W2Status.Text = "STAGE_REFUSED: review changed, expired, replayed, or ledger version changed.";
+            W2Status.Text = "Review expired or the text or session changed. Create a new review; your text is retained.";
+        }
+        catch (Exception)
+        {
+            if (!StillCurrent()) return;
+            W2ClearReview();
+            W2Status.Text = "Could not verify the session. Your text is retained; reconnect and create a fresh review.";
         }
     }
 
-    private async void W2Discard_Click(object? sender, RoutedEventArgs e)
+    private void W2Discard_Click(object? sender, RoutedEventArgs e)
     {
-        if (_selectedId is null)
+        var selected = _selectedId;
+        if (selected is null || _selectionPending || _drafts.SelectedId != selected)
         {
-            W2Status.Text = "Select a local session before discarding.";
+            W2Status.Text = "Select an active session before discarding its drafts.";
             return;
         }
-        _drafts.Forget(_selectedId);
-        try
-        {
-            await _drafts.SelectAsync(_selectedId);
-        }
-        catch (ArgumentException)
-        {
-            // selection cleared
-        }
+        SaveCurrentEditor();
+        _discardedDrafts[selected] = _drafts.DiscardSelected(selected);
         W2ClearReview();
         W2DraftInput.Text = string.Empty;
+        TerminalCommandInput.Text = string.Empty;
         RefreshDraftFields();
-        W2Status.Text = "Local session draft buffers discarded; no provider or terminal effects.";
+        W2Status.Text = "Discarded this session's editor, command and staged drafts. Use Undo discard to recover them before writing new drafts.";
+    }
+
+    private void W2UndoDiscard_Click(object? sender, RoutedEventArgs e)
+    {
+        var selected = _selectedId;
+        if (selected is null || _selectionPending || !_discardedDrafts.TryGetValue(selected, out var discarded))
+        {
+            W2Status.Text = "No discarded drafts are available for this session.";
+            return;
+        }
+        try
+        {
+            _drafts.UndoDiscard(discarded);
+            _discardedDrafts.Remove(selected);
+            _restoringEditor = true;
+            try
+            {
+                W2ClearReview();
+                W2DraftInput.Text = discarded.Editor.Input;
+                TerminalCommandInput.Text = discarded.Editor.CommandInput;
+            }
+            finally { _restoringEditor = false; }
+            RefreshDraftFields();
+            W2Status.Text = "Drafts recovered. Create a fresh review before staging.";
+        }
+        catch (InvalidOperationException)
+        {
+            W2Status.Text = "Undo would replace newer drafts. Keep or clear the current drafts first.";
+        }
+    }
+
+    private bool TryFillReviewInput(string text)
+    {
+        if (_closed || _selectionPending || _selectedId is null)
+        {
+            TerminalStatusText.Text = "Select an active session in Draft review first.";
+            DraftReviewRequested?.Invoke();
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(W2DraftInput.Text))
+        {
+            W2Status.Text = "The review editor already contains text. Edit or clear it before adding terminal output.";
+            DraftReviewRequested?.Invoke();
+            return false;
+        }
+        W2DraftInput.Text = text;
+        return true;
+    }
+
+    private bool TryFillCommandDraft(string text)
+    {
+        if (_selectionPending)
+        {
+            TerminalStatusText.Text = "Wait for the selected session to finish loading.";
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(TerminalCommandInput.Text))
+        {
+            TerminalStatusText.Text = "The command draft already contains text. Edit or clear it before adding another draft.";
+            W2Status.Text = TerminalStatusText.Text;
+            return false;
+        }
+        TerminalCommandInput.Text = text;
+        FocusCommandInput();
+        return true;
     }
 
     // ================= PAIRED TERMINAL ACTIONS =================
@@ -535,7 +1077,8 @@ public partial class WorkbenchView : UserControl
 
     private async void TerminalCommandInput_KeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter)
+        var runModifier = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
+        if (e.Key == Key.Enter && e.KeyModifiers == runModifier)
         {
             e.Handled = true;
             await ExecuteTerminalCommandAsync();
@@ -544,19 +1087,36 @@ public partial class WorkbenchView : UserControl
 
     private async Task ExecuteTerminalCommandAsync()
     {
-        var cmd = TerminalCommandInput.Text?.Trim();
+        if (_closed || _selectionPending || _commandRunning) return;
+        var originalText = TerminalCommandInput.Text ?? string.Empty;
+        var cmd = originalText.Trim();
         if (string.IsNullOrWhiteSpace(cmd)) return;
-
+        var targetId = _editorTargetId;
+        _commandRunning = true;
         TerminalCommandInput.Text = string.Empty;
         try
         {
-            var exitCode = await _terminalHost.ExecuteCommandAsync(cmd);
+            var command = _terminalHost.ExecuteCommandAsync(cmd);
+            _commandCompletion = command;
+            var exitCode = await command;
+            if (_closed) return;
             TerminalStatusText.Text = $"Exit: {exitCode}";
         }
         catch (Exception ex)
         {
-            TerminalStatusText.Text = "Error: " + ex.Message;
+            if (_closed) return;
+            // Predispatch refusal must not eat a user's unsent command or replace
+            // a new draft typed while the asynchronous command was finishing.
+            var editor = _drafts.ReadEditor(targetId);
+            if (editor.CommandInput.Length == 0)
+            {
+                _drafts.SaveEditor(targetId, editor.Input, originalText);
+                if (_editorTargetId == targetId && string.IsNullOrEmpty(TerminalCommandInput.Text))
+                    TerminalCommandInput.Text = originalText;
+            }
+            TerminalStatusText.Text = "Command did not finish normally. Check its state before running again: " + ex.Message;
         }
+        finally { _commandRunning = false; }
     }
 
     private void TerminalStop_Click(object? sender, RoutedEventArgs e)
@@ -574,8 +1134,8 @@ public partial class WorkbenchView : UserControl
     {
         if (!string.IsNullOrWhiteSpace(W2TerminalDraft.Text))
         {
-            TerminalCommandInput.Text = W2TerminalDraft.Text;
-            TerminalStatusText.Text = "Pasted staged terminal draft into command line.";
+            if (TryFillCommandDraft(W2TerminalDraft.Text))
+                TerminalStatusText.Text = "Pasted staged text into the command draft. Review before running.";
         }
         else
         {
@@ -600,7 +1160,7 @@ public partial class WorkbenchView : UserControl
         }
 
         var formatted = TerminalTransferBridge.FormatTerminalOutputForChat(_terminalHost.LastCommand ?? "shell", clean);
-        W2DraftInput.Text = formatted;
+        if (!TryFillReviewInput(formatted)) return;
         W2Status.Text = "Transferred clean last command output to draft input for chat review.";
     }
 
@@ -628,7 +1188,7 @@ public partial class WorkbenchView : UserControl
         sb.AppendLine("```");
         sb.AppendLine("Please diagnose this error trace and provide a fix.");
 
-        W2DraftInput.Text = sb.ToString();
+        if (!TryFillReviewInput(sb.ToString())) return;
         W2Status.Text = "Extracted error trace and formatted for ChatGPT debugging draft.";
     }
 }

@@ -9,6 +9,6 @@
   <ItemGroup>
     <!-- Use the exact production SecurePassphraseTextBox peer, not a substitute. -->
     <ProjectReference Include="../SupraChat/SupraChat.csproj" />
-    <PackageReference Include="Avalonia.Desktop" Version="12.1.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
   </ItemGroup>
 </Project>

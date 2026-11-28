@@ -1,0 +1,63 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="SupraChat.InteractiveTerminalView">
+  <Grid RowDefinitions="Auto,Auto,*">
+    <WrapPanel x:Name="TerminalControls" Margin="0,0,0,6" ItemSpacing="6" LineSpacing="4" AutomationProperties.Name="Terminal controls">
+      <ComboBox x:Name="ShellChoice" SelectedIndex="0"
+                AutomationProperties.AutomationId="Terminal.ShellChoice"
+                AutomationProperties.Name="Interactive terminal shell">
+        <ComboBoxItem Content="Windows PowerShell" />
+        <ComboBoxItem Content="PowerShell (pwsh)" />
+        <ComboBoxItem Content="Command Prompt (cmd)" />
+      </ComboBox>
+      <Button x:Name="StartShell" Click="StartShell_Click" IsEnabled="False"
+              AutomationProperties.AutomationId="Terminal.StartShell" AutomationProperties.Name="Start shell">
+        <StackPanel Orientation="Horizontal" Spacing="5">
+          <PathIcon Data="{StaticResource IconPlay}" Width="12" Height="12" />
+          <TextBlock Text="Start shell" />
+        </StackPanel>
+      </Button>
+      <Button x:Name="StopShell" Click="StopShell_Click" IsEnabled="False"
+              AutomationProperties.AutomationId="Terminal.StopShell" AutomationProperties.Name="Stop shell">
+        <StackPanel Orientation="Horizontal" Spacing="5">
+          <PathIcon Data="{StaticResource IconStop}" Width="12" Height="12" />
+          <TextBlock Text="Stop shell" />
+        </StackPanel>
+      </Button>
+      <Button x:Name="ReadOutputButton" Click="ReadOutput_Click" Content="Read output"
+              AutomationProperties.AutomationId="Terminal.ReadOutput"
+              AutomationProperties.Name="Read terminal output"
+              AutomationProperties.HelpText="Open a selectable, read-only text snapshot of recent output in a native dialog. The shell keeps running."
+              ToolTip.Tip="Read recent output as selectable text. The shell keeps running." />
+      <Button x:Name="TerminalActionsButton" Content="Terminal actions"
+              AutomationProperties.AutomationId="Terminal.MoreActions"
+              AutomationProperties.Name="More terminal actions"
+              ToolTip.Tip="Focus input, reconnect the view, or stage selected text for chat.">
+        <Button.Flyout>
+          <MenuFlyout>
+            <MenuItem Header="Focus terminal input" Click="FocusTerminal_Click"
+                      AutomationProperties.AutomationId="Terminal.FocusInput"
+                      AutomationProperties.Name="Focus terminal"
+                      AutomationProperties.HelpText="Move keyboard focus to the terminal input or Start shell. F6 or Shift+F6 moves between workspace regions." />
+            <MenuItem Header="Retry terminal view" Click="RetryView_Click"
+                      AutomationProperties.AutomationId="Terminal.RetryView"
+                      AutomationProperties.Name="Retry terminal view"
+                      AutomationProperties.HelpText="Reconnect the terminal view without stopping the shell." />
+            <MenuItem Header="Stage selection for chat" Click="StageSelection_Click"
+                      AutomationProperties.AutomationId="Terminal.InteractiveStageSelection"
+                      AutomationProperties.Name="Stage selection for chat"
+                      AutomationProperties.HelpText="Review selected terminal text before staging it for chat." />
+          </MenuFlyout>
+        </Button.Flyout>
+      </Button>
+    </WrapPanel>
+    <NativeWebView Grid.Row="2" x:Name="TerminalView"
+                   AutomationProperties.AutomationId="Terminal.InteractiveView"
+                   AutomationProperties.Name="Interactive workspace terminal"
+                   AutomationProperties.HelpText="Type shell commands here. F6 or Shift+F6 moves between workspace regions. Use Read output for a native text snapshot." />
+    <TextBlock Grid.Row="1" x:Name="InteractiveStatus" Text="Loading interactive terminal…"
+               Margin="0,0,0,6" TextWrapping="Wrap"
+               AutomationProperties.AutomationId="Terminal.InteractiveStatus"
+               AutomationProperties.LiveSetting="Polite" />
+  </Grid>
+</UserControl>

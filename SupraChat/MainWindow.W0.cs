@@ -7,7 +7,7 @@ public partial class MainWindow
 {
     public void InstallW0WorkbenchTab()
     {
-        // Statically declared in MainWindow.axaml as Tab.Sessions.
+        // Session drafts now live inside Workspace; Tab.Sessions is its accessible action.
         // Retained for backward compatibility with callers.
     }
 }
