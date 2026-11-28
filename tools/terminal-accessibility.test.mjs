@@ -369,5 +369,10 @@ test("bundled xterm renderer preserves input, escapes focus and exposes readable
     await page.emulateMedia({ forcedColors: "active" });
     await page.waitForFunction(() => getComputedStyle(document.body).backgroundColor ===
         getComputedStyle(document.getElementById("system-colors")).backgroundColor);
+    const semanticOutput = page.getByRole("listitem").filter({ hasText: "SYNTHETIC_OUTPUT" });
+    const overlayColor = await semanticOutput.evaluate(element => getComputedStyle(element).color);
+    assert.equal(overlayColor, "rgba(0, 0, 0, 0)",
+        "Forced colors must not paint xterm's nonvisual semantic output over the terminal.");
+    assert.match(await page.locator("#terminal").ariaSnapshot(), /SYNTHETIC_OUTPUT/);
     assert.deepEqual(errors, []);
 });

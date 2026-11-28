@@ -12,6 +12,12 @@ html, body { height: 100%; margin: 0; background: #171717; overflow: hidden; }
 #terminal:focus-within { outline: 2px solid Highlight; outline-offset: 1px; }
 .assistive-description { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #system-colors { position: absolute; visibility: hidden; color: CanvasText; background-color: Canvas; }
+@media (forced-colors: active) {
+    /* Preserve xterm's transparent semantic layers without hiding their content
+       from assistive technology. The visible terminal still uses system colors. */
+    .xterm .xterm-accessibility:not(.debug),
+    .xterm .xterm-message { forced-color-adjust: none; }
+}
 </style>
 </head>
 <body>
