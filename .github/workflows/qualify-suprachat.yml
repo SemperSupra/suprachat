@@ -1779,6 +1779,25 @@ jobs:
                 # Check actual provider action + independent UIA state readback,
                 # not merely presence of AutomationId in source/XAML.
                 # The runner uses a disposable application profile; restore state.
+                # The preceding loop ends in Developer tools. Settings owns these
+                # preferences, so select it and reacquire its live content first.
+                $settingsTab = Require-SemanticControl 'Tab.Settings'
+                $settingsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                $settingsSelected = $false
+                $settingsDeadline = (Get-Date).AddSeconds(12)
+                do {
+                  $settingsTab = Require-SemanticControl 'Tab.Settings'
+                  $settingsSelection = $settingsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+                  if ($settingsSelection.Current.IsSelected) {
+                    $settingsSelected = $true
+                    break
+                  }
+                  Start-Sleep -Milliseconds 100
+                } while ((Get-Date) -lt $settingsDeadline)
+                if (-not $settingsSelected) {
+                  throw 'UI Automation could not select Settings for the preference round-trip.'
+                }
+                $null = Require-SemanticControl 'Settings.Appearance' -timeoutSeconds 15
                 $check = Require-SemanticControl 'Accessibility.ReducedMotion'
                 $pattern = $check.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
                 $before = $pattern.Current.ToggleState

@@ -267,9 +267,46 @@ test("bundled xterm renderer preserves input, escapes focus and exposes readable
         return;
     }
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "suprachat-terminal-check-"));
+    const screenshotDirectory = process.env.SUPRACHAT_TERMINAL_SCREENSHOT_DIR;
+    let page;
+    const errors = [];
     t.after(async () => {
-        await browser.close();
-        fs.rmSync(directory, { recursive: true, force: true });
+        try {
+            // Keep evidence from the actual failing state, including when an
+            // earlier assertion prevents the normal light-theme screenshot.
+            if (screenshotDirectory) {
+                fs.mkdirSync(screenshotDirectory, { recursive: true });
+                const captureFailures = [];
+                if (page && !page.isClosed()) {
+                    try {
+                        await page.screenshot({
+                            path: path.join(screenshotDirectory, "terminal-final.png"), timeout: 2000
+                        });
+                    } catch (error) {
+                        captureFailures.push(`Screenshot: ${error.message}`);
+                    }
+                    try {
+                        fs.writeFileSync(path.join(screenshotDirectory, "terminal-final.aria.yml"),
+                            await page.locator("#terminal").ariaSnapshot({ timeout: 2000 }));
+                    } catch (error) {
+                        captureFailures.push(`Accessibility snapshot: ${error.message}`);
+                    }
+                } else {
+                    captureFailures.push("Terminal page was unavailable for capture.");
+                }
+                fs.writeFileSync(path.join(screenshotDirectory, "terminal-final-diagnostics.json"),
+                    JSON.stringify({ pageErrors: errors, captureFailures }, null, 2));
+            }
+        } catch (error) {
+            // A diagnostics failure must not replace the original test failure.
+            t.diagnostic(`Terminal diagnostics could not be saved: ${error.message}`);
+        } finally {
+            try {
+                await browser.close();
+            } finally {
+                fs.rmSync(directory, { recursive: true, force: true });
+            }
+        }
     });
     const assets = fileURLToPath(new URL("../SupraChat/TerminalAssets/", import.meta.url));
     let bundled = html;
@@ -279,9 +316,8 @@ test("bundled xterm renderer preserves input, escapes focus and exposes readable
     bundled = bundled.replaceAll(token, request);
     const documentPath = path.join(directory, "terminal.html");
     fs.writeFileSync(documentPath, bundled);
-    const page = await browser.newPage({ viewport: { width: 900, height: 480 }, reducedMotion: "reduce" });
+    page = await browser.newPage({ viewport: { width: 900, height: 480 }, reducedMotion: "reduce" });
     page.setDefaultTimeout(10000);
-    const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => {
         window.receipts = [];
@@ -313,6 +349,10 @@ test("bundled xterm renderer preserves input, escapes focus and exposes readable
     const textarea = page.locator("textarea");
     assert.match(await textarea.getAttribute("aria-label"), /F6/);
     assert.equal(await textarea.getAttribute("aria-describedby"), "terminal-help");
+    // xterm debounces its semantic accessibility rows separately from parsing
+    // the buffer. Wait for that real output with the existing 10-second bound,
+    // then independently inspect the accessibility snapshot.
+    await page.getByRole("listitem").filter({ hasText: "SYNTHETIC_OUTPUT" }).waitFor({ state: "visible" });
     assert.match(await page.locator("#terminal").ariaSnapshot(), /SYNTHETIC_OUTPUT/);
     const initialColumns = await page.evaluate(() => window.receipts.find(x => x.kind === "ready").cols);
     await page.evaluate(value => window.terminalAction(value, "preferences",
@@ -322,9 +362,9 @@ test("bundled xterm renderer preserves input, escapes focus and exposes readable
     assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(255, 255, 255)");
     assert.equal(await page.evaluate(() => document.activeElement === document.querySelector("textarea")), true);
     assert.equal(await page.evaluate(() => window.receipts.filter(x => x.kind === "ready").length), 1);
-    if (process.env.SUPRACHAT_TERMINAL_SCREENSHOT_DIR) {
-        fs.mkdirSync(process.env.SUPRACHAT_TERMINAL_SCREENSHOT_DIR, { recursive: true });
-        await page.screenshot({ path: path.join(process.env.SUPRACHAT_TERMINAL_SCREENSHOT_DIR, "terminal-light-200.png") });
+    if (screenshotDirectory) {
+        fs.mkdirSync(screenshotDirectory, { recursive: true });
+        await page.screenshot({ path: path.join(screenshotDirectory, "terminal-light-200.png") });
     }
     await page.emulateMedia({ forcedColors: "active" });
     await page.waitForFunction(() => getComputedStyle(document.body).backgroundColor ===

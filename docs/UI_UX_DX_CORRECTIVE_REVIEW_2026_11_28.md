@@ -59,7 +59,7 @@ Modal forms provide initial focus, specific action verbs, Escape/cancel behavior
 | macOS | Command shortcuts, app-menu Settings with Command-Comma, a separate Settings window with scrollable content, platform button order and native menu integration. | VoiceOver, Full Keyboard Access, native menus/responder behavior, contrast and actual WebView focus transfers. |
 | Linux | Standard Control shortcuts, resizable/adaptive views, semantic controls, system-theme option and no dependency on pointer dragging. | Orca/AT-SPI on the actual display backend, distribution/font/theme behavior, high contrast and input methods. X11/XWayland and native Wayland cannot be treated as equivalent evidence. |
 
-Avalonia core, Desktop and Fluent packages move from 12.1.0 to **12.1.5** because that patch includes relevant X11 AT-SPI registration, macOS live-region and masked-text automation fixes. The separately versioned WebView package remains 12.1.0. A patch release note is a reason to qualify the dependency, not proof that every target interaction works.
+Avalonia core, Desktop and Fluent packages move from 12.1.0 to **12.1.5** because that patch includes relevant X11 AT-SPI registration, macOS live-region and masked-text automation fixes. The three native probe projects that reference production use the same Desktop version. The separately versioned WebView package remains 12.1.0. A patch release note is a reason to qualify the dependency, not proof that every target interaction works.
 
 ## Automation and agent DX
 
