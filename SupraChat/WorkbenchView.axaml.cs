@@ -91,7 +91,7 @@ public partial class WorkbenchView : UserControl
 
         _terminalHost.OutputReceived += OnTerminalOutputReceived;
         _terminalHost.StateChanged += OnTerminalStateChanged;
-        if (enableNativeTerminal && WindowsInteractiveTerminal.IsSupported)
+        if (enableNativeTerminal && InteractiveTerminalFactory.Observe().Available)
         {
             TerminalModeButton.IsVisible = true;
             SetInteractiveMode(true);
@@ -1054,6 +1054,28 @@ public partial class WorkbenchView : UserControl
         }
         W2DraftInput.Text = text;
         return true;
+    }
+
+    internal async Task<bool> ReviewObservedPageTextAsync(string text)
+    {
+        if (!TryFillReviewInput(text)) return false;
+        DraftReviewRequested?.Invoke();
+        await W2PrepareAsync("chat-to-terminal");
+        return _w2ReviewId is not null;
+    }
+
+    internal BrowserPromptDraft? ReadPagePromptDraft()
+    {
+        if (_closed || _selectionPending || _selectedId is not { } selected || _drafts.SelectedId != selected) return null;
+        try
+        {
+            var text = _drafts.ReadSelected().ChatInput;
+            var generation = _draftGeneration;
+            return string.IsNullOrWhiteSpace(text) ? null : new BrowserPromptDraft(text,
+                () => !_closed && !_selectionPending && _selectedId == selected && _drafts.SelectedId == selected &&
+                    generation == _draftGeneration && _drafts.ReadSelected().ChatInput == text);
+        }
+        catch (InvalidOperationException) { return null; }
     }
 
     private bool TryFillCommandDraft(string text)

@@ -1,0 +1,68 @@
+name: Qualify upstream userscripts in native WebView2
+
+on:
+  pull_request:
+    paths:
+      - 'SupraChat.WebViewIntegrationProbe/**'
+      - 'SupraChat/Core/WindowsBrowserEnvironment.cs'
+      - 'SupraChat/Core/WindowsBrowserExtensions.cs'
+      - 'SupraChat/MainWindow.BrowserExtensions.cs'
+      - 'SupraChat/SupraChat.csproj'
+      - 'tools/browser-fixtures/**'
+      - '.github/workflows/qualify-webview-integration.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-upstream-violentmonkey:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      AVALONIA_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build public native environment and upstream fixture
+        run: dotnet build SupraChat.WebViewIntegrationProbe/SupraChat.WebViewIntegrationProbe.csproj -c Release
+      - name: Acquire exact official upstream package
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'Violentmonkey-mv3-v2.50.0.zip'
+          Invoke-WebRequest -Uri 'https://github.com/violentmonkey/violentmonkey/releases/download/v2.50.0/Violentmonkey-mv3-v2.50.0.zip' -OutFile $archive
+          $digest = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($digest -ne '72f1de5a2edc4bc3cd3b3ca06c2b3631cdde4f06f8ed9e8b2b565bf77258b36c') { throw 'Upstream archive checksum mismatch.' }
+      - name: Observe native extension and actual GM execution
+        shell: pwsh
+        run: |
+          $dll = Join-Path $PWD 'SupraChat.WebViewIntegrationProbe/bin/Release/net10.0-windows/SupraChat.WebViewIntegrationProbe.dll'
+          $archive = Join-Path $env:RUNNER_TEMP 'Violentmonkey-mv3-v2.50.0.zip'
+          $receipt = Join-Path $env:RUNNER_TEMP 'native-userscripts.json'
+          $start = [System.Diagnostics.ProcessStartInfo]::new('dotnet')
+          $start.UseShellExecute = $false
+          foreach ($argument in @($dll, '--archive', $archive, '--receipt', $receipt)) { $start.ArgumentList.Add($argument) }
+          $process = [System.Diagnostics.Process]::Start($start)
+          if (-not $process.WaitForExit(120000)) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            throw 'Native userscript qualification timed out; retain receipt and phase, do not retry to green.'
+          }
+          if ($process.ExitCode -ne 0) { throw 'Native userscript qualification failed; see bounded receipt.' }
+          $observed = Get-Content $receipt -Raw | ConvertFrom-Json
+          if (-not $observed.passed -or $observed.schema -ne 'suprachat-native-browser-integration/v1' -or
+              -not $observed.gm_storage_readback -or -not $observed.gm_persistence_observed -or
+              -not $observed.browser_process_exit_observed -or -not $observed.owned_files_removed -or
+              $observed.mcp_qualified -or $observed.production_admitted) { throw 'Native receipt does not meet the declared synthetic scope.' }
+      - name: Preserve bounded native receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-native-upstream-userscripts
+          path: |
+            ${{ runner.temp }}/native-userscripts.json
+            ${{ runner.temp }}/native-userscripts.phase.txt
+          if-no-files-found: warn
+          retention-days: 7

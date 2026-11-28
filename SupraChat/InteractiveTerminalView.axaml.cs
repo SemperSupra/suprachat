@@ -31,7 +31,7 @@ public partial class InteractiveTerminalView : UserControl
     private readonly StringBuilder _history = new();
     private readonly StringBuilder _pending = new();
     private readonly DispatcherTimer _renderTimer;
-    private WindowsInteractiveTerminal? _shell;
+    private IInteractiveTerminal? _shell;
     private string _documentToken = string.Empty;
     private Uri? _documentAddress;
     private bool _ready;
@@ -158,6 +158,7 @@ public partial class InteractiveTerminalView : UserControl
         _shell?.Stop();
         _outputReader?.Close();
         _profileDetails?.Close();
+        _programDialog?.Close();
         lock (_outputGate)
         {
             _history.Clear();
@@ -307,7 +308,7 @@ public partial class InteractiveTerminalView : UserControl
             _ = ResizeShellAsync(shell);
     }
 
-    private async Task ResizeShellAsync(WindowsInteractiveTerminal shell)
+    private async Task ResizeShellAsync(IInteractiveTerminal shell)
     {
         _resizing = true;
         try
@@ -319,6 +320,11 @@ public partial class InteractiveTerminalView : UserControl
                 await Task.Run(() => shell.Resize(size.Columns, size.Rows));
             } while (ReferenceEquals(_shell, shell) && size != (_columns, _rows));
         }
+        catch (Exception error) when (error is IOException or InvalidOperationException or Win32Exception)
+        {
+            if (!_closing && ReferenceEquals(_shell, shell))
+                InteractiveStatus.Text = "The terminal size could not be updated. The running program may have exited.";
+        }
         finally
         {
             _resizing = false;
@@ -327,8 +333,22 @@ public partial class InteractiveTerminalView : UserControl
 
     private async void StartShell_Click(object? sender, RoutedEventArgs e)
     {
-        if (!_ready || _closing || _starting || _shell is not null || GetSettings is null)
-            return;
+        await StartSelectedProfileAsync(elevated: false);
+    }
+
+    private async Task StartSelectedProfileAsync(bool elevated)
+    {
+        if (_closing || _starting || _shell is not null || GetSettings is null ||
+            ShellChoice.SelectedItem is not TerminalLaunchProfile profile) return;
+        var (directory, variables) = GetSettings();
+        var environment = variables?.ToDictionary(pair => pair.Key, pair => pair.Value,
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        await StartLaunchAsync(() => TerminalLaunchPlanner.PlanProfile(profile, directory, environment, elevated), profile.Name);
+    }
+
+    private async Task StartLaunchAsync(Func<TerminalLaunchPlan> prepare, string label)
+    {
+        if (_closing || _starting || _shell is not null) return;
         _starting = true;
         _stopWhenStarted = false;
         var completion = _shellCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -338,10 +358,22 @@ public partial class InteractiveTerminalView : UserControl
         var ownedShellCreated = false;
         try
         {
-            var (directory, variables) = GetSettings();
-            if (ShellChoice.SelectedItem is not TerminalLaunchProfile profile)
-                throw new InvalidOperationException("Choose an available terminal profile.");
-            var variablesSnapshot = variables?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+            InteractiveStatus.Text = "Checking this launch against the current runtime…";
+            var plan = await Task.Run(prepare);
+            if (_closing || _stopWhenStarted) return;
+            if (plan.CanHandoffElevated)
+            {
+                InteractiveStatus.Text = "Opening an elevated terminal in a separate native window. Windows controls administrator consent.";
+                var receipt = await Task.Run(() => TerminalNativeElevation.Launch(plan));
+                if (!_closing)
+                    InteractiveStatus.Text = receipt.Launched
+                        ? "The elevated terminal launch was handed to Windows. Its separate window owns the session."
+                        : $"Elevated terminal was not opened: {receipt.Outcome}.";
+                return;
+            }
+            if (!plan.CanStartEmbedded)
+                throw new InvalidOperationException(plan.BlockingReason ?? "This launch is unavailable on the current runtime.");
+            if (!_ready) throw new InvalidOperationException("The terminal view is not ready. Retry terminal view, then start again.");
             lock (_outputGate)
             {
                 _history.Clear();
@@ -353,9 +385,7 @@ public partial class InteractiveTerminalView : UserControl
             {
                 // A WSL/UNC startup directory may take time to become available.
                 // Resolve the captured launch settings away from the UI thread.
-                var launch = profile.CreateLaunch(directory, variablesSnapshot);
-                return new WindowsInteractiveTerminal(launch.Executable, launch.Arguments,
-                    launch.Directory, launch.Environment, columns, rows, AppendOutput);
+                return InteractiveTerminalFactory.Start(plan.Spec!, columns, rows, AppendOutput);
             });
             ownedShellCreated = true;
             _starting = false;
@@ -367,7 +397,7 @@ public partial class InteractiveTerminalView : UserControl
                 if ((columns, rows) != (_columns, _rows) && !_resizing)
                     _ = ResizeShellAsync(shell);
                 StopShell.IsEnabled = true;
-                InteractiveStatus.Text = $"{profile.Name} is running. History and completion follow this shell's settings. F6 moves between workspace regions.";
+                InteractiveStatus.Text = $"{label} is running. Input goes to the selected program. F6 moves between workspace regions.";
                 FocusInput();
             }
             var exitCode = await shell.Completion;
@@ -375,7 +405,8 @@ public partial class InteractiveTerminalView : UserControl
                 InteractiveStatus.Text = $"Shell exited ({exitCode}).";
         }
         catch (Exception error) when (error is Win32Exception or System.Runtime.InteropServices.COMException
-            or IOException or InvalidOperationException or ArgumentException)
+            or IOException or InvalidOperationException or ArgumentException or DllNotFoundException
+            or BadImageFormatException or EntryPointNotFoundException)
         {
             if (ownedShellCreated) completion.TrySetException(error);
             if (!_closing)

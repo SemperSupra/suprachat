@@ -58,13 +58,14 @@ suprachat-cli accessibility-preferences
 
 ## Terminal profiles and browser control
 
-On Windows, the workspace's **Interactive shell** hosts a persistent local shell
-through ConPTY. History, completion, aliases and startup files belong to that
-shell. Choose an installed shell or a supported Windows Terminal profile in the
+The workspace's **Interactive shell** hosts a persistent local shell through
+Windows ConPTY or a native POSIX PTY on Linux/macOS. History, completion, aliases
+and startup files belong to that shell. Choose a discovered shell or a supported Windows Terminal profile in the
 terminal dropdown; **Terminal actions** can reload profiles, read another
 `settings.json`, or show compatibility details. Selection is saved per workspace.
-**One-off commands** remains a separate noninteractive command runner. Linux and
-macOS currently have that runner but do not yet have an interactive PTY backend.
+**Run a program…** launches an installed CLI executable with exact arguments.
+Explicit elevation uses normal OS authorization: a separate UAC window on Windows,
+or sudo in the POSIX PTY. **One-off commands** remains a separate noninteractive runner.
 
 The profile adapter reads Windows Terminal launch settings, including command,
 directory and environment, without changing the original file. It does not import
@@ -74,18 +75,28 @@ starting a different shell. Workspace overrides apply to the next shell.
 
 The embedded ChatGPT pane and the Playwright browser in **Developer tools** have
 separate profiles and control paths. Playwright can navigate, read an ARIA snapshot,
-click and fill in its own session. The embedded page has no connected production
-DOM tracker or managed userscript runner; default browser sensor/action ports
-report that fact. No additional extension is required for implemented features.
+click, fill and observe bounded DOM drift in its own session. **Inspect page**
+observes the actual embedded workspace page, follows changes, and transfers text
+through Session drafts. Staging a reviewed prompt verifies local readback without
+submitting it. Default global provider sensor/action ports remain disconnected.
+
+Settings can enable embedded developer tools after restart. On Windows it can
+also enable extensions, verify/install the pinned official Violentmonkey MV3 ZIP,
+and open the upstream dashboard. Use that dashboard and official MCP for script
+management; native script/API execution and authenticated provider acceptance are
+separate qualification results. macOS/Linux retain the portable DOM inspector.
 
 ```text
 suprachat-cli terminal-profiles
+suprachat-cli terminal-runtime
+suprachat-cli help terminal-plan
 suprachat-cli browser-configuration
 suprachat-cli help browser-snapshot
 ```
 
-Agent methods: `terminal/profiles/list`, `browser/configuration/read`.
-See [the terminal and browser capability guide](docs/BROWSER_TERMINAL_CAPABILITIES_2026_11_28.md)
+Agent methods include `terminal/profiles/list`, `terminal/launch/plan`,
+`browser/configuration/read`, `browser/dom/read` and `browser/dom/stage`.
+See [the runtime and WebUI integration guide](docs/R57_RUNTIME_AND_WEBUI_INTEGRATION.md)
 for configuration, scope, compatibility and acceptance evidence. This candidate
 is not an installed release or proof of native screen-reader acceptance.
 

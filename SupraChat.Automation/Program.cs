@@ -5,7 +5,7 @@ using SupraChat.Core;
 
 namespace SupraChat.Automation;
 
-internal static class Program
+internal static partial class Program
 {
     private const string Schema = "suprachat-machine/v1";
     private static readonly JsonSerializerOptions CliJsonOptions = new()
@@ -105,6 +105,11 @@ internal static class Program
                 "screen-status" => WriteSuccess(DesktopScreenCapture.Describe()),
                 "screen-capture" => WriteSuccess(await ScreenCaptureAsync(args[1..])),
                 "terminal-profiles" => WriteSuccess(TerminalProfiles(args[1..])),
+                "terminal-runtime" => WriteSuccess(TerminalRuntime(args[1..])),
+                "terminal-runtime-verify" => WriteSuccess(await VerifyTerminalRuntimeAsync(args[1..])),
+                "terminal-plan" => WriteSuccess(RuntimeLaunchPlan(RuntimeParameters(args[1..])).Describe()),
+                "terminal-open-elevated" => WriteSuccess(OpenElevatedTerminalCli(args[1..])),
+                "browser-dom-snapshot" => WriteSuccess(await BrowserDomSnapshotAsync(args[1..])),
                 "browser-status" => WriteSuccess(BrowserStatus()),
                 "browser-configuration" => WriteSuccess(ReadBrowserConfiguration(args[1..])),
                 "browser-sensors" => WriteSuccess(BrowserCapabilityRegistry.Default.GetSensors()),
@@ -167,6 +172,11 @@ internal static class Program
             new { name = "capabilities", description = "Read machine/product capability metadata." },
             new { name = "accessibility", description = "Read the cross-platform accessibility/UI/UX/DX contract." },
             new { name = "workspace-list", description = "List saved local workspace identities and configuration status." },
+            new { name = "terminal-runtime", description = "Observe actual host PTY availability without launching a program." },
+            new { name = "terminal-runtime-verify", description = "Run a fixed local marker command in the actual packaged PTY and observe exit/cleanup; no elevation.", syntax = "terminal-runtime-verify --confirm" },
+            new { name = "terminal-plan", description = "Discover and plan a profile or arbitrary executable launch without running it.", syntax = "terminal-plan --params <JSON>" },
+            new { name = "terminal-open-elevated", description = "Request a separate Windows terminal through normal native UAC.", syntax = "terminal-open-elevated --confirm --params <JSON with elevated:true>" },
+            new { name = "browser-dom-snapshot", description = "Read a bounded DOM snapshot in a separate isolated browser; explicit text opt-in.", syntax = "browser-dom-snapshot --params <JSON with url and optional include_text>" },
             new { name = "terminal-profiles", description = "Read installed shell and Windows Terminal launch-profile metadata without starting a shell or exporting command lines or environment values.", syntax = "terminal-profiles [--settings <settings.json>]" },
             new { name = "accessibility-preferences", description = "Read saved local accessibility preferences; does not inspect a running GUI." },
             new { name = "accessibility-set", description = "Save local accessibility preferences for the next window start.", syntax = "accessibility-set [--scale <0.8-2.0>] [--reduced-motion <true|false>] [--appearance <System|Light|Dark>] [--companion-shortcut <true|false>]" },
@@ -320,6 +330,10 @@ internal static class Program
             "accessibility/read",
             "workspace/list",
             "terminal/profiles/list",
+            "terminal/runtime/read",
+            "terminal/runtime/verify",
+            "terminal/launch/plan",
+            "terminal/elevation/open",
             "accessibility/preferences/read",
             "accessibility/preferences/write",
             "parity/read",
@@ -372,6 +386,8 @@ internal static class Program
             "browser/start",
             "browser/navigate",
             "browser/read",
+            "browser/dom/read",
+            "browser/dom/stage",
             "browser/click",
             "browser/fill",
             "browser/stop",
@@ -1683,6 +1699,10 @@ internal static class Program
             "accessibility/read" => Accessibility(),
             "workspace/list" => SavedWorkspaceInventory.Read(),
             "terminal/profiles/list" => RpcTerminalProfiles(parameters),
+            "terminal/runtime/read" => RpcTerminalRuntime(parameters),
+            "terminal/runtime/verify" => await RpcVerifyTerminalRuntimeAsync(parameters),
+            "terminal/launch/plan" => RuntimeLaunchPlan(RequireObject(parameters)).Describe(),
+            "terminal/elevation/open" => OpenElevatedTerminal(RequireObject(parameters)),
             "accessibility/preferences/read" => await AccessibilityPreferencesAsync(),
             "accessibility/preferences/write" => await RpcAccessibilityPreferencesWriteAsync(parameters),
             "parity/read" => ReadCatalog("audience-parity-20261001.json"),
@@ -1742,6 +1762,8 @@ internal static class Program
             "browser/start" => await RpcBrowserStartAsync(),
             "browser/navigate" => await RpcBrowserNavigateAsync(parameters),
             "browser/read" => await RpcBrowserReadAsync(),
+            "browser/dom/read" => await RpcBrowserDomReadAsync(parameters),
+            "browser/dom/stage" => await RpcBrowserDomStageAsync(parameters),
             "browser/click" => await RpcBrowserClickAsync(parameters),
             "browser/fill" => await RpcBrowserFillAsync(parameters),
             "browser/stop" => await RpcBrowserStopAsync(),
@@ -2110,7 +2132,11 @@ internal static class Program
     private static async Task<object> RpcBrowserStartAsync()
     {
         if (_agentBrowser is null)
+        {
             _agentBrowser = await BrowserSession.StartAsync(headless: true);
+            _agentBrowser.Page.FrameNavigated += (_, frame) =>
+            { if (_agentBrowser is not null && ReferenceEquals(frame, _agentBrowser.Page.MainFrame)) InvalidateAgentDom(); };
+        }
 
         return new
         {
@@ -2176,6 +2202,7 @@ internal static class Program
         if (_agentBrowser is null)
             return;
 
+        InvalidateAgentDom();
         await _agentBrowser.DisposeAsync();
         _agentBrowser = null;
     }

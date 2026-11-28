@@ -1,0 +1,12 @@
+<Project>
+  <!-- MiniPty's macOS launcher must remain beside its shim/executable.
+       Native library self-extraction does not preserve that executable relationship. -->
+  <Target Name="KeepMacTerminalRuntimeBesideExecutable" BeforeTargets="_ComputeFilesToBundle"
+          Condition="'$(PublishSingleFile)' == 'true' and $(RuntimeIdentifier.StartsWith('osx'))">
+    <ItemGroup>
+      <ResolvedFileToPublish Condition="'%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'libminipty_unix.dylib' or '%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'minipty_spawn_helper'">
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+</Project>

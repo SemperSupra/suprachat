@@ -27,9 +27,12 @@ static class Program
             return TerminalCommandArgumentChecks.RunAsync().GetAwaiter().GetResult();
         if (args is ["--interactive-terminal"])
             return InteractiveTerminalChecks.RunAsync().GetAwaiter().GetResult();
+        if (args is ["--posix-terminal"])
+            return TerminalRuntimeChecks.RunPosixAsync().GetAwaiter().GetResult();
         if (args is ["--terminal-profiles"])
         {
             Console.WriteLine($"TERMINAL_PROFILES_PASS cases={TerminalProfileChecks.Run()} synthetic_only=true launches_processes=false");
+            Console.WriteLine($"TERMINAL_RUNTIME_PASS cases={TerminalRuntimeChecks.Run()} launches_processes=false");
             return 0;
         }
         // No local desktop, browser, credential, network, terminal process or profile.

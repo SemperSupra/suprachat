@@ -109,6 +109,7 @@ public partial class MainWindow
             closing.Workbench.DraftReviewRequested -= closing.DraftReviewHandler;
             closing.Workbench.FocusRegionRequested -= closing.FocusRegionHandler;
             closing.Workbench.CloseWorkspace();
+            ClosePageInspector(closing);
             closing.WebView.NavigationCompleted -= ChatView_NavigationCompleted;
             closing.WebView.EnvironmentRequested -= ChatView_EnvironmentRequested;
             ChatWebViews.Children.Remove(closing.WebView);

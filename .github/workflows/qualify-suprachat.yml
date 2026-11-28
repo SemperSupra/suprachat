@@ -275,6 +275,13 @@ jobs:
             throw 'Agent session/export contract missing.'
           }
 
+      - name: Exercise native POSIX terminal
+        if: runner.os != 'Windows'
+        shell: pwsh
+        run: |
+          dotnet run --project SupraChat.WorkbenchContractTests/SupraChat.WorkbenchContractTests.csproj -c Release -- --posix-terminal
+          if ($LASTEXITCODE -ne 0) { throw 'Native POSIX PTY checks failed.' }
+
       - name: Publish self-contained application
         shell: pwsh
         run: |
@@ -343,6 +350,19 @@ jobs:
             built_at_utc = [DateTime]::UtcNow.ToString('O', [Globalization.CultureInfo]::InvariantCulture)
           } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $out 'build-info.json')
 
+      - name: Verify published native PTY runtime
+        shell: pwsh
+        run: |
+          $root = Join-Path $PWD 'out/${{ matrix.rid }}'
+          $name = if ($IsWindows) { 'SupraChat.Automation.exe' } else { 'SupraChat.Automation' }
+          if ($IsMacOS) { chmod +x (Join-Path $root 'minipty_spawn_helper') }
+          $raw = & (Join-Path $root $name) terminal-runtime-verify --confirm
+          if ($LASTEXITCODE -ne 0) { throw 'Published native PTY verification command failed.' }
+          $result = $raw | ConvertFrom-Json
+          if (-not $result.value.passed -or -not $result.value.marker_observed -or -not $result.value.exit_observed -or
+              -not $result.value.owned_directory_removed -or $result.value.late_cleanup_pending) { throw 'Published native PTY receipt is incomplete.' }
+          $raw | Write-Output
+
       - name: Bundle pinned Playwright Chromium runtime
         shell: pwsh
         run: |
@@ -391,6 +411,12 @@ jobs:
           $env:SUPRACHAT_TERMINAL_SCREENSHOT_DIR = Join-Path $PWD 'artifacts/terminal'
           node --test tools/terminal-accessibility.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Bundled terminal accessibility checks failed.' }
+          $env:SUPRACHAT_REQUIRE_DOM_BROWSER = 'yes'
+          node --test tools/browser-dom-observer.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Real-browser DOM observation and staging checks failed.' }
+          $env:SUPRACHAT_MACHINE_DLL = Join-Path $PWD 'SupraChat.Automation/bin/Release/net10.0/SupraChat.Automation.dll'
+          node --test tools/browser-dom-machine.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Actual browser DOM CLI/agent integration checks failed.' }
 
       - name: Upload terminal renderer evidence
         if: always()
@@ -818,6 +844,16 @@ jobs:
           plutil -extract CFBundleVersion raw "$stage/SupraChat.app/Contents/Info.plist" | grep -qx '0.0.1'
           plutil -p "$stage/SupraChat.app/Contents/Info.plist" | grep -q 'suprachat'
           codesign --verify --strict "$stage/SupraChat.app"
+
+          test -x "$stage/SupraChat.app/Contents/MacOS/minipty_spawn_helper"
+          terminal_json="$("$stage/SupraChat.app/Contents/MacOS/SupraChat.Automation" terminal-runtime-verify --confirm)"
+          python3 - "$terminal_json" <<'PY'
+          import json, sys
+          result = json.loads(sys.argv[1])["value"]
+          assert result["passed"] and result["marker_observed"] and result["exit_observed"]
+          assert result["owned_directory_removed"] and not result["late_cleanup_pending"]
+          print("PACKAGED_MACOS_PTY_PASS")
+          PY
 
           browser_json="$("$stage/SupraChat.app/Contents/MacOS/SupraChat.Automation" browser-snapshot --url https://example.com/)"
           python3 - "$browser_json" <<'PY'

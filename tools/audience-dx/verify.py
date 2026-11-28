@@ -136,11 +136,58 @@ with tempfile.TemporaryDirectory(prefix="suprachat-audience-dx-") as temporary:
         {"jsonrpc": "2.0", "id": "bad-browser", "method": "browser/configuration/read", "params": {"enable": True}},
         '{"jsonrpc":"2.0","id":"duplicate","method":"terminal/profiles/list","params":{"settings_path":"a","settings_path":"b"}}',
     ])
-    require(new_reads[0]["result"] == profile_result and new_reads[1]["result"] == configured,
+    def stable_profile(value):
+        value = json.loads(json.dumps(value))
+        if isinstance(value.get("runtime"), dict):
+            value["runtime"].pop("observed_at", None)
+        return value
+    require(stable_profile(new_reads[0]["result"]) == stable_profile(profile_result) and new_reads[1]["result"] == configured,
             "CLI/agent configuration parity diverged")
     for invalid in new_reads[2:]:
         require(invalid["error"]["code"] == -32602, "New read method accepted invalid parameters")
     checks += len(new_reads)
+
+    runtime = cli(["terminal-runtime"])["value"]
+    require(runtime["schema"] == "suprachat-terminal-runtime/v1" and "available" in runtime,
+            "Runtime discovery did not report actual host availability")
+    require(cli(["terminal-runtime", "--unknown"], 2)["error"]["code"] == "INVALID_PARAMS",
+            "Runtime read accepted an unexpected switch")
+    marker = Path(temporary) / "planning-must-not-execute"
+    launch = {"executable": sys.executable, "arguments": ["-c", f"open({str(marker)!r}, 'w').close()", fixture_secret],
+              "directory": temporary, "environment": {"SUPRACHAT_SYNTHETIC_PLAN": fixture_secret}}
+    plan = cli(["terminal-plan", "--params", json.dumps(launch)])["value"]
+    require(plan["schema"] == "suprachat-terminal-launch-plan/v1" and plan["launches_processes"] is False
+            and plan["execution_verified"] is False and not marker.exists(), "A read-only launch plan executed its program")
+    require(fixture_secret not in json.dumps(plan) and str(marker) not in json.dumps(plan),
+            "Launch planning exported arguments or environment values")
+    invalid_plans = ["{}", '{"executable":"a","executable":"b"}',
+                     json.dumps({"executable": sys.executable, "arguments": "not-an-array"}),
+                     json.dumps({"executable": sys.executable, "environment": {"A": 4}}),
+                     json.dumps({"executable": sys.executable, "unexpected": True}),
+                     json.dumps({"executable": sys.executable, "profile_id": "ambiguous"})]
+    for invalid in invalid_plans:
+        require(cli(["terminal-plan", "--params", invalid], 2)["error"]["code"] == "INVALID_PARAMS",
+                "Launch plan admitted an ambiguous recipe")
+    require(cli(["terminal-open-elevated", "--params", json.dumps({"executable": sys.executable, "elevated": True})], 2)
+            ["error"]["code"] == "CONFIRMATION_REQUIRED", "External elevation lacked explicit confirmation")
+    require(cli(["browser-dom-snapshot", "--params", '{"url":"https://example.com"}'], 2)
+            ["error"]["code"] == "INVALID_PARAMS", "A DOM fixture scope silently admitted an unrelated origin")
+    integration_rpc = rpc([
+        {"jsonrpc": "2.0", "id": "runtime", "method": "terminal/runtime/read"},
+        {"jsonrpc": "2.0", "id": "plan", "method": "terminal/launch/plan", "params": launch},
+        {"jsonrpc": "2.0", "id": "bad-runtime", "method": "terminal/runtime/read", "params": {"unexpected": True}},
+        {"jsonrpc": "2.0", "id": "bad-plan", "method": "terminal/launch/plan", "params": {"executable": sys.executable, "arguments": [4]}},
+        {"jsonrpc": "2.0", "id": "no-elevation-consent", "method": "terminal/elevation/open", "params": {"executable": sys.executable, "elevated": True}},
+        {"jsonrpc": "2.0", "id": "no-dom-consent", "method": "browser/dom/stage", "params": {"text": "inert fixture"}},
+        {"jsonrpc": "2.0", "id": "no-browser", "method": "browser/dom/read"},
+    ])
+    require(integration_rpc[0]["result"]["backend"] == runtime["backend"]
+            and integration_rpc[1]["result"]["launches_processes"] is False and not marker.exists(),
+            "Agent launch planning diverged or executed a process")
+    require(fixture_secret not in json.dumps(integration_rpc), "Agent planning disclosed launch values")
+    for rejected in integration_rpc[2:]:
+        require("error" in rejected and "result" not in rejected, "Disconnected or unconfirmed operation claimed success")
+    checks += len(integration_rpc)
 
     messages = [
         "{broken",

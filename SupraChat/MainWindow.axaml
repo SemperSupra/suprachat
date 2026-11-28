@@ -136,6 +136,8 @@
                           AutomationProperties.HelpText="Open this page in your default browser. Browser sign-in may be separate." />
                   <Button x:Name="NativeMetadataReview" IsVisible="False" Content="Metadata review" Click="NativeMetadataReview_Click" AutomationProperties.AutomationId="Native.Metadata.Review" />
                   <Button x:Name="PinnedProjectButton" IsVisible="False" Click="PinnedProject_Click" Content="Project" AutomationProperties.AutomationId="ChatGPT.OpenPinnedProject" />
+                  <Button Content="Inspect page" Click="PageInspector_Click" AutomationProperties.AutomationId="ChatGPT.InspectPage"
+                          AutomationProperties.HelpText="Inspect this embedded page, follow DOM changes, and transfer reviewed text without sending or running it." />
                 </WrapPanel>
                 <Grid x:Name="ChatWebViews" Grid.Row="1">
                   <NativeWebView x:Name="InitialChatView"
@@ -823,9 +825,21 @@
                        AutomationProperties.ControlTypeOverride="Header" AutomationProperties.HeadingLevel="2" />
             <TextBlock x:Name="BrowserConfigurationSummary" TextWrapping="Wrap"
                        AutomationProperties.AutomationId="Settings.BrowserConfiguration" />
+            <CheckBox x:Name="BrowserExtensionsEnabled" Content="Enable browser extensions on Windows after restart"
+                      AutomationProperties.AutomationId="Settings.BrowserExtensionsEnabled" />
+            <CheckBox x:Name="BrowserDevToolsEnabled" Content="Enable embedded browser developer tools after restart"
+                      AutomationProperties.AutomationId="Settings.BrowserDevToolsEnabled" />
+            <WrapPanel ItemSpacing="8" LineSpacing="6">
+              <Button x:Name="InstallViolentmonkey" Content="Install upstream Violentmonkey…" Click="InstallViolentmonkey_Click"
+                      AutomationProperties.AutomationId="Settings.InstallViolentmonkey" />
+              <Button x:Name="OpenViolentmonkey" Content="Open Violentmonkey dashboard" Click="OpenViolentmonkey_Click"
+                      AutomationProperties.AutomationId="Settings.OpenViolentmonkey" />
+            </WrapPanel>
+            <TextBlock x:Name="BrowserExtensionsStatus" TextWrapping="Wrap"
+                       AutomationProperties.AutomationId="Settings.BrowserExtensionsStatus" AutomationProperties.LiveSetting="Polite" />
             <TextBlock Text="Terminal profiles" FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold"
                        AutomationProperties.ControlTypeOverride="Header" AutomationProperties.HeadingLevel="2" />
-            <TextBlock Text="On Windows, choose your shell in the interactive terminal. Terminal actions can reload Windows Terminal profiles or read a different settings file. Workspace settings can override the starting directory and environment for the next shell. History and completion use the shell's own configuration." TextWrapping="Wrap" />
+            <TextBlock Text="Choose a shell discovered on this computer in the interactive terminal. On Windows, Terminal actions can reload Windows Terminal profiles or read a different settings file. Run a program launches another command-line executable with exact arguments. Workspace settings can override the starting directory and environment for the next shell. History and completion use the shell's own configuration." TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>

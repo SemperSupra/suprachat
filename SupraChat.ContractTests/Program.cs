@@ -715,6 +715,7 @@ await MetadataConsentChecks.RunAsync();
 ConsentCapacityChecks.Run();
 await NativeConsentChecks.RunAsync();
 await SupraChat.ContractTests.BrowserCapabilityContractTests.RunAsync();
+await SupraChat.ContractTests.BrowserDomObservationTests.RunAsync();
 SupraChat.ContractTests.BrowserExperienceModePolicyTests.Run();
 await SupraChat.ContractTests.BrowserTraceShapeOracleTests.RunAsync();
 await SupraChat.ContractTests.MultiVantageDifferentialTests.RunAsync();
