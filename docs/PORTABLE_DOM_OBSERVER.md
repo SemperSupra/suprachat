@@ -54,11 +54,43 @@ retained so the structural read can use the existing observer.
 
 Snapshots contain document/route/revision identity, bounded element records,
 derived DOM roles, observed message regions, composer matches, mutation version,
-and explicit bounds/limitations. Role and name derivation is a DOM heuristic,
+and explicit bounds/limitations. Optional additive v1 fields now carry element
+geometry, document ready/visibility/focus/viewport state, and explicit accessible
+frame and open-shadow-root records. Older v1 payloads remain readable; absent
+fields mean unknown, not false or zero. Role and name derivation is a DOM heuristic,
 not the browser's computed accessibility tree. The observer follows accessible
 same-origin frame documents and open shadow roots. It does not access
 cross-origin frames, discover closed shadow roots, render canvas pixels,
 extract CSS pseudo-elements, or recover virtualized/unloaded messages.
+
+Each element receives an opaque `n` plus integer object identity from an
+observer-local `WeakMap`. Frame document identities distinguish navigation
+within an unchanged iframe element. These are identities of actual DOM objects
+for that observer lifetime, not provider message IDs, persistent components,
+authenticated session identities, or cross-page synchronization keys. Frame
+records distinguish `SAME_ORIGIN_OBSERVED` from `INACCESSIBLE`; inaccessible
+documents supply no document identity or ready state. Closed roots are still
+unobservable and are never reported as inspected. Detached observed roots are
+disconnected when the next bounded capture reconciles the live root set.
+
+Geometry comes from standard
+[`getBoundingClientRect()`](https://developer.mozilla.org/en-US/docs/Web/API/Element/getBoundingClientRect)
+in the element's **owning viewport**, including local frame coordinates. It is
+rounded to integer CSS pixels, bounded to 16,777,216 in magnitude, and marks
+clamping explicitly. Positive dimensions round outward. Viewport intersection
+does not establish unobscured visibility, hit-test success, screen coordinates,
+or native display scaling. Document state samples
+[`readyState`](https://developer.mozilla.org/en-US/docs/Web/API/Document/readyState),
+[`visibilityState`](https://developer.mozilla.org/en-US/docs/Web/API/Document/visibilityState),
+focus and viewport dimensions; it is a current sample, not a lifecycle event log.
+The active-element identity is the top document's own active-element property,
+not a claim about the deepest focused shadow descendant.
+
+These additions remain safe for structural export: they contain only bounded
+numbers, booleans, allowlisted categories and opaque object identities. They do
+not include DOM IDs, frame names, URLs, query strings, titles or attribute values.
+The host validator rejects malformed extended data, duplicate object identities,
+claimed closed-root access, and unknown fields.
 
 The mutation version tracks the observer's notifications and input events. It
 is not a total count of browser changes. Each capture also checks the current
@@ -72,11 +104,16 @@ labels and short node summaries may normalize whitespace. Message extraction
 remains bounded DOM text, not an exact reconstruction of every rendered style;
 the code/message transfer source must not use a normalized semantic label.
 
-Drift compares the previous and current bounded snapshots. Structural changes
-and text changes are separate; text comparison is unknown unless both samples
-included text. A route change starts a new comparison boundary. Element keys
-are traversal paths within that snapshot, not permanent application component
-identities. Insertion/reordering can consequently appear as multiple changes.
+Drift compares the previous and current bounded snapshots. Structural, geometry,
+document-state, frame-document and shadow-root changes are separate; missing
+evidence stays unknown. Text comparison is unknown unless both samples included
+text. A route change starts a new comparison boundary. Extended snapshots use
+opaque object identities to match nodes: inserting a sibling no longer changes
+the identity of the existing element at the old traversal path, while replacing
+an element at the same path is an actual removal/addition. `MovedNodes` reports
+path or parent changes; an ancestor move may therefore count descendant paths
+as moved. Older snapshots fall back to labeled `TRAVERSAL_PATH` correspondence.
+Neither correspondence method establishes application-level message provenance.
 
 | Bound | Maximum |
 | --- | ---: |
@@ -85,6 +122,7 @@ identities. Insertion/reordering can consequently appear as multiple changes.
 | Traversal depth | 48 |
 | Observed document/shadow roots | 64 |
 | Frame documents attempted | 16 |
+| Explicit frame / open-shadow-root records | 16 / 64 |
 | Message regions | 64 |
 | Text budget per capture | 32,768 UTF-16 code units |
 | Text per message | 4,096 UTF-16 code units |
@@ -100,10 +138,19 @@ message, depth, text, or payload limits were reached.
 ## Local draft staging
 
 `StagePromptScript(text, expectedRevision, expectedValue = "")` can populate
-only a unique, visible, connected, enabled `prompt-textarea` composer observed
+only a unique, rendered, connected, enabled `prompt-textarea` composer observed
 in the top document or its accessible open shadow roots. Frame contents are
 diagnostic only. Read-only textareas, native disabled controls (including a
 disabled fieldset), and inert ancestry through open shadow hosts refuse edits.
+Rendering checks require a positive client rectangle and reject hidden,
+`aria-hidden`, display/visibility/content-visibility hiding, or zero-opacity
+ancestors across open shadow hosts and accessible frame boundaries. ARIA
+semantics are inherited even when the descendant still has a client rectangle;
+see [`aria-hidden`](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Attributes/aria-hidden).
+Names and message text under those hidden ancestors are omitted too. This is
+conservative: an ancestor with hidden visibility still excludes a child that
+overrides that property. Offscreen and occluded content remains a separate
+diagnostic boundary; viewport intersection is not permission to act.
 The operation checks the document token, SPA route, capture
 revision, pending mutation records, and exact current draft value. It rescans
 the bounded actionable scope to detect a newly attached open shadow composer.
@@ -129,6 +176,11 @@ synthetic inputs. `tools/browser-dom-observer.test.mjs` exercises the actual
 observer script in an isolated loopback Chromium fixture, including open/closed
 shadow roots, accessible/inaccessible frames, navigation, ambiguous composers,
 human drafts, literal staging, no submission and resource bounds.
+R58 adds actual-browser regressions for ancestor-hidden light/shadow composers
+and text, stable object correspondence across insertion/replacement, viewport
+geometry and lifecycle samples, iframe document replacement and detached-root
+cleanup. The ancestor-hidden test failed against the original R57 observer
+(`composerCount` 1 instead of 0) before the owning visibility correction.
 
 Run the browser suite with `SUPRACHAT_REQUIRE_DOM_BROWSER=yes` in CI. An absent
 browser is a missing qualification environment, not a pass. This fixture does

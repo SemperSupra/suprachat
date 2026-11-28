@@ -5,7 +5,17 @@ using System.Text.Json.Serialization;
 namespace SupraChat.Core;
 
 public sealed record BrowserDomNode(string Key, string Parent, string Tag, string Role, string Context,
-    int Depth, bool Editable, bool Disabled, bool Hidden, string Name, string Text);
+    int Depth, bool Editable, bool Disabled, bool Hidden, string Name, string Text)
+{
+    public string? Identity { get; init; }
+    public string? ParentIdentity { get; init; }
+    public BrowserDomLayout? Layout { get; init; }
+}
+public sealed record BrowserDomLayout(int X, int Y, int Width, int Height, bool InViewport, bool Clamped);
+public sealed record BrowserDomDocumentState(string ReadyState, string VisibilityState, bool HasFocus,
+    int ViewportWidth, int ViewportHeight, string? ActiveElementIdentity);
+public sealed record BrowserDomFrame(string HostIdentity, string State, string? DocumentIdentity, string? ReadyState);
+public sealed record BrowserDomShadowRoot(string HostIdentity, bool Observed, string Mode);
 public sealed record BrowserDomMessage(string Key, string Role, string Text);
 public sealed record BrowserDomComposer(string Key, string Tag, bool Disabled, string? Value);
 public sealed record BrowserDomTruncation(bool NodeLimit, bool ScanLimit, bool DepthLimit, bool RootLimit,
@@ -18,9 +28,23 @@ public sealed record BrowserDomSnapshot(string Schema, string Status, string Doc
     IReadOnlyList<BrowserDomNode> Nodes, IReadOnlyList<BrowserDomMessage> Messages,
     int ComposerCount, BrowserDomComposer? Composer, string StreamingState, int ScannedElements,
     int ObservedRootCount, int FrameCount, int AccessibleFrameCount, int InaccessibleFrameCount,
-    int OpenShadowRootCount, BrowserDomTruncation Truncation, IReadOnlyList<string> Limitations);
+    int OpenShadowRootCount, BrowserDomTruncation Truncation, IReadOnlyList<string> Limitations)
+{
+    // Optional additive v1 fields: absent means unknown in older snapshots.
+    public BrowserDomDocumentState? DocumentState { get; init; }
+    public IReadOnlyList<BrowserDomFrame>? Frames { get; init; }
+    public IReadOnlyList<BrowserDomShadowRoot>? ShadowRoots { get; init; }
+}
 public sealed record BrowserDomDrift(string Comparison, bool NavigationChanged, int AddedNodes,
-    int RemovedNodes, int ChangedNodes, bool StructuralChanged, bool? ContentChanged, bool BoundedComparison);
+    int RemovedNodes, int ChangedNodes, bool StructuralChanged, bool? ContentChanged, bool BoundedComparison)
+{
+    public string Correspondence { get; init; } = "TRAVERSAL_PATH";
+    public int MovedNodes { get; init; }
+    public int? LayoutChangedNodes { get; init; }
+    public bool? LifecycleChanged { get; init; }
+    public bool? FrameDocumentsChanged { get; init; }
+    public bool? ShadowRootsChanged { get; init; }
+}
 public sealed record BrowserDomStageResult(string Schema, string Status, bool Staged, bool SubmissionRequested,
     string DocumentToken, long Revision, string? Verification, int CharacterCount);
 
@@ -242,19 +266,44 @@ public sealed class BrowserDomObservation
             snapshot.AccessibleFrameCount + snapshot.InaccessibleFrameCount > snapshot.FrameCount ||
             snapshot.ComposerCount is < 0 or > 5000 || (snapshot.ComposerCount == 1) != (snapshot.Composer is not null)) return false;
         var keys = new HashSet<string>(StringComparer.Ordinal);
+        var identities = new HashSet<string>(StringComparer.Ordinal);
         foreach (var node in snapshot.Nodes)
             if (node is null || !Key(node.Key) || !keys.Add(node.Key) || node.Parent is null || node.Parent != "" && !Key(node.Parent) ||
                 node.Tag is null || node.Tag.Length is < 1 or > 40 ||
                 !node.Tag.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or ':') || !KnownRole(node.Role) ||
                 node.Context is not ("top" or "frame") || node.Depth is < 0 or > 48 ||
-                !Text(node.Name, 160, snapshot.TextIncluded) || !Text(node.Text, 128, snapshot.TextIncluded)) return false;
+                !Text(node.Name, 160, snapshot.TextIncluded) || !Text(node.Text, 128, snapshot.TextIncluded) ||
+                (node.Identity is not null && (!ObjectIdentity(node.Identity) || !identities.Add(node.Identity))) ||
+                (node.ParentIdentity is not null && node.ParentIdentity != "" && !ObjectIdentity(node.ParentIdentity)) ||
+                (node.Identity is null) != (node.ParentIdentity is null) || !ValidLayout(node.Layout)) return false;
         foreach (var message in snapshot.Messages)
             if (message is null || !Key(message.Key) || message.Role is not ("user" or "assistant" or "tool" or "system") ||
                 !Text(message.Text, 4096, snapshot.TextIncluded)) return false;
         if (snapshot.Composer is { } composer && (!Key(composer.Key) || composer.Tag is not ("textarea" or "div" or "p" or "section") ||
             (snapshot.TextIncluded ? composer.Value is null || composer.Value.Length > MaximumPromptBytes : composer.Value is not null))) return false;
+        if (snapshot.DocumentState is { } state && (!ReadyState(state.ReadyState) || state.VisibilityState is not ("visible" or "hidden") ||
+            state.ViewportWidth is < 0 or > 16777216 || state.ViewportHeight is < 0 or > 16777216 ||
+            state.ActiveElementIdentity is not null && !ObjectIdentity(state.ActiveElementIdentity))) return false;
+        if (snapshot.Frames is { } frames && (frames.Count > 16 || frames.Count > snapshot.FrameCount ||
+            frames.Any(frame => frame is null || !ObjectIdentity(frame.HostIdentity) ||
+                frame.State is not ("SAME_ORIGIN_OBSERVED" or "INACCESSIBLE") ||
+                (frame.State == "SAME_ORIGIN_OBSERVED" ? !ObjectIdentity(frame.DocumentIdentity) || !ReadyState(frame.ReadyState) :
+                    frame.DocumentIdentity is not null || frame.ReadyState is not null)) ||
+            frames.Select(frame => frame.HostIdentity).Distinct(StringComparer.Ordinal).Count() != frames.Count)) return false;
+        if (snapshot.ShadowRoots is { } shadows && (shadows.Count > 64 || shadows.Count > snapshot.OpenShadowRootCount ||
+            shadows.Any(shadow => shadow is null || !ObjectIdentity(shadow.HostIdentity) || shadow.Mode != "OPEN") ||
+            shadows.Select(shadow => shadow.HostIdentity).Distinct(StringComparer.Ordinal).Count() != shadows.Count)) return false;
         return true;
     }
+
+    private static bool ReadyState(string? value) => value is "loading" or "interactive" or "complete";
+    private static bool ObjectIdentity(string? value) => value is { Length: > 1 and <= 17 } && value[0] == 'n' &&
+        value[1] is >= '1' and <= '9' && value.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0 &&
+        long.TryParse(value.AsSpan(1), out var number) && number <= MaximumJsInteger;
+    private static bool ValidLayout(BrowserDomLayout? layout) => layout is null ||
+        layout.X is >= -16777216 and <= 16777216 && layout.Y is >= -16777216 and <= 16777216 &&
+        layout.Width is >= 0 and <= 16777216 && layout.Height is >= 0 and <= 16777216 &&
+        (!layout.InViewport || layout.Width > 0 && layout.Height > 0);
 
     private static bool Key(string? value) => value is { Length: > 0 and <= 320 } &&
         value.All(c => c is >= '0' and <= '9' or 'd' or 's' or 'f' or '/');
@@ -270,16 +319,47 @@ public sealed class BrowserDomObservation
         if (prior is null) return new("INITIAL_OBSERVATION", false, 0, 0, 0, false, null, current.Truncation.Any);
         if (prior.RouteVersion != current.RouteVersion)
             return new("NAVIGATION_CHANGED", true, 0, 0, 0, false, null, true);
-        var before = prior.Nodes.ToDictionary(x => x.Key, StringComparer.Ordinal);
-        var after = current.Nodes.ToDictionary(x => x.Key, StringComparer.Ordinal);
+        var objectIdentity = prior.Nodes.Count > 0 && current.Nodes.Count > 0 &&
+            prior.Nodes.All(node => node.Identity is not null) && current.Nodes.All(node => node.Identity is not null);
+        var before = prior.Nodes.ToDictionary(x => objectIdentity ? x.Identity! : x.Key, StringComparer.Ordinal);
+        var after = current.Nodes.ToDictionary(x => objectIdentity ? x.Identity! : x.Key, StringComparer.Ordinal);
         var added = after.Keys.Count(key => !before.ContainsKey(key));
         var removed = before.Keys.Count(key => !after.ContainsKey(key));
         var changed = after.Count(pair => before.TryGetValue(pair.Key, out var old) &&
-            (old with { Name = "", Text = "" }) != (pair.Value with { Name = "", Text = "" }));
+            Structure(old, objectIdentity) != Structure(pair.Value, objectIdentity));
+        var moved = objectIdentity ? after.Count(pair => before.TryGetValue(pair.Key, out var old) &&
+            (old.ParentIdentity != pair.Value.ParentIdentity || old.Key != pair.Value.Key)) : 0;
+        var layoutsKnown = prior.Nodes.All(node => node.Layout is not null) && current.Nodes.All(node => node.Layout is not null);
+        int? layoutChanges = layoutsKnown ? after.Count(pair => before.TryGetValue(pair.Key, out var old) && old.Layout != pair.Value.Layout) : null;
         bool? content = prior.TextIncluded && current.TextIncluded
-            ? !prior.Nodes.Select(x => (x.Key, x.Name, x.Text)).SequenceEqual(current.Nodes.Select(x => (x.Key, x.Name, x.Text))) ||
-              !prior.Messages.SequenceEqual(current.Messages) || prior.Composer?.Value != current.Composer?.Value : null;
+            ? after.Any(pair => before.TryGetValue(pair.Key, out var old)
+                  ? old.Name != pair.Value.Name || old.Text != pair.Value.Text
+                  : pair.Value.Name.Length > 0 || pair.Value.Text.Length > 0) ||
+              before.Any(pair => !after.ContainsKey(pair.Key) && (pair.Value.Name.Length > 0 || pair.Value.Text.Length > 0)) ||
+              !MessageContents(prior, objectIdentity).SequenceEqual(MessageContents(current, objectIdentity)) ||
+              prior.Composer?.Value != current.Composer?.Value : null;
         return new(prior.TextIncluded == current.TextIncluded ? "SAME_DOCUMENT" : "TEXT_SCOPE_CHANGED", false,
-            added, removed, changed, added + removed + changed > 0, content, prior.Truncation.Any || current.Truncation.Any);
+            added, removed, changed, added + removed + changed + moved > 0, content, prior.Truncation.Any || current.Truncation.Any)
+        {
+            Correspondence = objectIdentity ? "DOCUMENT_OBJECT_IDENTITY" : "TRAVERSAL_PATH", MovedNodes = moved,
+            LayoutChangedNodes = layoutChanges,
+            LifecycleChanged = prior.DocumentState is not null && current.DocumentState is not null
+                ? prior.DocumentState != current.DocumentState : null,
+            FrameDocumentsChanged = prior.Frames is not null && current.Frames is not null
+                ? !prior.Frames.SequenceEqual(current.Frames) : null,
+            ShadowRootsChanged = prior.ShadowRoots is not null && current.ShadowRoots is not null
+                ? !prior.ShadowRoots.SequenceEqual(current.ShadowRoots) : null
+        };
     }
+
+    private static BrowserDomNode Structure(BrowserDomNode node, bool objectIdentity) => node with
+    {
+        Name = "", Text = "", Layout = null, Identity = null, ParentIdentity = null,
+        Key = objectIdentity ? "" : node.Key, Parent = objectIdentity ? "" : node.Parent, Depth = objectIdentity ? 0 : node.Depth
+    };
+
+    private static IEnumerable<(string, string, string)> MessageContents(BrowserDomSnapshot snapshot, bool objectIdentity) =>
+        snapshot.Messages.Select(message => (objectIdentity
+            ? snapshot.Nodes.FirstOrDefault(node => node.Key == message.Key)?.Identity ?? message.Key : message.Key,
+            message.Role, message.Text));
 }

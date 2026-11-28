@@ -34,6 +34,8 @@ public static class WindowsBrowserExtensions
     public const string ArchiveSha256 = "72f1de5a2edc4bc3cd3b3ca06c2b3631cdde4f06f8ed9e8b2b565bf77258b36c";
     public const string PackageFileName = "Violentmonkey-mv3-v2.50.0.zip";
     public const string PackageUrl = "https://github.com/violentmonkey/violentmonkey/releases/download/v2.50.0/Violentmonkey-mv3-v2.50.0.zip";
+    public const string ExecutionQualification = "Embedded userscript execution is not qualified: the tested WebView2 runtime lacked the required userScripts API. " +
+        "Official MCP is also unqualified; its current integration requires Violentmonkey 2.50.1 or newer, beyond this pinned package.";
     private const long MaximumArchiveBytes = 64L * 1024 * 1024;
     private const long MaximumExpandedBytes = 128L * 1024 * 1024;
     private static readonly SemaphoreSlim PrepareGate = new(1, 1);

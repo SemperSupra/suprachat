@@ -15,7 +15,8 @@ public static class BrowserConfiguration
         "Use ChatGPT's own menu for its website settings, or Open in browser for your normal browser. " +
         "Inspect page observes this workspace's actual embedded page and can follow DOM changes. " +
         "The separate browser in Developer tools has its own session. Browser developer tools can be enabled after restart. " +
-        "On Windows, enable extensions after restart and install the pinned official Violentmonkey package below; use its dashboard for scripts and MCP consent.";
+        "Windows can register the pinned official Violentmonkey package and open its dashboard. " +
+        WindowsBrowserExtensions.ExecutionQualification;
 
     public static object Describe()
     {
@@ -40,7 +41,7 @@ public static class BrowserConfiguration
             embedded_dom_observer_available = true,
             dom_connection_state = "per-workspace inspector; this configuration read does not inspect a running view",
             dom_snapshot = "bounded semantic DOM, accessible frames and open shadow roots; optional memory-only page text",
-            dom_prompt_staging = "reviewed local draft into an empty observed composer; immediate readback; no submission",
+            dom_prompt_staging = "reviewed local draft into an empty observed composer; immediate readback; SupraChat does not request submission",
             managed_userscript_installed = (bool?)null,
             browser_extension_manager_available = OperatingSystem.IsWindows(),
             extensions_enabled_on_next_start = OperatingSystem.IsWindows() && preferences.ExtensionsEnabled,
@@ -49,6 +50,9 @@ public static class BrowserConfiguration
             userscript_manager_package_url = WindowsBrowserExtensions.PackageUrl,
             userscript_manager_sha256 = WindowsBrowserExtensions.ArchiveSha256,
             extension_runtime_support = "registration, dashboard and script/API execution require separate native observations",
+            userscript_execution_qualified = false,
+            userscript_execution_limitation = WindowsBrowserExtensions.ExecutionQualification,
+            official_mcp_qualified = false,
             navigation = new[] { "back", "forward", "reload", "home", "open-in-system-browser", "inspect-page" },
             configurable_in_app = new[] { "workspace-project-homepage", "devtools-after-restart", "windows-extensions-after-restart", "pinned-upstream-violentmonkey-install" },
             website_settings = "Use the ChatGPT website menu inside its pane. Native application appearance is separate."

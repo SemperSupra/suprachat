@@ -125,6 +125,74 @@ test("portable DOM observer and prompt staging in a real synthetic browser", asy
         observation = await snapshot(true);
         assert.equal(observation.messages.find(message => message.role === "assistant").text, "First paragraph\nSecond\nline");
     });
+    await t.test("opaque object identities survive sibling insertion and change on replacement", async () => {
+        await reset();
+        const before = await snapshot();
+        const oldComposer = before.nodes.find(node => node.key === before.composer.key);
+        await page.locator("textarea").evaluate(element => {
+            const label = document.createElement("label"); label.id = "PRIVATE_ELEMENT_ID_DO_NOT_EXPORT";
+            element.before(label);
+        });
+        const moved = await snapshot();
+        const sameComposer = moved.nodes.find(node => node.key === moved.composer.key);
+        assert.equal(oldComposer.identity, sameComposer.identity);
+        assert.notEqual(oldComposer.key, sameComposer.key);
+        assert.equal(oldComposer.parentIdentity, sameComposer.parentIdentity);
+        await page.locator("textarea").evaluate(element => element.replaceWith(element.cloneNode()));
+        const replaced = await snapshot();
+        const newComposer = replaced.nodes.find(node => node.key === replaced.composer.key);
+        assert.equal(newComposer.key, sameComposer.key);
+        assert.notEqual(newComposer.identity, sameComposer.identity);
+        assert.equal(new Set(replaced.nodes.map(node => node.identity)).size, replaced.nodes.length);
+        assert.ok(replaced.nodes.every(node => /^n[1-9]\d*$/.test(node.identity)));
+        assert.equal(JSON.stringify(replaced).includes("PRIVATE_ELEMENT_ID"), false);
+    });
+    await t.test("layout and document lifecycle expose bounded CSS geometry without text or screenshot claims", async () => {
+        await reset();
+        await page.setViewportSize({ width: 900, height: 700 });
+        const before = await snapshot();
+        assert.deepEqual([before.documentState.viewportWidth, before.documentState.viewportHeight], [900, 700]);
+        assert.equal(before.documentState.readyState, "complete");
+        assert.equal(typeof before.documentState.hasFocus, "boolean");
+        assert.ok(["visible", "hidden"].includes(before.documentState.visibilityState));
+        const editor = before.nodes.find(node => node.key === before.composer.key);
+        assert.ok(editor.layout.width > 0 && editor.layout.height > 0 && editor.layout.inViewport);
+        await page.locator("textarea").evaluate(element => { element.style.position = "absolute"; element.style.top = "2500px"; });
+        await page.setViewportSize({ width: 600, height: 450 });
+        const after = await snapshot();
+        const offscreen = after.nodes.find(node => node.identity === editor.identity);
+        assert.equal(offscreen.layout.inViewport, false);
+        assert.ok(offscreen.layout.y >= 2500);
+        assert.deepEqual([after.documentState.viewportWidth, after.documentState.viewportHeight], [600, 450]);
+        assert.ok(after.limitations.includes("LAYOUT_IS_OWNER_VIEWPORT_CSS_PIXELS_NOT_SCREEN_COORDINATES"));
+        assert.ok(after.limitations.includes("VIEWPORT_INTERSECTION_DOES_NOT_PROVE_UNOCCLUDED_VISIBILITY"));
+        assert.equal(/SYNTHETIC_|PASSWORD_|PRIVATE_ELEMENT_ID/.test(JSON.stringify(after)), false);
+        await page.setViewportSize({ width: 1280, height: 720 });
+    });
+    await t.test("frame navigation and shadow lifetime have explicit content-free records", async () => {
+        await reset();
+        await page.evaluate(() => {
+            const host = document.createElement("div"); host.id = "shadow-lifetime"; document.body.append(host);
+            host.attachShadow({ mode: "open" }).innerHTML = '<button>Shadow</button>';
+            const frame = document.createElement("iframe"); frame.srcdoc = '<p>First</p>'; document.body.append(frame);
+        });
+        await page.waitForFunction(() => document.querySelector("iframe").contentDocument?.querySelector("p"));
+        const first = await snapshot();
+        assert.equal(first.frames[0].state, "SAME_ORIGIN_OBSERVED");
+        assert.equal(first.frames[0].readyState, "complete");
+        assert.equal(first.shadowRoots[0].mode, "OPEN");
+        assert.equal(first.shadowRoots[0].observed, true);
+        await page.locator("iframe").evaluate(element => element.srcdoc = '<p>Second</p>');
+        await page.waitForFunction(() => document.querySelector("iframe").contentDocument?.querySelector("p")?.textContent === "Second");
+        const second = await snapshot();
+        assert.equal(second.frames[0].hostIdentity, first.frames[0].hostIdentity);
+        assert.notEqual(second.frames[0].documentIdentity, first.frames[0].documentIdentity);
+        assert.equal(second.observedRootCount, first.observedRootCount);
+        await page.locator("#shadow-lifetime").evaluate(element => element.remove());
+        const removed = await snapshot();
+        assert.equal(removed.shadowRoots.length, 0);
+        assert.equal(removed.observedRootCount, second.observedRootCount - 1);
+    });
     await t.test("a unique empty composer stages literal text, verifies readback and never submits", async () => {
         const observation = await reset();
         const literal = '</script><img src=x onerror="window.injected=true"> ภาษาไทย 😀\nsecond line';
@@ -191,6 +259,30 @@ test("portable DOM observer and prompt staging in a real synthetic browser", asy
             assert.equal(current.composerCount, 1, mode);
             assert.equal(current.composer.disabled, true, mode);
             assert.equal((await stage(current.revision, "must not write")).status, "REFUSED_COMPOSER_UNAVAILABLE", mode);
+            assert.equal(await page.locator("textarea").inputValue(), "", mode);
+            assert.deepEqual(await page.evaluate(() => window.fixtureCounters), { clicks: 0, submits: 0, inputs: 0 });
+        }
+    });
+    await t.test("ancestor-hidden light and shadow composers are not actionable or text sources", async () => {
+        for (const mode of ["aria-hidden", "opacity", "shadow-aria-hidden", "shadow-opacity"]) {
+            await reset();
+            await page.locator("textarea").evaluate((element, mode) => {
+                const host = document.createElement("div");
+                element.replaceWith(host);
+                if (mode.includes("opacity")) host.style.opacity = "0";
+                else host.setAttribute("aria-hidden", "true");
+                if (mode.startsWith("shadow")) host.attachShadow({ mode: "open" }).append(element);
+                else host.append(element);
+                const message = document.createElement("article");
+                message.setAttribute("data-message-author-role", "assistant");
+                message.textContent = "HIDDEN_ANCESTOR_TEXT_MUST_NOT_TRANSFER";
+                element.parentNode.append(message);
+            }, mode);
+            const current = await snapshot(true);
+            assert.equal(current.composerCount, 0, mode);
+            assert.equal((await stage(current.revision, "must not write")).status,
+                "REFUSED_COMPOSER_AMBIGUOUS_OR_MISSING", mode);
+            assert.equal(JSON.stringify(current).includes("HIDDEN_ANCESTOR_TEXT_MUST_NOT_TRANSFER"), false, mode);
             assert.equal(await page.locator("textarea").inputValue(), "", mode);
             assert.deepEqual(await page.evaluate(() => window.fixtureCounters), { clicks: 0, submits: 0, inputs: 0 });
         }

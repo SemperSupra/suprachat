@@ -12,6 +12,9 @@
         "CROSS_ORIGIN_FRAMES_NOT_READ",
         "CANVAS_PIXELS_AND_PSEUDO_ELEMENTS_NOT_CAPTURED",
         "VIRTUALIZED_OR_UNLOADED_CONTENT_NOT_CAPTURED",
+        "LAYOUT_IS_OWNER_VIEWPORT_CSS_PIXELS_NOT_SCREEN_COORDINATES",
+        "VIEWPORT_INTERSECTION_DOES_NOT_PROVE_UNOCCLUDED_VISIBILITY",
+        "OBJECT_IDENTITIES_EXPIRE_WITH_OBSERVER_DOCUMENT",
         "BOUNDED_SNAPSHOT_NOT_FULL_DOCUMENT",
         "STREAMING_HINTS_ARE_PAGE_DECLARATIONS_NOT_SERVER_STATE",
         "LOCAL_READBACK_NOT_PROVIDER_COMPLETION"
@@ -25,6 +28,8 @@
     const documentToken = configuration.documentToken;
     const origin = configuration.origin;
     const roots = new Map();
+    const identities = new WeakMap();
+    let nextIdentity = 0;
     let stopped = false, revision = 0, mutationVersion = 0, routeVersion = 1;
     let route = location.href, lastSnapshot = null, observedComposers = [];
     const encoder = new TextEncoder();
@@ -40,6 +45,10 @@
         return true;
     }
     const bump = () => { mutationVersion = Math.min(Number.MAX_SAFE_INTEGER, mutationVersion + 1); };
+    function identity(element) {
+        if (!identities.has(element)) identities.set(element, "n" + ++nextIdentity);
+        return identities.get(element);
+    }
     const excluded = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "META", "LINK", "HEAD"]);
     const knownRoles = new Set(["button", "link", "textbox", "checkbox", "radio", "combobox", "listbox",
         "option", "heading", "main", "navigation", "region", "dialog", "alert", "status", "log",
@@ -56,7 +65,7 @@
         observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true,
             attributeFilter: ["role", "aria-label", "aria-labelledby", "aria-hidden", "aria-busy", "aria-disabled",
                 "disabled", "readonly", "inert", "hidden", "class", "data-testid", "data-message-author-role", "data-is-streaming",
-                "contenteditable", "type", "value"] });
+                "contenteditable", "type", "value", "style", "id", "tabindex", "src", "srcdoc"] });
         root.addEventListener("input", bump, true);
         roots.set(root, { observer });
     }
@@ -81,9 +90,36 @@
         return element.tagName === "INPUT" && ["password", "hidden", "file"].includes(element.type);
     }
     function visible(element) {
-        if (element.hidden || element.getAttribute("aria-hidden") === "true") return false;
-        const style = element.ownerDocument.defaultView.getComputedStyle(element);
-        return style.display !== "none" && style.visibility !== "hidden" && element.getClientRects().length > 0;
+        return !hiddenByAncestry(element) && Array.from(element.getClientRects()).some(rect => rect.width > 0 && rect.height > 0);
+    }
+    function hiddenByAncestry(element) {
+        if (!element.isConnected) return true;
+        // Semantic hiding is inherited through composed ancestors, even though
+        // aria-hidden and opacity do not remove the descendant's client rect.
+        let ancestors = 0;
+        for (let current = element; current; current = composedParent(current)) {
+            if (++ancestors > limits.depth + 1) return true;
+            if (current.hidden || current.getAttribute("aria-hidden") === "true") return true;
+            const style = current.ownerDocument.defaultView.getComputedStyle(current);
+            if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
+                style.contentVisibility === "hidden" || Number(style.opacity) === 0) return true;
+        }
+        return false;
+    }
+    function composedParent(element) {
+        if (element.parentElement) return element.parentElement;
+        const host = element.getRootNode()?.host;
+        if (host) return host;
+        try { return element.ownerDocument.defaultView.frameElement; } catch { return null; }
+    }
+    function layoutOf(element, hidden) {
+        const rect = element.getBoundingClientRect(), view = element.ownerDocument.defaultView;
+        const bound = 16777216;
+        const number = value => Math.max(-bound, Math.min(bound, Math.round(Number.isFinite(value) ? value : 0)));
+        return { x: number(rect.x), y: number(rect.y), width: Math.max(0, number(Math.ceil(rect.width))), height: Math.max(0, number(Math.ceil(rect.height))),
+            inViewport: !hidden && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
+                rect.left < view.innerWidth && rect.top < view.innerHeight,
+            clamped: [rect.x, rect.y, rect.width, rect.height].some(value => !Number.isFinite(value) || Math.abs(value) > bound) };
     }
     function disabled(element) {
         if (element.disabled || element.readOnly || element.matches(":disabled") ||
@@ -132,7 +168,7 @@
         if (location.href !== route) { route = location.href; routeVersion++; bump(); }
         const truncation = { nodeLimit: false, scanLimit: false, depthLimit: false, rootLimit: false,
             frameLimit: false, messageLimit: false, textLimit: false, payloadLimit: false };
-        const nodes = [], messages = [], visited = new Set(), composers = [];
+        const nodes = [], messages = [], visited = new Set(), composers = [], frames = [], shadowRoots = [];
         let textRemaining = limits.text, scannedElements = 0, frameCount = 0, accessibleFrameCount = 0;
         let inaccessibleFrameCount = 0, openShadowRootCount = 0, streamingObserved = false, declaredIdle = false;
         function boundedText(value, maximum) {
@@ -144,14 +180,14 @@
             return result;
         }
         function textOf(element, maximum, directOnly = false, preserveWhitespace = false) {
-            if (!includeText || sensitive(element)) return "";
+            if (!includeText || sensitive(element) || hiddenByAncestry(element)) return "";
             let output = "", examined = 0, previousBlock = null;
             const walker = element.ownerDocument.createTreeWalker(element, preserveWhitespace ? 5 : 4);
             for (let node = walker.nextNode(); node && examined < 128 && output.length < maximum; node = walker.nextNode()) {
                 examined++;
                 if (directOnly && node.parentNode !== element) continue;
                 const parent = node.nodeType === 1 ? node : node.parentElement;
-                if (parent?.closest("script,style,noscript,template,[hidden],[aria-hidden='true']")) continue;
+                if (parent?.closest("script,style,noscript,template") || parent && hiddenByAncestry(parent)) continue;
                 if (node.nodeType === 1) {
                     if (node.tagName === "BR") output += "\n";
                     continue;
@@ -167,7 +203,7 @@
             return boundedText(preserveWhitespace ? output : output.replace(/\s+/g, " ").trim(), maximum);
         }
         function nameOf(element) {
-            if (!includeText) return "";
+            if (!includeText || hiddenByAncestry(element)) return "";
             const aria = element.getAttribute("aria-label");
             if (aria) return boundedText(aria, 160);
             const ids = (element.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean).slice(0, 4);
@@ -177,7 +213,7 @@
             }).join(" "), 160);
             return ["button", "link", "heading", "option", "tab", "menuitem"].includes(roleOf(element)) ? textOf(element, 160) : "";
         }
-        function visit(element, key, parent, depth, context) {
+        function visit(element, key, parent, depth, context, parentIdentity = "") {
             if (scannedElements >= limits.scanned) { truncation.scanLimit = true; return; }
             scannedElements++;
             if (depth > limits.depth) { truncation.depthLimit = true; return; }
@@ -192,31 +228,41 @@
             if (element.getAttribute("data-is-streaming") === "true" ||
                 (element.getAttribute("data-testid") === "stop-button" && visible(element))) streamingObserved = true;
             if (element.getAttribute("data-is-streaming") === "false") declaredIdle = true;
-            if (nodes.length < limits.nodes) nodes.push({ key, parent, tag: element.tagName.toLowerCase().slice(0, 40),
+            const objectIdentity = identity(element);
+            const hidden = !visible(element);
+            if (nodes.length < limits.nodes) nodes.push({ key, parent, identity: objectIdentity, parentIdentity,
+                layout: layoutOf(element, hidden), tag: element.tagName.toLowerCase().slice(0, 40),
                 role: roleOf(element), context, depth, editable: element.isContentEditable || element.tagName === "TEXTAREA",
-                disabled: disabled(element), hidden: !visible(element), name: nameOf(element),
+                disabled: disabled(element), hidden, name: nameOf(element),
                 text: isComposer ? "" : textOf(element, 128, true) });
             else truncation.nodeLimit = true;
             if (element.shadowRoot) {
                 openShadowRootCount++;
                 watch(element.shadowRoot, visited, truncation);
+                if (shadowRoots.length < limits.roots) shadowRoots.push({ hostIdentity: objectIdentity,
+                    observed: roots.has(element.shadowRoot), mode: "OPEN" });
                 let index = 0;
                 for (const child of element.shadowRoot.children) {
                     if (scannedElements >= limits.scanned) { truncation.scanLimit = true; break; }
-                    visit(child, key + "/s" + index++, key, depth + 1, context);
+                    visit(child, key + "/s" + index++, key, depth + 1, context, objectIdentity);
                 }
             }
             if (element.tagName === "IFRAME" || element.tagName === "FRAME") {
                 frameCount++;
                 if (frameCount > limits.frames) truncation.frameLimit = true;
                 else {
+                    const detail = { hostIdentity: objectIdentity, state: "INACCESSIBLE", documentIdentity: null, readyState: null };
+                    frames.push(detail);
                     try {
                         const frameDocument = element.contentDocument;
                         if (frameDocument?.documentElement && (element.contentWindow.location.origin === origin ||
                             ["about:blank", "about:srcdoc"].includes(frameDocument.URL))) {
                             accessibleFrameCount++;
+                            detail.state = "SAME_ORIGIN_OBSERVED";
+                            detail.documentIdentity = identity(frameDocument);
+                            detail.readyState = frameDocument.readyState;
                             watch(frameDocument, visited, truncation);
-                            visit(frameDocument.documentElement, key + "/f", key, depth + 1, "frame");
+                            visit(frameDocument.documentElement, key + "/f", key, depth + 1, "frame", objectIdentity);
                         } else inaccessibleFrameCount++;
                     } catch { inaccessibleFrameCount++; }
                 }
@@ -224,7 +270,7 @@
             let index = 0;
             for (const child of element.children) {
                 if (scannedElements >= limits.scanned) { truncation.scanLimit = true; break; }
-                visit(child, key + "/" + index++, key, depth + 1, context);
+                visit(child, key + "/" + index++, key, depth + 1, context, objectIdentity);
             }
         }
         watch(document, visited, truncation);
@@ -237,7 +283,12 @@
                 disabled: disabled(selected.element), value: includeText ? boundedText(composerValue(selected.element), limits.prompt) : null } : null,
             streamingState: streamingObserved ? "STREAMING_HINT_OBSERVED" : declaredIdle ? "IDLE_HINT_OBSERVED" : "UNKNOWN",
             scannedElements, observedRootCount: roots.size, frameCount, accessibleFrameCount, inaccessibleFrameCount,
-            openShadowRootCount, truncation, limitations: [...limitations] };
+            openShadowRootCount, truncation, limitations: [...limitations], frames, shadowRoots,
+            documentState: { readyState: document.readyState, visibilityState: document.visibilityState,
+                hasFocus: document.hasFocus(), viewportWidth: Math.min(16777216, Math.max(0, Math.round(innerWidth))),
+                viewportHeight: Math.min(16777216, Math.max(0, Math.round(innerHeight))),
+                activeElementIdentity: document.activeElement && !sensitive(document.activeElement) && visible(document.activeElement)
+                    ? identity(document.activeElement) : null } };
         // Enforce the actual UTF-8 wire size as well as traversal/text budgets.
         let wireSize = bytes(JSON.stringify(result));
         while (wireSize > limits.payload && (nodes.length || messages.length)) {

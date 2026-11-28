@@ -68,6 +68,35 @@ internal static class WorkbenchExperienceChecks
             check(input.Text == "A unreviewed edit" && command.Text == "A command\nsecond line" && terminalDraft.Text == "Synthetic A review",
                 "workbench_undo_recovers_current_target_without_review_authority");
 
+            input.Text = string.Empty;
+            var stalePageInspection = authority.DelayNextInspection();
+            var oldPageReview = view.ReviewObservedPageTextAsync("Observed response A", () => true);
+            check(!oldPageReview.IsCompleted, "page_review_waits_for_its_exact_owner_inspection");
+            Select(b.Id);
+            input.Text = "Newer B review";
+            Click("Sessions.ReviewToTerminal");
+            Flush();
+            stalePageInspection.SetResult(a);
+            var pageDeadline = Stopwatch.StartNew();
+            while (!oldPageReview.IsCompleted && pageDeadline.Elapsed < TimeSpan.FromSeconds(3))
+            { Flush(); Thread.Sleep(1); }
+            check(oldPageReview.IsCompletedSuccessfully && !oldPageReview.Result && preview.Text == "Newer B review",
+                "page_review_cannot_report_an_unrelated_newer_session_review_as_success");
+
+            Select(a.Id);
+            input.Text = string.Empty;
+            var pageCurrent = true;
+            var navigationInspection = authority.DelayNextInspection();
+            var navigatedReview = view.ReviewObservedPageTextAsync("Retained response before navigation", () => pageCurrent);
+            pageCurrent = false;
+            navigationInspection.SetResult(a);
+            pageDeadline.Restart();
+            while (!navigatedReview.IsCompleted && pageDeadline.Elapsed < TimeSpan.FromSeconds(3))
+            { Flush(); Thread.Sleep(1); }
+            check(navigatedReview.IsCompletedSuccessfully && !navigatedReview.Result &&
+                string.IsNullOrEmpty(preview.Text) && input.Text == "Retained response before navigation",
+                "page_navigation_fences_review_acceptance_but_retains_user_text_for_recovery");
+
             view.ApplyTerminalSettings(new PairedWorkspaceSettings(Guid.NewGuid(), "Synthetic unavailable directory",
                 StartupDirectory: Path.Combine(Path.GetTempPath(), "missing-suprachat-" + Guid.NewGuid().ToString("N"))));
             command.Text = "SYNTHETIC_NEVER_EXECUTED";
@@ -106,8 +135,11 @@ internal static class WorkbenchExperienceChecks
         private readonly ExperimentalLocalWorkbenchSessionAuthority _owner = new();
         private TaskCompletionSource<SessionLedgerState?>? _nextInspection;
         internal bool DelayedInspectionReturned { get; private set; }
-        internal TaskCompletionSource<SessionLedgerState?> DelayNextInspection() =>
-            _nextInspection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<SessionLedgerState?> DelayNextInspection()
+        {
+            DelayedInspectionReturned = false;
+            return _nextInspection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
         public async ValueTask<SessionLedgerState?> InspectAsync(string id, CancellationToken token = default)
         {
             var delayed = _nextInspection;

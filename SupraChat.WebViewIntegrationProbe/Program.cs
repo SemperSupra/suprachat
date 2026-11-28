@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -61,6 +59,7 @@ internal sealed class ProbeReceipt
     public bool CanaryCreatedThroughUpstreamUi { get; set; }
     public UserScriptsCapabilityDiagnostic UserScriptsCapability { get; set; } = new();
     public CanaryMarkerDiagnostic FirstCanaryMarker { get; set; } = new();
+    public LoopbackFixtureDiagnostics LoopbackFixture { get; set; } = new();
     public bool ContentScriptObserved { get; set; }
     public bool GmStorageReadback { get; set; }
     public bool GmPersistenceObserved { get; set; }
@@ -192,7 +191,7 @@ internal sealed class ProbeApp : Application
         var destroyed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var view = new NativeWebView();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(70));
-        using var fixture = new LoopbackFixture();
+        var fixture = new LoopbackFixture();
         var token = timeout.Token;
         var completedChecks = false;
         view.EnvironmentRequested += async (_, request) =>
@@ -272,6 +271,7 @@ internal sealed class ProbeApp : Application
             state.CanaryCreatedThroughUpstreamUi = true;
             Program.Phase("canary-created-through-upstream-ui");
 
+            Program.Phase("navigate-first-loopback-canary");
             await NavigateAsync(core, fixture.Uri("/suprachat-vm-fixture/first"), token);
             try { await CanaryAsync(core, 1, token); }
             catch (TimeoutException)
@@ -361,6 +361,9 @@ internal sealed class ProbeApp : Application
             catch (Exception error) { Program.Fail(error); }
             finally
             {
+                try { await fixture.DisposeAsync(); }
+                catch (Exception error) { Program.Fail(error); }
+                state.LoopbackFixture = fixture.Observe();
                 GC.KeepAlive(core);
                 GC.KeepAlive(nativeEnvironment);
                 Program.WriteReceipt();
@@ -552,38 +555,4 @@ internal sealed class ProbeApp : Application
         var result = await core.ExecuteScriptAsync("(() => {const row=" + RowExpression(id, route) + ";const actions=row?.querySelectorAll('a[data-hotkey=\"" + key + "\"]');if(actions?.length!==1)return false;actions[0].click();return true;})()").WaitAsync(token);
         if (result != "true") throw new InvalidOperationException("The owned upstream script control was not available.");
     }
-}
-
-internal sealed class LoopbackFixture : IDisposable
-{
-    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-    private readonly CancellationTokenSource _closed = new();
-    internal int Port { get; }
-    internal Uri Uri(string path) => new($"http://127.0.0.1:{Port}{path}");
-    internal LoopbackFixture()
-    {
-        _listener.Start();
-        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        _ = ServeAsync();
-    }
-    private async Task ServeAsync()
-    {
-        try
-        {
-            while (!_closed.IsCancellationRequested)
-            {
-                using var client = await _listener.AcceptTcpClientAsync(_closed.Token);
-                await using var stream = client.GetStream();
-                using var request = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
-                var first = await request.ReadLineAsync(_closed.Token);
-                if (first is null || first.Length > 4096) continue;
-                var body = Encoding.UTF8.GetBytes("<!doctype html><html><head><title>SupraChat synthetic native fixture</title></head><body>Owned loopback fixture</body></html>");
-                var header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
-                await stream.WriteAsync(header, _closed.Token);
-                await stream.WriteAsync(body, _closed.Token);
-            }
-        }
-        catch (Exception error) when (error is OperationCanceledException or ObjectDisposedException or SocketException or IOException) { }
-    }
-    public void Dispose() { _closed.Cancel(); _listener.Stop(); _closed.Dispose(); }
 }

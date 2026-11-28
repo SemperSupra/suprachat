@@ -30,7 +30,7 @@ public partial class MainWindow
         BrowserExtensionsEnabled.IsCheckedChanged += (_, _) => SaveBrowserPreferences();
         BrowserDevToolsEnabled.IsCheckedChanged += (_, _) => SaveBrowserPreferences();
         BrowserExtensionsStatus.Text = OperatingSystem.IsWindows()
-            ? "Enable extensions and restart SupraChat, then install the pinned official Violentmonkey MV3 ZIP. Manage scripts and MCP consent in its own dashboard."
+            ? "Enable extensions and restart SupraChat to register the pinned official package and inspect its dashboard. " + WindowsBrowserExtensions.ExecutionQualification
             : "This native browser engine does not host Chromium extensions. The page inspector is available; embedded Violentmonkey is currently a Windows integration.";
         UpdateExtensionControls();
     }
@@ -129,7 +129,7 @@ public partial class MainWindow
             _browserPreferences = _browserPreferences with { ViolentmonkeyExtensionId = receipt.ExtensionId };
             _browserPreferences.Save();
             BrowserExtensionsStatus.Text = receipt.InventoryVerified && receipt.Enabled
-                ? "Official Violentmonkey is registered and enabled. Open its dashboard to manage scripts and authorize its MCP connection. Individual script behavior still requires verification."
+                ? "Official Violentmonkey is registered and enabled in the extension inventory. " + WindowsBrowserExtensions.ExecutionQualification
                 : "Installation returned without verified enabled inventory. Review the dashboard before using scripts.";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or
