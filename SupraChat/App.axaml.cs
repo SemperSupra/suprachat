@@ -6,6 +6,12 @@ namespace SupraChat;
 
 public partial class App : Application
 {
+    private void SettingsMenu_Click(object? sender, EventArgs e)
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow window })
+            window.ShowSettings();
+    }
+
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
     public override void OnFrameworkInitializationCompleted()

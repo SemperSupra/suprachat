@@ -12,202 +12,146 @@
     AutomationProperties.AutomationId="SupraChat.MainWindow"
     AutomationProperties.Name="SupraChat">
   <Grid RowDefinitions="Auto,*">
-    <Border Grid.Row="0" Padding="8" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
-      <Grid>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
-          <ToggleButton x:Name="NavigationRailToggle" IsChecked="True" Content="Navigation labels"
-                        AutomationProperties.AutomationId="Navigation.ShowLabels"
-                        AutomationProperties.HelpText="Show or hide labels on the left navigation rail." />
-          <TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="SupraChat Cockpit" />
-          <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
-                  BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
-                  BorderThickness="1" CornerRadius="12" Padding="8,3" VerticalAlignment="Center"
-                  AutomationProperties.AutomationId="Authority.Pill">
-            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-              <PathIcon Data="{StaticResource IconShield}" Width="11" Height="11" />
-              <TextBlock Text="LOCAL OPERATOR" FontSize="11" FontWeight="SemiBold" />
-            </StackPanel>
+    <Border Grid.Row="0" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"
+            Padding="8,6" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <ToggleButton x:Name="NavigationRailToggle" IsChecked="True" Classes="icon" Click="NavigationRail_Click"
+                      AutomationProperties.AutomationId="Navigation.ShowLabels" AutomationProperties.Name="Show navigation labels"
+                      ToolTip.Tip="Show or hide navigation labels">
+          <PathIcon Data="{StaticResource IconMenu}" Width="16" Height="16" />
+        </ToggleButton>
+        <TextBlock Grid.Column="1" Text="SupraChat" Margin="12,0" FontWeight="SemiBold" VerticalAlignment="Center" />
+        <WrapPanel Grid.Column="2" VerticalAlignment="Center" ItemSpacing="8" LineSpacing="4">
+          <Border AutomationProperties.AutomationId="Authority.Pill" Padding="8,4"
+                  IsVisible="{Binding IsChecked, ElementName=NavigationRailToggle}">
+            <TextBlock Text="Local operator" VerticalAlignment="Center" />
           </Border>
           <Button x:Name="EntitlementPill" Click="EntitlementPill_Click"
-                  Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
-                  BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
-                  BorderThickness="1" CornerRadius="12" Padding="8,3" VerticalAlignment="Center"
-                  AutomationProperties.AutomationId="Entitlement.Pill"
-                  AutomationProperties.Name="Local plan mode"
-                  AutomationProperties.HelpText="Toggle the local personal or work mode. This does not verify a subscription.">
-            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-              <PathIcon x:Name="EntitlementIcon" Data="{StaticResource IconCheck}" Width="11" Height="11" />
-              <TextBlock x:Name="EntitlementPillText" Text="Personal mode · subscription unverified" FontSize="11" FontWeight="SemiBold" />
+                  AutomationProperties.AutomationId="Entitlement.Pill" AutomationProperties.Name="Local plan mode"
+                  AutomationProperties.HelpText="Toggle personal or work mode locally. Subscription status is not verified.">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <PathIcon x:Name="EntitlementIcon" Data="{StaticResource IconInfo}" Width="14" Height="14" />
+              <TextBlock x:Name="EntitlementPillText" Text="Personal · unverified" />
             </StackPanel>
           </Button>
-        </StackPanel>
+        </WrapPanel>
       </Grid>
     </Border>
-
     <TabControl x:Name="RootTabs" Grid.Row="1" TabStripPlacement="Left"
-                AutomationProperties.AutomationId="RootTabs"
-                AutomationProperties.Name="SupraChat work areas">
-      <TabItem
-               AutomationProperties.AutomationId="Tab.ChatGPT"
+                AutomationProperties.AutomationId="RootTabs" AutomationProperties.Name="SupraChat work areas">
+      <TabItem x:Name="WorkspaceTab" AutomationProperties.AutomationId="Tab.ChatGPT"
                AutomationProperties.AcceleratorKey="Command+1 / Control+1"
-               AutomationProperties.HelpText="Official ChatGPT product surface. Keyboard shortcut Command+1 on macOS or Control+1 on Windows/Linux." AutomationProperties.Name="Workspace" ToolTip.Tip="Workspace">
+               AutomationProperties.HelpText="Paired chat, terminal and session drafts." AutomationProperties.Name="Workspace" ToolTip.Tip="Workspace">
         <TabItem.Header>
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <PathIcon Data="{StaticResource IconSplit}" Width="16" Height="16" />
+            <PathIcon Data="{StaticResource IconHome}" Width="16" Height="16" />
             <TextBlock Text="Workspace" IsVisible="{Binding IsChecked, ElementName=NavigationRailToggle}" />
           </StackPanel>
         </TabItem.Header>
-        <Grid RowDefinitions="Auto,Auto,*">
-          <StackPanel Margin="8,4" Spacing="4">
+        <Grid RowDefinitions="Auto,Auto,*" Margin="8">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,0,0,6">
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
               <TabStrip x:Name="ChatSessionTabs"
-                        AutomationProperties.AutomationId="ChatGPT.SessionTabs"
-                        AutomationProperties.Name="Paired chat and terminal workspaces" />
+                        AutomationProperties.AutomationId="ChatGPT.SessionTabs" AutomationProperties.Name="Workspaces" />
             </ScrollViewer>
-            <WrapPanel ItemSpacing="6" LineSpacing="4" AutomationProperties.Name="Workspace actions">
-              <Button Click="NewChatSession_Click"
-                      AutomationProperties.AutomationId="ChatGPT.NewSession"
-                      AutomationProperties.HelpText="Open a workspace with its own ChatGPT view and terminal session." AutomationProperties.Name="New workspace">
-                <StackPanel Orientation="Horizontal" Spacing="5">
-                  <PathIcon Data="{StaticResource IconAdd}" Width="12" Height="12" />
-                  <TextBlock Text="New workspace" />
-                </StackPanel>
-              </Button>
-              <Button x:Name="CloseWorkspaceButton" Click="CloseWorkspace_Click"
-                      AutomationProperties.AutomationId="ChatGPT.CloseWorkspace"
-                      AutomationProperties.HelpText="Close the selected workspace and stop its terminal after confirmation." AutomationProperties.Name="Close workspace">
-                <StackPanel Orientation="Horizontal" Spacing="5">
-                  <PathIcon Data="{StaticResource IconClear}" Width="12" Height="12" />
-                  <TextBlock Text="Close workspace" />
-                </StackPanel>
-              </Button>
-              <Button Click="WorkspaceSettings_Click"
-                      AutomationProperties.AutomationId="ChatGPT.WorkspaceSettings"
-                      AutomationProperties.Name="Workspace settings">
-                <StackPanel Orientation="Horizontal" Spacing="5">
-                  <PathIcon Data="{StaticResource IconSettings}" Width="12" Height="12" />
-                  <TextBlock Text="Workspace settings" />
-                </StackPanel>
-              </Button>
-              <Button Content="Resume from DLE" Click="ResumeFromDle_Click"
-                      AutomationProperties.AutomationId="ChatGPT.ResumeFromDle"
-                      AutomationProperties.HelpText="Preview a short issue locator for a paired actor." />
-              <TextBlock x:Name="WorkspaceStatus" VerticalAlignment="Center"
-                         AutomationProperties.AutomationId="ChatGPT.WorkspaceStatus"
-                         AutomationProperties.LiveSetting="Polite" />
-            </WrapPanel>
-          </StackPanel>
-          <WrapPanel Grid.Row="1" Orientation="Horizontal" ItemSpacing="8" Margin="8,4">
-            <ToggleButton x:Name="ChatTerminalToggle" Content="Show terminal" IsChecked="True" Click="ChatTerminalToggle_Click"
-                          AutomationProperties.AutomationId="ChatGPT.TerminalToggle"
-                          AutomationProperties.HelpText="Show or hide the paired terminal. When space is limited, use Focus chat and Focus terminal to switch panes." />
-            <Button x:Name="SplitOrientationButton" Click="SplitOrientation_Click"
-                    AutomationProperties.AutomationId="ChatGPT.SplitOrientation"
-                    AutomationProperties.HelpText="Change the arrangement of the chat and terminal panes.">
-              <StackPanel Orientation="Horizontal" Spacing="5">
-                <PathIcon Data="{StaticResource IconSplit}" Width="12" Height="12" />
-                <TextBlock x:Name="SplitOrientationLabel" Text="Stack panes" />
-              </StackPanel>
+            <Button Grid.Column="1" Click="NewChatSession_Click" Classes="icon" Margin="4,0,0,0"
+                    AutomationProperties.AutomationId="ChatGPT.NewSession" AutomationProperties.Name="New workspace" ToolTip.Tip="New workspace">
+              <PathIcon Data="{StaticResource IconAdd}" Width="16" Height="16" />
             </Button>
-            <Button x:Name="PaneSizeMenu" Content="Pane size"
-                    AutomationProperties.AutomationId="ChatGPT.PaneSizeMenu"
-                    AutomationProperties.HelpText="Give either pane more room without dragging the divider.">
+            <Button Grid.Column="2" x:Name="CloseWorkspaceButton" Click="CloseWorkspace_Click" Classes="icon" Margin="4,0,0,0"
+                    AutomationProperties.AutomationId="ChatGPT.CloseWorkspace" AutomationProperties.Name="Close workspace" ToolTip.Tip="Close workspace…">
+              <PathIcon Data="{StaticResource IconClear}" Width="16" Height="16" />
+            </Button>
+            <Button Grid.Column="3" x:Name="WorkspaceMoreButton" Classes="icon" Margin="4,0,0,0"
+                    AutomationProperties.AutomationId="ChatGPT.WorkspaceMenu" AutomationProperties.Name="Workspace options" ToolTip.Tip="Workspace options">
+              <PathIcon Data="{StaticResource IconMore}" Width="16" Height="16" />
               <Button.Flyout>
                 <MenuFlyout>
-                  <MenuItem x:Name="MoreChatSpaceButton" Header="More chat space" Click="MoreChatSpace_Click"
-                          AutomationProperties.AutomationId="ChatGPT.MoreChatSpace"
-                          AutomationProperties.HelpText="Increase the chat pane size without dragging the divider." />
-                  <MenuItem x:Name="MoreTerminalSpaceButton" Header="More terminal space" Click="MoreTerminalSpace_Click"
-                          AutomationProperties.AutomationId="ChatGPT.MoreTerminalSpace"
-                          AutomationProperties.HelpText="Increase the terminal pane size without dragging the divider." />
+                  <MenuItem Header="Workspace settings…" Click="WorkspaceSettings_Click" AutomationProperties.AutomationId="ChatGPT.WorkspaceSettings" />
+                  <MenuItem Header="Copy resume prompt…" Click="ResumeFromDle_Click" AutomationProperties.AutomationId="ChatGPT.ResumeFromDle"
+                            AutomationProperties.HelpText="Preview and copy the workspace's durable issue locator. Copy does not send a message." />
                 </MenuFlyout>
               </Button.Flyout>
             </Button>
-            <Button x:Name="ChatPaneFocusButton" Content="Focus chat" Click="ChatPaneFocus_Click"
-                    AutomationProperties.AutomationId="ChatGPT.FocusChatPane" />
-            <Button x:Name="TerminalPaneFocusButton" Content="Focus terminal" Click="TerminalPaneFocus_Click"
-                    AutomationProperties.AutomationId="ChatGPT.FocusTerminalPane" />
-          </WrapPanel>
-          <Grid Grid.Row="2" x:Name="ChatTerminalGrid" ColumnDefinitions="*,0,0" RowDefinitions="*,0,0">
-            <Grid x:Name="ChatPaneHost" RowDefinitions="Auto,*">
-              <WrapPanel x:Name="ChatNavigation" ItemSpacing="6" Margin="8,0,8,4" AutomationProperties.Name="ChatGPT navigation">
-                <Button Margin="0,0,6,0" Click="Back_Click"
-                         AutomationProperties.AutomationId="Nav.Back"
-                         AutomationProperties.HelpText="Go back in the embedded ChatGPT product view." AutomationProperties.Name="Back">
-                  <StackPanel Orientation="Horizontal" Spacing="5">
-                    <PathIcon Data="{StaticResource IconBack}" Width="12" Height="12" />
-                    <TextBlock Text="Back" />
-                  </StackPanel>
-                </Button>
-                <Button Margin="0,0,6,0" Click="Forward_Click"
-                         AutomationProperties.AutomationId="Nav.Forward"
-                         AutomationProperties.HelpText="Go forward in the embedded ChatGPT product view." AutomationProperties.Name="Forward">
-                  <StackPanel Orientation="Horizontal" Spacing="5">
-                    <PathIcon Data="{StaticResource IconForward}" Width="12" Height="12" />
-                    <TextBlock Text="Forward" />
-                  </StackPanel>
-                </Button>
-                <Button Margin="0,0,6,0" Click="Reload_Click"
-                         AutomationProperties.AutomationId="Nav.Reload"
-                         AutomationProperties.HelpText="Reload the embedded ChatGPT product view." AutomationProperties.Name="Reload">
-                  <StackPanel Orientation="Horizontal" Spacing="4">
-                    <PathIcon Data="{StaticResource IconRefresh}" Width="11" Height="11" />
-                    <TextBlock Text="Reload" />
-                  </StackPanel>
-                </Button>
-                <Button Margin="0,0,6,0" Click="Home_Click"
-                         AutomationProperties.AutomationId="Nav.Home"
-                         AutomationProperties.HelpText="Navigate the embedded product view to ChatGPT home." AutomationProperties.Name="Home">
-                  <StackPanel Orientation="Horizontal" Spacing="5">
-                    <PathIcon Data="{StaticResource IconHome}" Width="12" Height="12" />
-                    <TextBlock Text="Home" />
-                  </StackPanel>
-                </Button>
-                <Button Click="OpenExternal_Click"
-                         AutomationProperties.AutomationId="Nav.OpenExternal"
-                         AutomationProperties.HelpText="Open ChatGPT in the system browser." AutomationProperties.Name="Open in browser">
-                  <StackPanel Orientation="Horizontal" Spacing="4">
-                    <PathIcon Data="{StaticResource IconExternal}" Width="11" Height="11" />
-                    <TextBlock Text="Open in browser" />
-                  </StackPanel>
-                </Button>
-                <Button x:Name="NativeMetadataReview" Margin="8,0,0,0" IsVisible="False"
-                        Content="Review web metadata" Click="NativeMetadataReview_Click"
-                        AutomationProperties.AutomationId="Native.Metadata.Review"
-                        AutomationProperties.HelpText="Review a local, time-limited first-party metadata experiment. Capture remains off until confirmed." />
-                <Button x:Name="PinnedProjectButton" Click="PinnedProject_Click"
-                        IsVisible="False" AutomationProperties.AutomationId="ChatGPT.OpenPinnedProject" AutomationProperties.Name="Open pinned project">
-                  <StackPanel Orientation="Horizontal" Spacing="5">
-                    <PathIcon Data="{StaticResource IconPin}" Width="12" Height="12" />
-                    <TextBlock Text="Open pinned project" />
-                  </StackPanel>
-                </Button>
-                <Button Click="ChatDraftReview_Click"
-                        AutomationProperties.AutomationId="ChatGPT.ReviewSessionDrafts" AutomationProperties.Name="Review session drafts">
-                  <StackPanel Orientation="Horizontal" Spacing="5">
-                    <PathIcon Data="{StaticResource IconCopy}" Width="12" Height="12" />
-                    <TextBlock Text="Review session drafts" />
-                  </StackPanel>
-                </Button>
-              </WrapPanel>
-              <Grid Grid.Row="1" x:Name="ChatWebViews">
-                <NativeWebView x:Name="InitialChatView"
-                       EnvironmentRequested="ChatView_EnvironmentRequested"
-                       NavigationCompleted="ChatView_NavigationCompleted"
-                       AutomationProperties.AutomationId="ChatGPT.WebView"
-                       AutomationProperties.Name="ChatGPT product view"
-                       AutomationProperties.HelpText="Official ChatGPT web product surface. Web content exposes its own accessibility tree." />
+          </Grid>
+          <StackPanel Grid.Row="1" Spacing="4" Margin="0,0,0,6">
+            <WrapPanel ItemSpacing="6" LineSpacing="4" AutomationProperties.Name="Workspace view controls">
+              <Button x:Name="PaneSizeMenu" Content="Layout" AutomationProperties.AutomationId="ChatGPT.PaneSizeMenu">
+                <Button.Flyout>
+                  <Flyout>
+                    <StackPanel Spacing="8" MinWidth="220" MaxWidth="360" HorizontalAlignment="Stretch">
+              <ToggleButton x:Name="ChatTerminalToggle" IsChecked="True" Click="ChatTerminalToggle_Click"
+                            AutomationProperties.AutomationId="ChatGPT.TerminalToggle" AutomationProperties.Name="Show terminal beside chat"
+                            AutomationProperties.HelpText="Show both panes when they fit. In a compact window, use Chat or Terminal to switch. Hiding preserves the running process.">
+                <TextBlock Text="Show terminal beside chat" TextWrapping="Wrap" />
+              </ToggleButton>
+              <Button x:Name="SplitOrientationButton" Classes="icon" Click="SplitOrientation_Click"
+                      AutomationProperties.AutomationId="ChatGPT.SplitOrientation" AutomationProperties.Name="Change split orientation" ToolTip.Tip="Change split orientation">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <PathIcon Data="{StaticResource IconSplit}" Width="16" Height="16" />
+                  <TextBlock x:Name="SplitOrientationLabel" TextWrapping="Wrap" />
+                </StackPanel>
+              </Button>
+                      <TextBlock Text="Chat share of split" TextWrapping="Wrap" />
+                      <Slider x:Name="PaneShareSlider" Minimum="10" Maximum="90" TickFrequency="5" SmallChange="5" LargeChange="10"
+                              ValueChanged="PaneShareSlider_ValueChanged" AutomationProperties.Name="Chat share of split, percent"
+                              AutomationProperties.AutomationId="ChatGPT.PaneShare" />
+                      <WrapPanel ItemSpacing="6" LineSpacing="4">
+                        <Button x:Name="MoreChatSpaceButton" Content="More chat" Click="MoreChatSpace_Click" AutomationProperties.AutomationId="ChatGPT.MoreChatSpace" />
+                        <Button x:Name="MoreTerminalSpaceButton" Content="More terminal" Click="MoreTerminalSpace_Click" AutomationProperties.AutomationId="ChatGPT.MoreTerminalSpace" />
+                      </WrapPanel>
+                    </StackPanel>
+                  </Flyout>
+                </Button.Flyout>
+              </Button>
+              <Button x:Name="ChatPaneFocusButton" Content="Chat" Click="ChatPaneFocus_Click"
+                      AutomationProperties.AutomationId="ChatGPT.FocusChatPane" AutomationProperties.Name="Focus chat pane" ToolTip.Tip="Focus chat pane" />
+              <Button x:Name="TerminalPaneFocusButton" Content="Terminal" Click="TerminalPaneFocus_Click"
+                      AutomationProperties.AutomationId="ChatGPT.FocusTerminalPane" AutomationProperties.Name="Focus terminal pane" ToolTip.Tip="Focus terminal pane" />
+              <Button x:Name="SessionReviewButton" Content="Session drafts" Click="ChatDraftReview_Click"
+                      AutomationProperties.AutomationId="Tab.Sessions" AutomationProperties.Name="Session drafts"
+                      AutomationProperties.HelpText="Review the sessions and local drafts belonging to this workspace." />
+
+            </WrapPanel>
+            <TextBlock x:Name="WorkspaceStatus" TextWrapping="Wrap" IsVisible="False"
+                       AutomationProperties.AutomationId="ChatGPT.WorkspaceStatus" AutomationProperties.LiveSetting="Polite" />
+          </StackPanel>
+          <Grid Grid.Row="2">
+            <Grid x:Name="ChatTerminalGrid" ColumnDefinitions="*,0,0" RowDefinitions="*,0,0">
+              <Grid x:Name="ChatPaneHost" Grid.Column="0" RowDefinitions="Auto,*" AutomationProperties.Name="Chat pane">
+                <WrapPanel x:Name="ChatNavigation" Grid.Row="0" Margin="0,0,0,6" ItemSpacing="4" LineSpacing="4" AutomationProperties.Name="Chat navigation">
+                  <Button Click="Back_Click" Classes="icon" AutomationProperties.AutomationId="Nav.Back" AutomationProperties.Name="Back" ToolTip.Tip="Back">
+                    <PathIcon Data="{StaticResource IconBack}" Width="16" Height="16" />
+                  </Button>
+                  <Button Click="Forward_Click" Classes="icon" AutomationProperties.AutomationId="Nav.Forward" AutomationProperties.Name="Forward" ToolTip.Tip="Forward">
+                    <PathIcon Data="{StaticResource IconForward}" Width="16" Height="16" />
+                  </Button>
+                  <Button Click="Reload_Click" Classes="icon" AutomationProperties.AutomationId="Nav.Reload" AutomationProperties.Name="Reload" ToolTip.Tip="Reload">
+                    <PathIcon Data="{StaticResource IconRefresh}" Width="16" Height="16" />
+                  </Button>
+                  <Button Click="Home_Click" Classes="icon" AutomationProperties.AutomationId="Nav.Home" AutomationProperties.Name="ChatGPT home" ToolTip.Tip="ChatGPT home">
+                    <PathIcon Data="{StaticResource IconHome}" Width="16" Height="16" />
+                  </Button>
+                  <Button Content="Open in browser" Click="OpenExternal_Click" AutomationProperties.AutomationId="Nav.OpenExternal"
+                          AutomationProperties.HelpText="Open this page in your default browser. Browser sign-in may be separate." />
+                  <Button x:Name="NativeMetadataReview" IsVisible="False" Content="Metadata review" Click="NativeMetadataReview_Click" AutomationProperties.AutomationId="Native.Metadata.Review" />
+                  <Button x:Name="PinnedProjectButton" IsVisible="False" Click="PinnedProject_Click" Content="Project" AutomationProperties.AutomationId="ChatGPT.OpenPinnedProject" />
+                </WrapPanel>
+                <Grid x:Name="ChatWebViews" Grid.Row="1">
+                  <NativeWebView x:Name="InitialChatView"
+                                 EnvironmentRequested="ChatView_EnvironmentRequested" NavigationCompleted="ChatView_NavigationCompleted"
+                                 AutomationProperties.AutomationId="ChatGPT.WebView" AutomationProperties.Name="ChatGPT product view" />
+                </Grid>
               </Grid>
+              <local:AccessibleWorkspaceSplitter x:Name="ChatTerminalDivider" Grid.Column="1" IsVisible="False"
+                            ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Focusable="True"
+                            Background="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                            AutomationProperties.AutomationId="ChatGPT.TerminalDivider" AutomationProperties.Name="Chat share of split, percent"
+                            AutomationProperties.HelpText="Arrow keys resize the panes. Pane size also offers a slider and buttons." />
+              <Grid x:Name="ChatTerminalHost" Grid.Column="2" IsVisible="False" AutomationProperties.Name="Terminal pane" />
             </Grid>
-            <GridSplitter x:Name="ChatTerminalDivider" Grid.Column="1" IsVisible="False"
-                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                          ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
-                          Background="{DynamicResource SystemControlForegroundBaseLowBrush}"
-                          Focusable="True"
-                          AutomationProperties.AutomationId="ChatGPT.TerminalDivider"
-                          AutomationProperties.Name="Resize chat and terminal"
-                          AutomationProperties.HelpText="Use the left and right arrow keys to resize the panes." />
-            <Grid x:Name="ChatTerminalHost" Grid.Column="2" IsVisible="False" />
+            <ContentControl x:Name="SessionWorkbenchHost" IsVisible="False"
+                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
           </Grid>
         </Grid>
       </TabItem>
@@ -224,7 +168,7 @@
         </TabItem.Header>
         <ScrollViewer>
           <StackPanel Margin="20" Spacing="10" MaxWidth="1100">
-            <TextBlock FontSize="22" FontWeight="SemiBold"
+            <TextBlock FontSize="{DynamicResource TextSize22}" FontWeight="SemiBold"
                        Text="Agent Lab"
                        AutomationProperties.ControlTypeOverride="Header"
                        AutomationProperties.HeadingLevel="1"
@@ -258,7 +202,7 @@
                        AutomationProperties.ControlTypeOverride="Header"
                        AutomationProperties.HeadingLevel="2" />
             <WrapPanel Orientation="Horizontal">
-              <ComboBox x:Name="AccountBox" Width="420" Margin="0,0,8,8"
+              <ComboBox x:Name="AccountBox" MaxWidth="420" HorizontalAlignment="Stretch" Margin="0,0,8,8"
                         PlaceholderText="Choose a saved ChatGPT account"
                         AutomationProperties.AutomationId="Auth.Account"
                         AutomationProperties.LabeledBy="{Binding #AccountRegistrationLabel}"
@@ -305,7 +249,7 @@
 
             <WrapPanel Orientation="Horizontal">
               <Button Margin="0,0,8,8" Content="Refresh models" Click="RefreshModels_Click" AutomationProperties.AutomationId="AgentLab.RefreshModels" />
-              <ComboBox x:Name="ModelBox" Width="360" Margin="0,0,8,8" PlaceholderText="Select a model"
+              <ComboBox x:Name="ModelBox" MaxWidth="360" HorizontalAlignment="Stretch" Margin="0,0,8,8" PlaceholderText="Select a model"
                         AutomationProperties.AutomationId="AgentLab.Model"
                         AutomationProperties.Name="Model"
                         AutomationProperties.HelpText="Select a model visible to the saved ChatGPT-plan authorization." />
@@ -318,9 +262,8 @@
             <TextBox x:Name="PromptBox" AcceptsReturn="True" MinHeight="110"
                      Text="Say exactly: Hello from SupraChat."
                      AutomationProperties.AutomationId="AgentLab.Prompt"
-                     AutomationProperties.AcceleratorKey="Command+L / Control+L"
                      AutomationProperties.LabeledBy="{Binding #InterviewInputLabel}"
-                     AutomationProperties.HelpText="Interview prompt. Keyboard shortcut Command+L on macOS or Control+L on Windows/Linux focuses this field." />
+                     AutomationProperties.HelpText="Interview prompt. Use the Agent Lab work area or Command/Control+2 to reach this field." />
 
             <WrapPanel Orientation="Horizontal">
               <Button Margin="0,0,8,8" Content="Attach image/file" Click="Attach_Click"
@@ -364,7 +307,7 @@
 
             <Separator Margin="0,12,0,8" />
 
-            <TextBlock FontSize="18" FontWeight="SemiBold" Text="Raw SIWC Responses surface"
+            <TextBlock FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold" Text="Raw SIWC Responses surface"
                        AutomationProperties.ControlTypeOverride="Header"
                        AutomationProperties.HeadingLevel="2" />
             <TextBlock TextWrapping="Wrap"
@@ -385,7 +328,7 @@
 
             <Separator Margin="0,12,0,8" />
 
-            <TextBlock FontSize="18" FontWeight="SemiBold" Text="Responses WebSocket surface"
+            <TextBlock FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold" Text="Responses WebSocket surface"
                        AutomationProperties.ControlTypeOverride="Header"
                        AutomationProperties.HeadingLevel="2" />
             <TextBlock TextWrapping="Wrap"
@@ -407,14 +350,14 @@
 
             <Separator Margin="0,12,0,8" />
 
-            <TextBlock FontSize="18" FontWeight="SemiBold" Text="Capability explorer"
+            <TextBlock FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold" Text="Capability explorer"
                        AutomationProperties.ControlTypeOverride="Header"
                        AutomationProperties.HeadingLevel="2" />
             <TextBlock TextWrapping="Wrap"
                        Text="Browse the packaged Codex runtime plus upstream frontier. Packaged requests can be copied into the generic RPC console; server requests and notifications are observable protocol surfaces rather than client-invoked RPCs." />
             <WrapPanel Orientation="Horizontal">
               <Button Margin="0,0,8,8" Content="Refresh catalogs" Click="RefreshCapabilityCatalog_Click" AutomationProperties.AutomationId="Codex.RefreshCatalog" />
-              <ComboBox x:Name="CodexMethodBox" Width="720" Margin="0,0,8,8"
+              <ComboBox x:Name="CodexMethodBox" MaxWidth="720" HorizontalAlignment="Stretch" Margin="0,0,8,8"
                         PlaceholderText="Select a Codex protocol surface"
                         AutomationProperties.AutomationId="Codex.CapabilitySurface"
                         AutomationProperties.Name="Codex protocol surface"
@@ -427,7 +370,7 @@
 
             <Separator Margin="0,12,0,8" />
 
-            <TextBlock FontSize="18" FontWeight="SemiBold" Text="Desktop runtime quick probes"
+            <TextBlock FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold" Text="Desktop runtime quick probes"
                        AutomationProperties.ControlTypeOverride="Header"
                        AutomationProperties.HeadingLevel="2"
                        AutomationProperties.AutomationId="RuntimeProbes.Heading" />
@@ -503,7 +446,7 @@
 
             <Separator Margin="0,12,0,8" />
 
-            <TextBlock FontSize="18" FontWeight="SemiBold" Text="Codex full protocol console"
+            <TextBlock FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold" Text="Codex full protocol console"
                        AutomationProperties.ControlTypeOverride="Header"
                        AutomationProperties.HeadingLevel="2" />
             <TextBlock TextWrapping="Wrap"
@@ -561,7 +504,7 @@
         </TabItem.Header>
         <ScrollViewer>
           <StackPanel Margin="20" Spacing="10" MaxWidth="1000">
-            <TextBlock FontSize="22" FontWeight="SemiBold" Text="Human · Automation · Agent access"
+            <TextBlock FontSize="{DynamicResource TextSize22}" FontWeight="SemiBold" Text="Human · Automation · Agent access"
                        AutomationProperties.ControlTypeOverride="Header"
                        AutomationProperties.HeadingLevel="1"
                        AutomationProperties.AutomationId="Machine.Heading" />
@@ -617,7 +560,7 @@
 
             <Separator Margin="0,12,0,8" />
 
-            <TextBlock FontSize="18" FontWeight="SemiBold" Text="Transport metadata trace"
+            <TextBlock FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold" Text="Transport metadata trace"
                        AutomationProperties.ControlTypeOverride="Header" AutomationProperties.HeadingLevel="2" />
             <TextBlock TextWrapping="Wrap" Text="Capture scope: this window's Agent Lab Responses and Codex connections. Metadata stays in memory; payloads are excluded." />
             <WrapPanel Orientation="Horizontal">
@@ -636,7 +579,7 @@
                      AutomationProperties.AutomationId="Trace.Output" AutomationProperties.Name="Sanitized transport metadata JSON" />
             <Separator Margin="0,12,0,8" />
 
-            <TextBlock FontSize="18" FontWeight="SemiBold" Text="Owned stream cancellation"
+            <TextBlock FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold" Text="Owned stream cancellation"
                        AutomationProperties.ControlTypeOverride="Header"
                        AutomationProperties.HeadingLevel="2"
                        AutomationProperties.AutomationId="Control.Heading" />
@@ -653,45 +596,6 @@
             <TextBlock x:Name="OwnedControlStatus" Text="Refresh owned streams to select a cancellation target." TextWrapping="Wrap"
                        AutomationProperties.AutomationId="Control.Status" AutomationProperties.Name="Owned stream control status"
                        AutomationProperties.LiveSetting="Polite" />
-            <TextBlock FontSize="18" FontWeight="SemiBold" Text="Accessibility"
-                       AutomationProperties.ControlTypeOverride="Header"
-                       AutomationProperties.HeadingLevel="2"
-                       AutomationProperties.AutomationId="Accessibility.Heading" />
-            <TextBlock x:Name="AccessibilityStatus"
-                       TextWrapping="Wrap"
-                       Text="SupraChat follows system light/dark/high-contrast settings, exposes semantic automation metadata, and supports keyboard-only navigation."
-                       AutomationProperties.AutomationId="Accessibility.Status"
-                       AutomationProperties.Name="Accessibility readiness"
-                       AutomationProperties.LiveSetting="Polite" />
-            <TextBlock FontWeight="SemiBold" Text="Accessibility preferences" />
-            <WrapPanel Orientation="Horizontal">
-              <Button Margin="0,0,8,8" Content="Smaller text" Click="AccessibilityScaleDown_Click"
-                      AutomationProperties.AutomationId="Accessibility.ScaleDown"
-                      AutomationProperties.HelpText="Decrease the native SupraChat interface text scale." />
-              <Button Margin="0,0,8,8" Content="Reset text size" Click="AccessibilityScaleReset_Click"
-                      AutomationProperties.AutomationId="Accessibility.ScaleReset"
-                      AutomationProperties.HelpText="Reset the native SupraChat interface text scale to 100 percent." />
-              <Button Margin="0,0,8,8" Content="Larger text" Click="AccessibilityScaleUp_Click"
-                      AutomationProperties.AutomationId="Accessibility.ScaleUp"
-                      AutomationProperties.HelpText="Increase the native SupraChat interface text scale." />
-              <CheckBox x:Name="ReducedMotionBox" Margin="4,4,8,8"
-                        Content="Reduce motion"
-                        Click="ReducedMotionBox_Click"
-                        AutomationProperties.AutomationId="Accessibility.ReducedMotion"
-                        AutomationProperties.HelpText="Prefer reduced motion for SupraChat-owned interface effects." />
-            </WrapPanel>
-            <TextBlock x:Name="AccessibilityPreferencesStatus"
-                       TextWrapping="Wrap"
-                       Text="Interface scale 100 percent · reduced motion off"
-                       AutomationProperties.AutomationId="Accessibility.PreferencesStatus"
-                       AutomationProperties.Name="Accessibility preference status"
-                       AutomationProperties.LiveSetting="Polite" />
-            <TextBlock TextWrapping="Wrap"
-                       Text="If the embedded ChatGPT view is less usable with your assistive technology on this platform, use the clearly labeled Open in browser action; Agent Lab and machine interfaces remain native SupraChat surfaces." />
-            <TextBlock TextWrapping="Wrap"
-                       Text="Keyboard: Command+1/2/3/L on macOS; Control+1/2/3/L on Windows/Linux. Standard Tab, Shift+Tab, arrows, Enter and Space remain available. No state is conveyed only by color." />
-            <TextBlock TextWrapping="Wrap"
-                       Text="Automation: suprachat-cli accessibility. Agent: accessibility/read. These expose the same accessibility contract without screen scraping." />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -715,14 +619,14 @@
               <StackPanel Spacing="8">
                 <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                   <PathIcon Data="{StaticResource IconTerminal}" Width="16" Height="16" />
-                  <TextBlock FontSize="18" FontWeight="SemiBold" Text="Codex Remote Control Hub"
+                  <TextBlock FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold" Text="Codex Remote Control Hub"
                              AutomationProperties.ControlTypeOverride="Header"
                              AutomationProperties.HeadingLevel="2"
                              AutomationProperties.AutomationId="RemoteControl.Heading" />
                   <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
                           BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                           BorderThickness="1" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
-                    <TextBlock Text="REVERSE TUNNEL" FontSize="10" FontWeight="SemiBold" />
+                    <TextBlock Text="REVERSE TUNNEL" FontSize="{DynamicResource TextSize10}" FontWeight="SemiBold" />
                   </Border>
                 </StackPanel>
                 <TextBlock TextWrapping="Wrap"
@@ -736,7 +640,7 @@
                     BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                     BorderThickness="1" CornerRadius="8" Padding="16">
               <StackPanel Spacing="10">
-                <TextBlock FontSize="16" FontWeight="SemiBold" Text="1. Tunnel Readiness &amp; Control" />
+                <TextBlock FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold" Text="1. Tunnel Readiness &amp; Control" />
                 <CheckBox x:Name="RemoteConfirmBox"
                           Content="Confirm the next consequential Remote action"
                           AutomationProperties.AutomationId="RemoteControl.Confirm"
@@ -776,7 +680,7 @@
                     BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                     BorderThickness="1" CornerRadius="8" Padding="16">
               <StackPanel Spacing="10">
-                <TextBlock FontSize="16" FontWeight="SemiBold" Text="2. ChatGPT Device Pairing" />
+                <TextBlock FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold" Text="2. ChatGPT Device Pairing" />
                 <TextBlock TextWrapping="Wrap"
                            Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                            Text="Generate an ephemeral one-time pairing code to enter into ChatGPT on the web or mobile to authorize the remote session." />
@@ -808,11 +712,11 @@
                   </Button>
                 </WrapPanel>
                 <TextBlock FontWeight="SemiBold" Text="Pairing code" />
-                <TextBox x:Name="RemotePairingCodeBox" FontSize="16" FontFamily="Consolas, monospace"
+                <TextBox x:Name="RemotePairingCodeBox" FontSize="{DynamicResource TextSize16}" FontFamily="Consolas, monospace"
                          AutomationProperties.AutomationId="RemoteControl.PairingCode"
                          AutomationProperties.Name="Remote pairing code" />
                 <TextBlock FontWeight="SemiBold" Text="Manual pairing code" />
-                <TextBox x:Name="RemoteManualPairingCodeBox" FontSize="16" FontFamily="Consolas, monospace"
+                <TextBox x:Name="RemoteManualPairingCodeBox" FontSize="{DynamicResource TextSize16}" FontFamily="Consolas, monospace"
                          AutomationProperties.AutomationId="RemoteControl.ManualPairingCode"
                          AutomationProperties.Name="Remote manual pairing code" />
               </StackPanel>
@@ -823,7 +727,7 @@
                     BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                     BorderThickness="1" CornerRadius="8" Padding="16">
               <StackPanel Spacing="10">
-                <TextBlock FontSize="16" FontWeight="SemiBold" Text="3. Connected Remote Clients &amp; Revocation" />
+                <TextBlock FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold" Text="3. Connected Remote Clients &amp; Revocation" />
                 <WrapPanel Orientation="Horizontal">
                   <Button Margin="0,0,8,8" Click="RemoteClients_Click"
                           AutomationProperties.AutomationId="RemoteControl.Clients">
@@ -851,18 +755,72 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem x:Name="SessionsTab"
-               AutomationProperties.AutomationId="Tab.Sessions"
-               AutomationProperties.AcceleratorKey="Command+5 / Control+5"
-               AutomationProperties.HelpText="Session workbench for human, automation, and agent coordination." AutomationProperties.Name="Sessions" ToolTip.Tip="Sessions">
+      <TabItem x:Name="SettingsTab" AutomationProperties.AutomationId="Tab.Settings" AutomationProperties.Name="Settings" ToolTip.Tip="Settings">
         <TabItem.Header>
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <PathIcon Data="{StaticResource IconCopy}" Width="16" Height="16" />
-            <TextBlock Text="Sessions" IsVisible="{Binding IsChecked, ElementName=NavigationRailToggle}" />
+            <PathIcon Data="{StaticResource IconSettings}" Width="16" Height="16" />
+            <TextBlock Text="Settings" IsVisible="{Binding IsChecked, ElementName=NavigationRailToggle}" />
           </StackPanel>
         </TabItem.Header>
-        <ContentControl x:Name="SessionWorkbenchHost"
-                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="20" Spacing="12" MaxWidth="800" HorizontalAlignment="Stretch">
+            <TextBlock Text="Settings" FontSize="{DynamicResource TextSize22}" FontWeight="SemiBold" AutomationProperties.ControlTypeOverride="Header" AutomationProperties.HeadingLevel="1" />
+            <TextBlock Text="Appearance" FontWeight="SemiBold" />
+            <ComboBox x:Name="AppearanceBox" SelectionChanged="Appearance_SelectionChanged" SelectedIndex="0"
+                      HorizontalAlignment="Stretch" AutomationProperties.AutomationId="Settings.Appearance" AutomationProperties.Name="Appearance">
+              <ComboBoxItem Content="System" />
+              <ComboBoxItem Content="Light" />
+              <ComboBoxItem Content="Dark" />
+            </ComboBox>
+            <TextBlock Text="System follows your operating system's light or dark preference. Embedded websites manage their own appearance and text size." TextWrapping="Wrap" />
+            <TextBlock FontSize="{DynamicResource TextSize18}" FontWeight="SemiBold" Text="Accessibility"
+                       AutomationProperties.ControlTypeOverride="Header"
+                       AutomationProperties.HeadingLevel="2"
+                       AutomationProperties.AutomationId="Accessibility.Heading" />
+            <TextBlock x:Name="AccessibilityStatus"
+                       TextWrapping="Wrap"
+                       Text="Native assistive-technology verification is still required on each target system."
+                       AutomationProperties.AutomationId="Accessibility.Status"
+                       AutomationProperties.LiveSetting="Polite" />
+            <TextBlock FontWeight="SemiBold" Text="Accessibility preferences" />
+            <WrapPanel Orientation="Horizontal">
+              <Button Margin="0,0,8,8" Content="Smaller text" Click="AccessibilityScaleDown_Click"
+                      AutomationProperties.AutomationId="Accessibility.ScaleDown"
+                      AutomationProperties.HelpText="Decrease the native SupraChat interface text scale." />
+              <Button Margin="0,0,8,8" Content="Reset text size" Click="AccessibilityScaleReset_Click"
+                      AutomationProperties.AutomationId="Accessibility.ScaleReset"
+                      AutomationProperties.HelpText="Reset the native SupraChat interface text scale to 100 percent." />
+              <Button Margin="0,0,8,8" Content="Larger text" Click="AccessibilityScaleUp_Click"
+                      AutomationProperties.AutomationId="Accessibility.ScaleUp"
+                      AutomationProperties.HelpText="Increase the native SupraChat interface text scale." />
+              <CheckBox x:Name="ReducedMotionBox" Margin="4,4,8,8"
+                        Content="Reduce terminal motion"
+                        Click="ReducedMotionBox_Click"
+                        AutomationProperties.AutomationId="Accessibility.ReducedMotion"
+                        AutomationProperties.HelpText="Prefer reduced motion for SupraChat-owned interface effects." />
+            </WrapPanel>
+            <CheckBox x:Name="CompanionShortcutBox" IsVisible="False" Click="CompanionShortcutBox_Click"
+                      AutomationProperties.AutomationId="Settings.CompanionShortcut"
+                      AutomationProperties.Name="Use Alt+Space to show SupraChat on Windows"
+                      AutomationProperties.HelpText="Optional. When enabled, Alt+Space shows SupraChat instead of opening the active window's system menu.">
+              <TextBlock Text="Use Alt+Space to show SupraChat (overrides the Windows window-menu shortcut)" TextWrapping="Wrap" />
+            </CheckBox>
+            <TextBlock x:Name="AccessibilityPreferencesStatus"
+                       TextWrapping="Wrap"
+                       Text="Interface scale 100 percent · reduced motion off"
+                       AutomationProperties.AutomationId="Accessibility.PreferencesStatus"
+                       AutomationProperties.LiveSetting="Polite" />
+            <TextBlock TextWrapping="Wrap"
+                       Text="If the embedded ChatGPT view is less usable with your assistive technology on this platform, use the clearly labeled Open in browser action; Agent Lab and machine interfaces remain native SupraChat surfaces." />
+            <TextBlock TextWrapping="Wrap"
+                       Text="Keyboard: Command+1/2/3/4 on macOS; Control+1/2/3/4 on Windows/Linux select work areas. Standard Tab, Shift+Tab, arrows, Enter and Space remain available." />
+            <TextBlock TextWrapping="Wrap"
+                       Text="Automation: suprachat-cli accessibility. Agent: accessibility/read. These expose the same accessibility contract without screen scraping." />
+            <TextBlock Text="Keyboard navigation" FontWeight="SemiBold" />
+            <TextBlock Text="Use F6 or Shift+F6 to move between navigation, workspaces, chat controls and terminal controls. Use Tab and Shift+Tab within a region. The embedded terminal forwards F6; the hosted ChatGPT page may require its browser's own navigation keys." TextWrapping="Wrap" />
+            <TextBlock Text="Application settings: Command+, on macOS or Control+, on Windows/Linux. Text size: Command/Control with +, − or 0. Session drafts: Command/Control+5." TextWrapping="Wrap" />
+          </StackPanel>
+        </ScrollViewer>
       </TabItem>
     </TabControl>
   </Grid>

@@ -1,12 +1,23 @@
 using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
+using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Threading;
 using SupraChat.Core;
 
 namespace SupraChat;
+
+internal enum TerminalFocusRequest
+{
+    NextRegion,
+    PreviousRegion
+}
 
 public partial class InteractiveTerminalView : UserControl
 {
@@ -28,12 +39,36 @@ public partial class InteractiveTerminalView : UserControl
     private bool _resizing;
     private bool _starting;
     private bool _closing;
-    private bool _selectionRequested;
+    private bool _stopWhenStarted;
+    private TaskCompletionSource? _shellCompletion;
+    private string? _selectionRequest;
+    private AccessibilityPreferences _preferences = AccessibilityPreferences.Default;
+    private Window? _outputReader;
+    private TextBox? _outputReaderText;
+    private TextBlock? _outputReaderStatus;
+    private string? _snapshotRequest;
     private int _columns = 80;
     private int _rows = 24;
 
     internal Func<(string Directory, IReadOnlyDictionary<string, string>? Environment)>? GetSettings { get; set; }
     internal event Action<string>? SelectionForChat;
+    internal event Action? SelectionRequestStarted;
+    internal event Action<TerminalFocusRequest>? FocusRegionRequested;
+    internal Task CloseCompletion => _shellCompletion?.Task ?? Task.CompletedTask;
+    internal bool HasTransientWork
+    {
+        get
+        {
+            lock (_outputGate)
+                return _starting || _shell is not null || _selectionRequest is not null || _history.Length > 0;
+        }
+    }
+    internal double MinimumUsableWidth => Math.Max(260 * _preferences.InterfaceScale,
+        ShellChoice.DesiredSize.Width + 12);
+    internal double MinimumUsableHeight =>
+        Math.Max(TerminalControls.Bounds.Height, 36 * _preferences.InterfaceScale) + TerminalControls.Margin.Top + TerminalControls.Margin.Bottom +
+        Math.Max(InteractiveStatus.Bounds.Height, 32 * _preferences.InterfaceScale) + InteractiveStatus.Margin.Top + InteractiveStatus.Margin.Bottom +
+        6 * Math.Ceiling(14 * _preferences.InterfaceScale * 1.3) + 10;
 
     public InteractiveTerminalView()
     {
@@ -59,7 +94,8 @@ public partial class InteractiveTerminalView : UserControl
         TerminalView.AdapterDestroyed += (_, _) =>
         {
             _ready = false;
-            _selectionRequested = false;
+            _selectionRequest = null;
+            _snapshotRequest = null;
             StartShell.IsEnabled = false;
             _renderTimer.Stop();
         };
@@ -79,7 +115,8 @@ public partial class InteractiveTerminalView : UserControl
     private async void LoadTerminalDocument()
     {
         _ready = false;
-        _selectionRequested = false;
+        _selectionRequest = null;
+        _snapshotRequest = null;
         StartShell.IsEnabled = false;
         _renderTimer.Stop();
         InteractiveStatus.Text = "Loading interactive terminal…";
@@ -110,10 +147,28 @@ public partial class InteractiveTerminalView : UserControl
 
     internal void CloseShell()
     {
+        if (_closing) return;
         _closing = true;
+        _stopWhenStarted = true;
+        _ready = false;
+        _documentToken = string.Empty;
+        _selectionRequest = _snapshotRequest = null;
         _renderTimer.Stop();
         _shell?.Stop();
+        _outputReader?.Close();
+        lock (_outputGate)
+        {
+            _history.Clear();
+            _pending.Clear();
+        }
         DeleteTerminalDocument(_documentAddress);
+    }
+
+    internal Task StopAsync()
+    {
+        _stopWhenStarted = true;
+        _shell?.Stop();
+        return CloseCompletion;
     }
 
     private static void DeleteTerminalDocument(Uri? document)
@@ -132,11 +187,45 @@ public partial class InteractiveTerminalView : UserControl
 
     internal void FocusInput()
     {
+        if (!_ready || _shell is null)
+        {
+            if (StartShell.IsEnabled)
+                StartShell.Focus();
+            else if (ShellChoice.IsEnabled)
+                ShellChoice.Focus();
+            else
+                ReadOutputButton.Focus();
+            return;
+        }
         TerminalView.Focus();
         _ = SendToViewAsync(_documentToken, "focus");
     }
 
-    private void FocusTerminal_Click(object? sender, RoutedEventArgs e) => FocusInput();
+    internal void ApplyAccessibilityPreferences(AccessibilityPreferences preferences)
+    {
+        _preferences = AccessibilityPreferencesStore.Normalize(preferences);
+        if (_outputReader is not null)
+            _outputReader.FontSize = 14 * _preferences.InterfaceScale;
+        if (_ready)
+            _ = SendPreferencesAsync();
+    }
+
+    private Task<bool> SendPreferencesAsync() => SendToViewAsync(_documentToken, "preferences", new
+    {
+        fontSize = 14 * _preferences.InterfaceScale,
+        reducedMotion = _preferences.ReducedMotion,
+        appearance = _preferences.Appearance
+    });
+
+    private void FocusTerminal_Click(object? sender, RoutedEventArgs e)
+    {
+        TerminalActionsButton.Flyout?.Hide();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_closing && IsEffectivelyVisible)
+                FocusInput();
+        });
+    }
 
     private void ReceiveMessage(string? message)
     {
@@ -158,9 +247,30 @@ public partial class InteractiveTerminalView : UserControl
                         _pending.Append(_history);
                     }
                     _ready = true;
+                    _ = SendPreferencesAsync();
                     _renderTimer.Start();
                     StartShell.IsEnabled = !_starting && _shell is null;
-                    InteractiveStatus.Text = _shell is null ? "Choose a shell, then select Start shell." : "Shell running.";
+                    InteractiveStatus.Text = _shell is null
+                        ? "Choose a shell, then select Start shell. F6 moves between workspace regions."
+                        : "Shell running. F6 moves between workspace regions.";
+                    break;
+                case "focus-region" when _ready:
+                    if (data.GetProperty("direction").GetString() is "next")
+                        FocusRegionRequested?.Invoke(TerminalFocusRequest.NextRegion);
+                    else if (data.GetProperty("direction").GetString() is "previous")
+                        FocusRegionRequested?.Invoke(TerminalFocusRequest.PreviousRegion);
+                    break;
+                case "snapshot" when _ready && _outputReader is not null && _snapshotRequest is not null:
+                    if (data.GetProperty("requestId").GetString() == _snapshotRequest &&
+                        data.GetProperty("text").GetString() is { } snapshot &&
+                        Encoding.UTF8.GetByteCount(snapshot) <= 16 * 1024)
+                    {
+                        _snapshotRequest = null;
+                        _outputReaderText!.Text = snapshot;
+                        _outputReaderStatus!.Text = string.IsNullOrEmpty(snapshot)
+                            ? "The terminal buffer is empty. Refresh after the shell produces output."
+                            : "Snapshot refreshed. The shell keeps running; refresh when you want newer output.";
+                    }
                     break;
                 case "input" when _ready && _shell is not null:
                     if (data.GetProperty("text").GetString() is { Length: > 0 and <= 16384 } input &&
@@ -170,8 +280,10 @@ public partial class InteractiveTerminalView : UserControl
                 case "resize" when _ready:
                     ReadSize(data);
                     break;
-                case "selection" when _selectionRequested:
-                    _selectionRequested = false;
+                case "selection" when _ready && _selectionRequest is not null:
+                    if (data.GetProperty("requestId").GetString() != _selectionRequest)
+                        break;
+                    _selectionRequest = null;
                     if (data.GetProperty("text").GetString() is { Length: > 0 } selection &&
                         Encoding.UTF8.GetByteCount(selection) <= 16 * 1024)
                         SelectionForChat?.Invoke(selection);
@@ -217,8 +329,11 @@ public partial class InteractiveTerminalView : UserControl
         if (!_ready || _closing || _starting || _shell is not null || GetSettings is null)
             return;
         _starting = true;
+        _stopWhenStarted = false;
+        var completion = _shellCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         StartShell.IsEnabled = false;
         ShellChoice.IsEnabled = false;
+        var ownedShellCreated = false;
         try
         {
             var (directory, variables) = GetSettings();
@@ -232,8 +347,9 @@ public partial class InteractiveTerminalView : UserControl
             var (columns, rows) = (_columns, _rows);
             var shell = await Task.Run(() => new WindowsInteractiveTerminal(executable, arguments,
                 directory, variables, columns, rows, AppendOutput));
+            ownedShellCreated = true;
             _starting = false;
-            if (_closing)
+            if (_closing || _stopWhenStarted)
                 shell.Stop();
             else
             {
@@ -241,7 +357,7 @@ public partial class InteractiveTerminalView : UserControl
                 if ((columns, rows) != (_columns, _rows) && !_resizing)
                     _ = ResizeShellAsync(shell);
                 StopShell.IsEnabled = true;
-                InteractiveStatus.Text = "Shell running. Type here to use cmd, PowerShell or a CLI on PATH.";
+                InteractiveStatus.Text = "Shell running. Type shell commands here. F6 moves between workspace regions.";
                 FocusInput();
             }
             var exitCode = await shell.Completion;
@@ -251,6 +367,7 @@ public partial class InteractiveTerminalView : UserControl
         catch (Exception error) when (error is Win32Exception or System.Runtime.InteropServices.COMException
             or IOException or InvalidOperationException or ArgumentException)
         {
+            if (ownedShellCreated) completion.TrySetException(error);
             if (!_closing)
                 InteractiveStatus.Text = $"Interactive shell unavailable. {error.Message}";
         }
@@ -264,6 +381,7 @@ public partial class InteractiveTerminalView : UserControl
                 ShellChoice.IsEnabled = true;
                 StopShell.IsEnabled = false;
             }
+            completion.TrySetResult();
         }
     }
 
@@ -297,17 +415,154 @@ public partial class InteractiveTerminalView : UserControl
 
     private async void StageSelection_Click(object? sender, RoutedEventArgs e)
     {
-        if (!_ready)
+        if (!_ready || _selectionRequest is not null)
             return;
-        _selectionRequested = true;
-        if (!await SendToViewAsync(_documentToken, "selection"))
-            _selectionRequested = false;
+        var request = _selectionRequest = Guid.NewGuid().ToString("N");
+        SelectionRequestStarted?.Invoke();
+        if (!await SendToViewAsync(_documentToken, "selection", request))
+        {
+            if (_selectionRequest == request)
+            {
+                _selectionRequest = null;
+                InteractiveStatus.Text = "Could not read selected terminal text. Try Stage selection for chat again.";
+            }
+            return;
+        }
+        await Task.Delay(TimeSpan.FromSeconds(5));
+        if (_selectionRequest == request)
+        {
+            _selectionRequest = null;
+            InteractiveStatus.Text = "The terminal did not return selected text. Try Stage selection for chat again.";
+        }
+    }
+
+    private async void ReadOutput_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_outputReader is not null)
+        {
+            _outputReader.Activate();
+            _outputReaderText?.Focus();
+            return;
+        }
+        if (TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+
+        var text = new TextBox
+        {
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new FontFamily("Consolas, Menlo, monospace"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        AutomationProperties.SetAutomationId(text, "Terminal.OutputSnapshot");
+        AutomationProperties.SetName(text, "Recent terminal output, read only");
+        AutomationProperties.SetHelpText(text,
+            "A snapshot of up to 16 KiB of recent terminal text. Select and copy text with standard keyboard commands. Refresh to update; this view does not accept shell commands.");
+        var status = new TextBlock { Text = "Loading recent terminal output…", TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetAutomationId(status, "Terminal.OutputSnapshotStatus");
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        var refresh = new Button { Content = "Refresh output" };
+        AutomationProperties.SetAutomationId(refresh, "Terminal.RefreshOutputSnapshot");
+        AutomationProperties.SetName(refresh, "Refresh terminal output snapshot");
+        refresh.Click += async (_, _) => await RefreshOutputSnapshotAsync();
+        var close = new Button { Content = "Close", IsCancel = true };
+        var actions = new WrapPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Right,
+            ItemSpacing = 8,
+            LineSpacing = 6,
+            Children = { refresh, close }
+        };
+        var content = new Grid
+        {
+            Margin = new Thickness(16),
+            RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"),
+            RowSpacing = 10
+        };
+        KeyboardNavigation.SetTabNavigation(content, KeyboardNavigationMode.Cycle);
+        var description = new TextBlock
+        {
+            Text = "Recent terminal output · read only · up to 16 KiB",
+            TextWrapping = TextWrapping.Wrap
+        };
+        content.Children.Add(description);
+        Grid.SetRow(text, 1);
+        content.Children.Add(text);
+        Grid.SetRow(status, 2);
+        content.Children.Add(status);
+        Grid.SetRow(actions, 3);
+        content.Children.Add(actions);
+        var dialog = new Window
+        {
+            Title = "Read terminal output",
+            Width = Math.Clamp(owner.Bounds.Width - 40, 360, 720),
+            Height = Math.Clamp(owner.Bounds.Height - 40, 280, 520),
+            MinWidth = 360,
+            MinHeight = 280,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            FontSize = owner.FontSize,
+            Content = content
+        };
+        AutomationProperties.SetAutomationId(dialog, "Terminal.OutputReader");
+        _outputReader = dialog;
+        _outputReaderText = text;
+        _outputReaderStatus = status;
+        close.Click += (_, _) => dialog.Close();
+        dialog.Opened += async (_, _) =>
+        {
+            text.Focus();
+            await RefreshOutputSnapshotAsync();
+        };
+        try
+        {
+            await dialog.ShowDialog(owner);
+        }
+        finally
+        {
+            _outputReader = null;
+            _outputReaderText = null;
+            _outputReaderStatus = null;
+            _snapshotRequest = null;
+            if (!_closing && IsEffectivelyVisible)
+                ReadOutputButton.Focus();
+        }
+    }
+
+    private async Task RefreshOutputSnapshotAsync()
+    {
+        if (_outputReaderStatus is null)
+            return;
+        if (!_ready)
+        {
+            _outputReaderStatus.Text = "The terminal view is not ready. Close this dialog and select Retry terminal view, then try again.";
+            return;
+        }
+        var request = _snapshotRequest = Guid.NewGuid().ToString("N");
+        _outputReaderStatus.Text = "Refreshing recent output…";
+        if (!await SendToViewAsync(_documentToken, "snapshot", request))
+        {
+            if (_snapshotRequest == request && _outputReaderStatus is not null)
+            {
+                _snapshotRequest = null;
+                _outputReaderStatus.Text = "Could not read terminal output. Select Refresh output to retry.";
+            }
+            return;
+        }
+        await Task.Delay(TimeSpan.FromSeconds(5));
+        if (_snapshotRequest == request && _outputReaderStatus is not null)
+        {
+            _snapshotRequest = null;
+            _outputReaderStatus.Text = "The terminal did not return a snapshot. Select Refresh output to retry.";
+        }
     }
 
     private void AppendOutput(string text)
     {
         lock (_outputGate)
         {
+            if (_closing) return;
             AppendBounded(_history, text);
             AppendBounded(_pending, text);
         }
@@ -355,12 +610,12 @@ public partial class InteractiveTerminalView : UserControl
         }
     }
 
-    private async Task<bool> SendToViewAsync(string token, string action, string? text = null)
+    private async Task<bool> SendToViewAsync(string token, string action, object? value = null)
     {
         try
         {
             await TerminalView.InvokeScript(
-                $"window.terminalAction?.({JsonSerializer.Serialize(token)}, {JsonSerializer.Serialize(action)}, {JsonSerializer.Serialize(text)})");
+                $"window.terminalAction?.({JsonSerializer.Serialize(token)}, {JsonSerializer.Serialize(action)}, {JsonSerializer.Serialize(value)})");
             return true;
         }
         catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)

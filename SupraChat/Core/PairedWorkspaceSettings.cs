@@ -20,15 +20,19 @@ internal static class WorkspacePaneSizing
     internal static double ChatHeight(double navigationHeight) => 340 + navigationHeight;
 
     internal static WorkspacePaneLayout Choose(double width, double height, double navigationHeight,
-        bool showTerminal, bool preferStacked, bool focusTerminal)
+        bool showTerminal, bool preferStacked, bool focusTerminal,
+        double terminalMinimumWidth = TerminalWidth, double terminalMinimumHeight = TerminalHeight)
     {
         if (!showTerminal)
             return WorkspacePaneLayout.ChatOnly;
 
         var chatHeight = ChatHeight(navigationHeight);
-        var sideFits = (width <= 0 || width >= ChatWidth + TerminalWidth + Divider) &&
-            (height <= 0 || height >= chatHeight);
-        var stackFits = height <= 0 || height >= chatHeight + TerminalHeight + Divider;
+        // Unknown, non-finite or too-small bounds must not provisionally expose an unusable split.
+        var measured = double.IsFinite(width) && double.IsFinite(height) && width > 0 && height > 0;
+        var sideFits = measured && width >= ChatWidth + terminalMinimumWidth + Divider &&
+            height >= Math.Max(chatHeight, terminalMinimumHeight);
+        var stackFits = measured && width >= Math.Max(ChatWidth, terminalMinimumWidth) &&
+            height >= chatHeight + terminalMinimumHeight + Divider;
         if (stackFits && (preferStacked || !sideFits))
             return WorkspacePaneLayout.Stacked;
         if (sideFits)

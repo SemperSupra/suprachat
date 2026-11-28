@@ -86,33 +86,15 @@ public sealed class SessionTerminalHost : IDisposable
             _lastCommandOutput.Clear();
             AppendToBuffer($"\n> {command}\n");
 
-            var isWindows = OperatingSystem.IsWindows();
-            var shell = isWindows ? "powershell.exe" : "bash";
-            var args = isWindows
-                ? $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{EscapeForCmd(command)}\""
-                : $"-c \"{command.Replace("\"", "\\\"")}\"";
-
             var resolvedDir = StartupDirectory ??
                 (Directory.Exists(WorkingDirectory) ? WorkingDirectory : Directory.GetCurrentDirectory());
-
-            var psi = new ProcessStartInfo(shell, args)
-            {
-                WorkingDirectory = resolvedDir,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
-            };
-            if (EnvironmentOverrides is not null)
-                foreach (var (key, value) in EnvironmentOverrides)
-                    psi.Environment[key] = value;
+            var psi = BuildStartInfo(command, OperatingSystem.IsWindows(), resolvedDir, EnvironmentOverrides);
 
             process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             _activeProcess = process;
         }
 
+        var started = false;
         StateChanged?.Invoke(true);
 
         try
@@ -143,7 +125,8 @@ public sealed class SessionTerminalHost : IDisposable
                 }
             };
 
-            process.Start();
+            started = process.Start();
+            if (!started) throw new InvalidOperationException("The command process did not start.");
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
@@ -162,20 +145,31 @@ public sealed class SessionTerminalHost : IDisposable
         }
         catch (OperationCanceledException)
         {
-            AppendToBuffer("\n[Command cancelled by operator]\n");
+            lock (_lock) AppendToBuffer("\n[Command cancelled by operator]\n");
             return -1;
         }
         catch (Exception ex)
         {
-            AppendToBuffer($"\n[Terminal execution error: {ex.Message}]\n");
+            lock (_lock) AppendToBuffer($"\n[Terminal execution error: {ex.Message}]\n");
             return -1;
         }
         finally
         {
+            // Cancelling a wait is not proof that the process has exited. Keep
+            // completion pending until the owned process is actually gone;
+            // application shutdown can then await this exact task safely.
+            if (started && !process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                catch (System.ComponentModel.Win32Exception) when (process.HasExited) { }
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
             lock (_lock)
             {
-                _activeProcess = null;
+                if (ReferenceEquals(_activeProcess, process)) _activeProcess = null;
             }
+            process.Dispose();
             StateChanged?.Invoke(false);
         }
     }
@@ -215,9 +209,34 @@ public sealed class SessionTerminalHost : IDisposable
         }
     }
 
-    private static string EscapeForCmd(string command)
+    internal static ProcessStartInfo BuildStartInfo(string command, bool windows, string directory,
+        IReadOnlyDictionary<string, string>? environmentOverrides = null)
     {
-        return command.Replace("\"", "`\"");
+        var info = new ProcessStartInfo(windows ? "powershell.exe" : "bash")
+        {
+            WorkingDirectory = directory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        if (windows)
+        {
+            info.ArgumentList.Add("-NoProfile");
+            info.ArgumentList.Add("-NonInteractive");
+            info.ArgumentList.Add("-ExecutionPolicy");
+            info.ArgumentList.Add("Bypass");
+            info.ArgumentList.Add("-Command");
+        }
+        else info.ArgumentList.Add("-c");
+        // The shell source is one argument. Re-quoting it would change quotes,
+        // backslashes and multiline snippets before the selected shell sees it.
+        info.ArgumentList.Add(command);
+        if (environmentOverrides is not null)
+            foreach (var (key, value) in environmentOverrides) info.Environment[key] = value;
+        return info;
     }
 
     public void Dispose()

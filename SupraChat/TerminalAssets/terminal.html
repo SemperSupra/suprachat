@@ -9,10 +9,15 @@
 /* XTERM_CSS */
 html, body { height: 100%; margin: 0; background: #171717; overflow: hidden; }
 #terminal { position: absolute; inset: 5px; }
+#terminal:focus-within { outline: 2px solid Highlight; outline-offset: 1px; }
+.assistive-description { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#system-colors { position: absolute; visibility: hidden; color: CanvasText; background-color: Canvas; }
 </style>
 </head>
 <body>
-<div id="terminal" role="region" aria-label="Interactive workspace terminal"></div>
+<p id="terminal-help" class="assistive-description">Type shell commands here. Press F6 or Shift+F6 to move between workspace regions. Use Read output in the native toolbar for a selectable text snapshot.</p>
+<div id="terminal" role="region" aria-label="Interactive workspace terminal" aria-describedby="terminal-help"></div>
+<span id="system-colors" aria-hidden="true"></span>
 <script>/* XTERM_JS */</script>
 <script>/* FIT_JS */</script>
 <script>
@@ -27,32 +32,124 @@ document.addEventListener("DOMContentLoaded", () => {
             window.chrome.webview.postMessage(message);
     };
     const element = document.getElementById("terminal");
-    Terminal.strings.promptLabel = "Workspace shell input";
+    const darkMode = window.matchMedia("(prefers-color-scheme: dark)");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const forcedColors = window.matchMedia("(forced-colors: active)");
+    let preferences = { fontSize: 14, reducedMotion: false, appearance: "System" };
+    Terminal.strings.promptLabel = "Workspace shell input. F6 or Shift+F6 moves between workspace regions.";
     const terminal = new Terminal({
-        cursorBlink: true,
+        cursorBlink: !reducedMotion.matches,
         fontSize: 14,
-        fontFamily: "Consolas, monospace",
+        fontFamily: "ui-monospace, 'Cascadia Mono', Consolas, Menlo, monospace",
         scrollback: 3000,
         screenReaderMode: true,
+        minimumContrastRatio: 4.5,
+        smoothScrollDuration: 0,
         theme: { background: "#171717", foreground: "#eeeeee" },
         linkHandler: { activate: () => {} }
     });
     const fit = new FitAddon.FitAddon();
     terminal.loadAddon(fit);
     terminal.open(element);
+    terminal.textarea?.setAttribute("aria-describedby", "terminal-help");
+    // Handle only the documented region-navigation keys, before xterm can send
+    // them to the PTY. Tab, terminal shortcuts, AltGraph and IME remain intact.
+    terminal.attachCustomKeyEventHandler((event) => {
+        if (event.key !== "F6" || event.ctrlKey || event.altKey || event.metaKey ||
+            event.isComposing || event.keyCode === 229 || event.getModifierState?.("AltGraph"))
+            return true;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === "keydown" && !event.repeat)
+            send("focus-region", { direction: event.shiftKey ? "previous" : "next" });
+        return false;
+    });
+    const applyPreferences = () => {
+        const dark = preferences.appearance === "Dark" ||
+            (preferences.appearance === "System" && darkMode.matches);
+        let background = dark ? "#171717" : "#ffffff";
+        let foreground = dark ? "#eeeeee" : "#1c1c1c";
+        if (forcedColors.matches) {
+            const colors = getComputedStyle(document.getElementById("system-colors"));
+            background = colors.backgroundColor;
+            foreground = colors.color;
+        }
+        terminal.options.theme = {
+            background, foreground, cursor: foreground, cursorAccent: background,
+            selectionBackground: dark ? "#31547d" : "#b5d5ff"
+        };
+        terminal.options.fontSize = preferences.fontSize;
+        terminal.options.cursorBlink = !(preferences.reducedMotion || reducedMotion.matches);
+        document.documentElement.style.backgroundColor = background;
+        document.body.style.backgroundColor = background;
+        fit.fit();
+    };
+    for (const media of [darkMode, reducedMotion, forcedColors])
+        media.addEventListener("change", applyPreferences);
+    applyPreferences();
     terminal.onData((text) => {
         if (text.length <= 16384) send("input", { text });
     });
     terminal.onResize(({ cols, rows }) => send("resize", { cols, rows }));
     new ResizeObserver(() => fit.fit()).observe(element);
     fit.fit();
-    window.terminalAction = (expected, action, text) => {
+    const recentOutput = () => {
+        // Translate parsed cells instead of exposing ANSI/OSC control sequences.
+        // Read backwards with a hard UTF-8 bound, preserving complete code points.
+        const buffer = terminal.buffer.active;
+        const encoder = new TextEncoder();
+        const parts = [];
+        let remaining = 16384;
+        let hasText = false;
+        for (let index = buffer.length - 1; index >= 0 && remaining > 0; index--) {
+            const text = buffer.getLine(index)?.translateToString(true) ?? "";
+            if (!hasText && !text) continue;
+            const separator = hasText ? "\n" : "";
+            hasText = true;
+            const line = text + separator;
+            if (encoder.encode(line).length <= remaining) {
+                parts.unshift(line);
+                remaining -= encoder.encode(line).length;
+            } else {
+                const tail = [];
+                const points = Array.from(line);
+                for (let point = points.length - 1; point >= 0; point--) {
+                    const bytes = encoder.encode(points[point]).length;
+                    if (bytes > remaining) break;
+                    tail.unshift(points[point]);
+                    remaining -= bytes;
+                }
+                parts.unshift(tail.join(""));
+                break;
+            }
+        }
+        return parts.join("");
+    };
+    window.terminalAction = (expected, action, value) => {
         if (expected !== token) return;
         switch (action) {
-            case "write": terminal.write(text); break;
+            case "write": if (typeof value === "string") terminal.write(value); break;
             case "reset": terminal.reset(); break;
             case "focus": terminal.focus(); break;
-            case "selection": send("selection", { text: terminal.getSelection().slice(0, 16385) }); break;
+            case "selection":
+                if (typeof value === "string" && /^[a-f0-9]{32}$/.test(value))
+                    send("selection", { requestId: value, text: terminal.getSelection().slice(0, 16385) });
+                break;
+            case "snapshot":
+                if (typeof value === "string" && /^[a-f0-9]{32}$/.test(value))
+                    send("snapshot", { requestId: value, text: recentOutput() });
+                break;
+            case "preferences":
+                if (value && Number.isFinite(value.fontSize) && typeof value.reducedMotion === "boolean" &&
+                    ["System", "Light", "Dark"].includes(value.appearance)) {
+                    preferences = {
+                        fontSize: Math.max(11.2, Math.min(28, value.fontSize)),
+                        reducedMotion: value.reducedMotion,
+                        appearance: value.appearance
+                    };
+                    applyPreferences();
+                }
+                break;
         }
     };
     send("ready", { cols: terminal.cols, rows: terminal.rows });

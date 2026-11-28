@@ -3,13 +3,19 @@
              x:Class="SupraChat.WorkbenchView"
              AutomationProperties.AutomationId="Sessions.WorkbenchView"
              AutomationProperties.Name="Local session workbench">
-  <Grid RowDefinitions="Auto,*" Margin="16" x:Name="RootWorkbenchGrid">
+  <Grid RowDefinitions="*" Margin="16" x:Name="RootWorkbenchGrid">
+    <!-- Main Split Pane: Left = Session Ledger & Draft Staging, Right = Paired Terminal Host -->
+    <Grid Grid.Row="0" ColumnDefinitions="1*,1*" x:Name="SplitPaneGrid">
+
+      <!-- ================= LEFT PANE: SESSIONS & DRAFT STAGING ================= -->
+      <ScrollViewer Grid.Column="0" Margin="0,0,8,0">
+        <StackPanel Spacing="12">
     <!-- Header / Overview -->
-    <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,12">
+    <StackPanel Spacing="4" Margin="0,0,0,12">
       <TextBlock x:Name="DraftWorkspaceName" FontWeight="SemiBold"
                  AutomationProperties.AutomationId="Sessions.WorkspaceIdentity" />
-      <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-        <TextBlock Text="Local Session Workbench &amp; Paired Terminal" FontSize="20" FontWeight="SemiBold"
+      <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <TextBlock Text="Session drafts and records" FontSize="{DynamicResource TextSize20}" FontWeight="SemiBold"
                    AutomationProperties.ControlTypeOverride="Header"
                    AutomationProperties.HeadingLevel="1"
                    AutomationProperties.AutomationId="Sessions.Heading" />
@@ -19,60 +25,89 @@
                 BorderThickness="1" CornerRadius="12" Padding="8,2" VerticalAlignment="Center">
           <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
             <PathIcon Data="{StaticResource IconTerminal}" Width="11" Height="11" />
-            <TextBlock x:Name="WorkbenchPairStatusText" Text="Local Execution Bound" FontSize="11" FontWeight="Medium" />
+            <TextBlock x:Name="WorkbenchPairStatusText" Text="Local session records" FontSize="{DynamicResource TextSize11}" FontWeight="Medium" />
           </StackPanel>
         </Border>
-      </StackPanel>
-      <TextBlock TextWrapping="Wrap" FontSize="12"
+      </WrapPanel>
+      <TextBlock TextWrapping="Wrap" FontSize="{DynamicResource TextSize12}"
                  Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
-                 Text="Pair interactive ChatGPT discussions with an autonomous local CLI terminal. Ephemeral ledger isolation ensures no unconsented execution or credential leak." />
+                 Text="Local session records and drafts are kept in memory for this app session. Review and copy text here; choose Run in the terminal to execute a command." />
     </StackPanel>
 
-    <!-- Main Split Pane: Left = Session Ledger & Draft Staging, Right = Paired Terminal Host -->
-    <Grid Grid.Row="1" ColumnDefinitions="1*,1*" x:Name="SplitPaneGrid">
-      
-      <!-- ================= LEFT PANE: SESSIONS & DRAFT STAGING ================= -->
-      <ScrollViewer Grid.Column="0" Margin="0,0,8,0">
-        <StackPanel Spacing="12">
-          
+
           <!-- Card 1: Session Ledger Manager -->
           <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
                   BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                   BorderThickness="1" CornerRadius="8" Padding="12">
             <StackPanel Spacing="8">
-              <TextBlock Text="Session Ledger" FontSize="15" FontWeight="SemiBold" />
+              <TextBlock Text="Session records" FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold" />
               <WrapPanel Orientation="Horizontal">
-                <TextBox x:Name="W0NewTitle" Width="160" MaxLength="80" Margin="0,0,6,6"
-                         PlaceholderText="Session Title"
-                         AutomationProperties.AutomationId="Sessions.NewTitle"
-                         AutomationProperties.Name="Local session title" />
-                <TextBox x:Name="W0Conversation" Width="180" Margin="0,0,6,6"
-                         PlaceholderText="ChatGPT URL (optional)"
-                         AutomationProperties.AutomationId="Sessions.NewConversation"
-                         AutomationProperties.Name="Read-only conversation reference" />
-                <TextBox x:Name="W0Workspace" Width="160" Margin="0,0,6,6"
-                         PlaceholderText="Workspace Path (optional)"
-                         AutomationProperties.AutomationId="Sessions.NewWorkspace"
-                         AutomationProperties.Name="Workspace collision reference" />
+                <StackPanel Width="180" Margin="0,0,6,6" Spacing="4">
+                  <TextBlock Text="Title for create or rename" TextWrapping="Wrap" />
+                  <TextBox x:Name="W0NewTitle" MaxLength="80"
+                           AutomationProperties.AutomationId="Sessions.NewTitle"
+                           AutomationProperties.Name="Title for creating or renaming a local session" />
+                </StackPanel>
+                <StackPanel Width="220" Margin="0,0,6,6" Spacing="4">
+                  <TextBlock Text="Conversation URL (optional)" TextWrapping="Wrap" />
+                  <TextBox x:Name="W0Conversation"
+                           AutomationProperties.AutomationId="Sessions.NewConversation"
+                           AutomationProperties.Name="Conversation reference for a new local session" />
+                </StackPanel>
+                <StackPanel Width="220" Margin="0,0,6,6" Spacing="4">
+                  <TextBlock Text="Workspace reference (optional)" TextWrapping="Wrap" />
+                  <TextBox x:Name="W0Workspace"
+                           AutomationProperties.AutomationId="Sessions.NewWorkspace"
+                           AutomationProperties.Name="Workspace collision reference for a new local session" />
+                </StackPanel>
               </WrapPanel>
-              
+
               <WrapPanel Orientation="Horizontal">
-                <Button Content="Create Session" Click="W0Create_Click" Margin="0,0,6,6"
+                <Button Content="Create session" Click="W0Create_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.Create"
                         AutomationProperties.HelpText="Creates only a local nonexecuting ledger record." />
                 <Button Content="Rename" Click="W0Rename_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.Rename"
                         AutomationProperties.HelpText="Compare-and-swap title change through the same ledger." />
-                <Button Content="Close" Click="W0Close_Click" Margin="0,0,6,6"
+                <Button Content="Archive selected" Click="W0Close_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.CloseSession"
-                        AutomationProperties.HelpText="Archives the selected session. Clears its staged drafts only after a confirmed close." />
-                <Button Content="Reconcile closes" Click="W0ReconcileClose_Click" Margin="0,0,6,6"
-                        AutomationProperties.AutomationId="Sessions.ReconcileCloses"
-                        AutomationProperties.HelpText="Rechecks outstanding close requests using their original operation IDs. Retains draft buffers." />
+                        AutomationProperties.HelpText="Archives the selected local record. Drafts are retained for restoration during this app session. Running terminals are unaffected." />
+                <Button Content="Refresh sessions" Click="W0Refresh_Click" Margin="0,0,6,6"
+                        AutomationProperties.AutomationId="Sessions.Refresh"
+                        AutomationProperties.HelpText="Read current session records without creating, archiving or restoring anything." />
               </WrapPanel>
+
+              <Border x:Name="W0PendingPanel" IsVisible="False" Padding="8"
+                      BorderThickness="1" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="Requests with an unknown outcome" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <TextBlock Text="Choose one request. Check state only reads its current state; retry can apply the displayed action. Requests are retained only until this workbench closes."
+                             TextWrapping="Wrap" />
+                  <ComboBox x:Name="W0PendingOperations" HorizontalAlignment="Stretch"
+                            PlaceholderText="Select an archive or restore request"
+                            AutomationProperties.AutomationId="Sessions.PendingOperations"
+                            AutomationProperties.Name="Pending operation, target and revision">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate><TextBlock Text="{Binding DisplayText}" TextWrapping="Wrap" /></DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <WrapPanel>
+                    <Button Content="Check state" Click="W0ReconcileClose_Click" Margin="0,0,6,6"
+                            AutomationProperties.AutomationId="Sessions.ReconcileCloses"
+                            AutomationProperties.HelpText="Observe the selected request's target. Never retries or mutates a session." />
+                    <Button Content="Retry selected request" Click="W0RetryPending_Click" Margin="0,0,6,6"
+                            AutomationProperties.AutomationId="Sessions.RetryPendingOperation"
+                            AutomationProperties.HelpText="Explicitly retry only the displayed archive or restore, with its original operation ID and revision." />
+                    <Button Content="Forget request" Click="W0ForgetPending_Click" Margin="0,0,6,6"
+                            AutomationProperties.AutomationId="Sessions.ForgetPendingOperation"
+                            AutomationProperties.HelpText="Forget this local retry record. Does not cancel or undo an operation at its owner." />
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
 
               <WrapPanel Orientation="Horizontal">
                 <ComboBox x:Name="W0ArchivedSessions" MinWidth="160" Margin="0,0,6,6"
+                          SelectionChanged="W0ArchivedSessions_SelectionChanged"
                           PlaceholderText="Select archived session"
                           AutomationProperties.AutomationId="Sessions.ArchivedList"
                           AutomationProperties.Name="Archived sessions">
@@ -93,7 +128,7 @@
                       AutomationProperties.Name="Session collision warnings">
                 <StackPanel Orientation="Horizontal" Spacing="6">
                   <PathIcon Data="{StaticResource IconWarning}" Width="12" Height="12" VerticalAlignment="Center" />
-                  <TextBlock x:Name="W0CollisionText" TextWrapping="Wrap" FontSize="11" />
+                  <TextBlock x:Name="W0CollisionText" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}" />
                 </StackPanel>
               </Border>
 
@@ -107,16 +142,15 @@
                   </Style>
                 </ListBox.Styles>
                 <ListBox.ItemTemplate>
-                  <DataTemplate><TextBlock Text="{Binding DisplayText}" FontSize="12" /></DataTemplate>
+                  <DataTemplate><TextBlock Text="{Binding DisplayText}" FontSize="{DynamicResource TextSize12}" /></DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
 
-              <TextBlock x:Name="W0Status" TextWrapping="Wrap" FontSize="11"
+              <TextBlock x:Name="W0Status" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
                          Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
-                         Text="No local sessions. Terminal execution and chat submission disabled."
+                         Text="Create or select a local session record to review its drafts."
                          AutomationProperties.AutomationId="Sessions.Status"
-                         AutomationProperties.LiveSetting="Polite"
-                         AutomationProperties.Name="Session state and workspace collision status" />
+                         AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
           </Border>
 
@@ -124,32 +158,34 @@
           <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
                   BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                   BorderThickness="1" CornerRadius="8" Padding="12">
-            <StackPanel Spacing="8">
-              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <TextBlock Text="Selective Draft Review &amp; Staging" FontSize="15" FontWeight="SemiBold"
+            <StackPanel x:Name="DraftReviewPanel" Spacing="8">
+              <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="Review and stage drafts" FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold"
                            AutomationProperties.AutomationId="Sessions.DraftHeading"
                            AutomationProperties.ControlTypeOverride="Header"
                            AutomationProperties.HeadingLevel="2" />
                 <Border x:Name="DraftSafetyBadge"
+                        ToolTip.Tip="Pattern matching is incomplete. Review the full text yourself before sharing."
+                        AutomationProperties.HelpText="Pattern matching is incomplete and does not prove the text contains no secrets."
                         Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"
                         BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                         BorderThickness="1" CornerRadius="8" Padding="6,1" VerticalAlignment="Center">
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                    <PathIcon x:Name="DraftSafetyIcon" Data="{StaticResource IconShield}" Width="10" Height="10" />
-                    <TextBlock x:Name="DraftSafetyText" Text="Secret Scan Clean" FontSize="10" FontWeight="SemiBold" />
+                    <PathIcon x:Name="DraftSafetyIcon" Data="{StaticResource IconInfo}" Width="10" Height="10" />
+                    <TextBlock x:Name="DraftSafetyText" Text="No known secret pattern found" FontSize="{DynamicResource TextSize10}" FontWeight="SemiBold" />
                   </StackPanel>
                 </Border>
-              </StackPanel>
+              </WrapPanel>
 
-              <TextBlock TextWrapping="Wrap" FontSize="11"
+              <TextBlock TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
                          Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
-                         Text="Draft text is held in memory for review. Use extraction buttons to isolate individual code snippets or command blocks before staging." />
+                         Text="Drafts belong to the selected session and are held in memory. Staging does not send text or run a command. Review redactions yourself; pattern matching cannot detect every secret." />
 
               <TextBox x:Name="W2DraftInput" AcceptsReturn="True" TextWrapping="Wrap"
                        FontFamily="Consolas, Cascadia Code, monospace"
                        MaxLength="16384" MinHeight="65" MaxHeight="120"
                        PlaceholderText="Enter or paste draft text, ChatGPT response, or command output..."
-                       TextChanged="W2DraftInput_TextChanged"
+                       TextChanging="W2DraftInput_TextChanging"
                        AutomationProperties.AutomationId="Sessions.DraftInput"
                        AutomationProperties.Name="Unsent local draft input" />
 
@@ -157,15 +193,15 @@
               <WrapPanel Orientation="Horizontal">
                 <Button Click="ExtractSnippets_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.ExtractSnippets"
-                        AutomationProperties.HelpText="Parse fenced markdown code blocks from draft input.">
+                        AutomationProperties.HelpText="Parse fenced markdown code blocks from draft input." AutomationProperties.Name="Find code snippets">
                   <StackPanel Orientation="Horizontal" Spacing="4">
                     <PathIcon Data="{StaticResource IconCode}" Width="11" Height="11" />
-                    <TextBlock Text="Parse Snippets" />
+                    <TextBlock Text="Find code snippets" />
                   </StackPanel>
                 </Button>
                 <Button Click="W2ReviewToTerminal_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.ReviewToTerminal"
-                        AutomationProperties.HelpText="Review for local-only terminal input staging; does not execute.">
+                        AutomationProperties.HelpText="Review for local-only terminal input staging; does not execute." AutomationProperties.Name="Review text for terminal draft">
                   <StackPanel Orientation="Horizontal" Spacing="4">
                     <PathIcon Data="{StaticResource IconTerminal}" Width="11" Height="11" />
                     <TextBlock Text="Review to terminal draft" />
@@ -173,7 +209,7 @@
                 </Button>
                 <Button Click="W2ReviewToChat_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.ReviewToChat"
-                        AutomationProperties.HelpText="Review for local-only chat input staging; does not submit.">
+                        AutomationProperties.HelpText="Review for local-only chat input staging; does not submit." AutomationProperties.Name="Review text for chat draft">
                   <StackPanel Orientation="Horizontal" Spacing="4">
                     <PathIcon Data="{StaticResource IconSend}" Width="11" Height="11" />
                     <TextBlock Text="Review to chat draft" />
@@ -181,7 +217,7 @@
                 </Button>
                 <Button Click="W2Stage_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.StageDraft"
-                        AutomationProperties.HelpText="Second explicit action. One-use review expires after two minutes.">
+                        AutomationProperties.HelpText="Second explicit action. One-use review expires after two minutes." AutomationProperties.Name="Stage reviewed text">
                   <StackPanel Orientation="Horizontal" Spacing="4">
                     <PathIcon Data="{StaticResource IconCheck}" Width="11" Height="11" />
                     <TextBlock Text="Stage reviewed text" />
@@ -195,16 +231,20 @@
                       BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                       BorderThickness="1" CornerRadius="6" Padding="8">
                 <StackPanel Spacing="6">
-                  <TextBlock Text="Detected Code Snippets:" FontWeight="SemiBold" FontSize="12" />
-                  <ListBox x:Name="SnippetsList" MaxHeight="100" SelectionChanged="SnippetsList_SelectionChanged" FontSize="11" />
+                  <TextBlock Text="Detected Code Snippets:" FontWeight="SemiBold" FontSize="{DynamicResource TextSize12}" />
+                  <ListBox x:Name="SnippetsList" MaxHeight="100" SelectionChanged="SnippetsList_SelectionChanged" FontSize="{DynamicResource TextSize11}"
+                           AutomationProperties.AutomationId="Sessions.Snippets"
+                           AutomationProperties.Name="Code snippets in this session's draft" />
                   <WrapPanel Orientation="Horizontal">
-                    <Button Click="InjectSnippetToTerminal_Click" Margin="0,0,6,0" FontSize="11">
+                    <Button Click="InjectSnippetToTerminal_Click" Margin="0,0,6,0" FontSize="{DynamicResource TextSize11}"
+                            AutomationProperties.Name="Copy selected snippet to command draft"
+                            AutomationProperties.HelpText="Preserves line breaks and does not overwrite an existing command draft or run the command.">
                       <StackPanel Orientation="Horizontal" Spacing="4">
                         <PathIcon Data="{StaticResource IconTerminal}" Width="10" Height="10" />
-                        <TextBlock Text="Inject into Terminal Draft" />
+                        <TextBlock Text="Copy to command draft" />
                       </StackPanel>
                     </Button>
-                    <Button Click="CopySnippet_Click" FontSize="11">
+                    <Button Click="CopySnippet_Click" FontSize="{DynamicResource TextSize11}" AutomationProperties.Name="Copy selected code snippet">
                       <StackPanel Orientation="Horizontal" Spacing="4">
                         <PathIcon Data="{StaticResource IconCopy}" Width="10" Height="10" />
                         <TextBlock Text="Copy Snippet" />
@@ -216,11 +256,11 @@
 
               <TextBox x:Name="W2ReviewOutput" IsReadOnly="True" AcceptsReturn="True"
                        FontFamily="Consolas, Cascadia Code, monospace"
-                       TextWrapping="Wrap" MinHeight="45" MaxHeight="90" FontSize="11"
+                       TextWrapping="Wrap" MinHeight="45" MaxHeight="90" FontSize="{DynamicResource TextSize11}"
                        AutomationProperties.AutomationId="Sessions.DraftReview"
                        AutomationProperties.Name="Human preview of local draft before staging" />
 
-              <TextBlock x:Name="W2Status" TextWrapping="Wrap" FontSize="11"
+              <TextBlock x:Name="W2Status" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
                          Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                          Text="No review pending. The local draft is not executable or submittable."
                          AutomationProperties.AutomationId="Sessions.DraftStatus"
@@ -228,26 +268,31 @@
 
               <Grid ColumnDefinitions="1*,1*" Margin="0,4,0,0">
                 <StackPanel Grid.Column="0" Margin="0,0,4,0">
-                  <TextBlock Text="Terminal Draft (Staged)" FontWeight="SemiBold" FontSize="11" />
+                  <TextBlock Text="Terminal Draft (Staged)" FontWeight="SemiBold" FontSize="{DynamicResource TextSize11}" />
                   <TextBox x:Name="W2TerminalDraft" IsReadOnly="True" AcceptsReturn="True"
                            FontFamily="Consolas, Cascadia Code, monospace"
-                           TextWrapping="Wrap" MinHeight="40" MaxHeight="70" FontSize="11"
+                           TextWrapping="Wrap" MinHeight="40" MaxHeight="70" FontSize="{DynamicResource TextSize11}"
                            AutomationProperties.AutomationId="Sessions.TerminalDraft"
                            AutomationProperties.Name="Current session local inert terminal draft" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Margin="4,0,0,0">
-                  <TextBlock Text="Chat Draft (Staged)" FontWeight="SemiBold" FontSize="11" />
+                  <TextBlock Text="Chat Draft (Staged)" FontWeight="SemiBold" FontSize="{DynamicResource TextSize11}" />
                   <TextBox x:Name="W2ChatDraft" IsReadOnly="True" AcceptsReturn="True"
                            FontFamily="Consolas, Cascadia Code, monospace"
-                           TextWrapping="Wrap" MinHeight="40" MaxHeight="70" FontSize="11"
+                           TextWrapping="Wrap" MinHeight="40" MaxHeight="70" FontSize="{DynamicResource TextSize11}"
                            AutomationProperties.AutomationId="Sessions.ChatDraft"
                            AutomationProperties.Name="Current session local unsent chat draft" />
                 </StackPanel>
               </Grid>
 
-              <Button Content="Discard current session drafts" Click="W2Discard_Click"
-                      AutomationProperties.AutomationId="Sessions.DiscardDrafts"
-                      AutomationProperties.HelpText="Erase current session's local buffers and any pending approval." />
+              <WrapPanel>
+                <Button Content="Discard current session drafts" Click="W2Discard_Click" Margin="0,0,6,6"
+                        AutomationProperties.AutomationId="Sessions.DiscardDrafts"
+                        AutomationProperties.HelpText="Clear this session's editor, command and staged drafts. Undo discard can recover them during this workbench session." />
+                <Button Content="Undo discard" Click="W2UndoDiscard_Click" Margin="0,0,6,6"
+                        AutomationProperties.AutomationId="Sessions.UndoDiscard"
+                        AutomationProperties.HelpText="Recover this session's last discarded drafts only when doing so would not overwrite newer text." />
+              </WrapPanel>
             </StackPanel>
           </Border>
 
@@ -256,7 +301,7 @@
                   BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                   BorderThickness="1" CornerRadius="8" Padding="12">
             <StackPanel Spacing="8">
-              <TextBlock Text="Metadata Export Preview" FontSize="15" FontWeight="SemiBold"
+              <TextBlock Text="Metadata Export Preview" FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold"
                          AutomationProperties.ControlTypeOverride="Header"
                          AutomationProperties.HeadingLevel="2"
                          AutomationProperties.AutomationId="Sessions.ExportHeading" />
@@ -271,7 +316,7 @@
                         AutomationProperties.AutomationId="Sessions.ExportMarkdownFile" />
               </WrapPanel>
               <TextBox x:Name="W0Output" IsReadOnly="True" MinHeight="70" MaxHeight="120"
-                       FontFamily="Consolas, Cascadia Code, monospace" FontSize="11"
+                       FontFamily="Consolas, Cascadia Code, monospace" FontSize="{DynamicResource TextSize11}"
                        AcceptsReturn="True" TextWrapping="Wrap"
                        AutomationProperties.AutomationId="Sessions.ExportPreview"
                        AutomationProperties.Name="Unsaved metadata preview" />
@@ -289,84 +334,79 @@
               BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
               BorderThickness="1" CornerRadius="8" Padding="12" Margin="8,0,0,0">
         <Grid RowDefinitions="Auto,*,Auto,Auto">
-          
+
           <!-- Terminal Header -->
-          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+          <StackPanel x:Name="TerminalHeader" Grid.Row="0" Spacing="6" Margin="0,0,0,8">
             <StackPanel Grid.Column="0" Spacing="2">
-              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <TextBlock Text="Paired Session Terminal" FontSize="16" FontWeight="SemiBold"
+              <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="Workspace terminal" FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold"
                            AutomationProperties.AutomationId="Terminal.Heading" />
                 <Border x:Name="TerminalStatusPill"
                         Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"
                         BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                         BorderThickness="1" CornerRadius="10" Padding="8,2">
-                  <TextBlock x:Name="TerminalStatusText" Text="Shell Ready" FontSize="11" FontWeight="SemiBold"
-                             AutomationProperties.AutomationId="Terminal.StatusPill" />
+                  <TextBlock x:Name="TerminalStatusText" Text="Shell Ready" FontSize="{DynamicResource TextSize11}" FontWeight="SemiBold"
+                             AutomationProperties.AutomationId="Terminal.StatusPill"
+                             AutomationProperties.LiveSetting="Polite" />
                 </Border>
-              </StackPanel>
-              <TextBlock x:Name="TerminalWorkingDirectory" Text="Working Dir: (Default)" FontSize="11"
+              </WrapPanel>
+              <TextBlock x:Name="TerminalWorkingDirectory" Text="Working Dir: (Default)" TextTrimming="CharacterEllipsis"
+                         ToolTip.Tip="{Binding Text, ElementName=TerminalWorkingDirectory}" FontSize="{DynamicResource TextSize11}"
                          Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                          FontFamily="Consolas, Cascadia Code, monospace"
                          AutomationProperties.AutomationId="Terminal.WorkingDir" />
             </StackPanel>
 
-            <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
               <Button x:Name="TerminalModeButton" Content="Interactive shell" Click="TerminalMode_Click"
-                      Margin="0,0,4,0" FontSize="11" IsVisible="False"
+                      Margin="0,0,4,0" FontSize="{DynamicResource TextSize11}" IsVisible="False"
                       AutomationProperties.AutomationId="Terminal.Mode" />
               <Button x:Name="TerminalStopButton" Click="TerminalStop_Click" IsEnabled="False"
-                      Margin="0,0,4,0" FontSize="11"
-                      AutomationProperties.AutomationId="Terminal.Stop">
+                      Margin="0,0,4,0" FontSize="{DynamicResource TextSize11}"
+                      AutomationProperties.AutomationId="Terminal.Stop" AutomationProperties.Name="Stop command">
                 <StackPanel Orientation="Horizontal" Spacing="4">
                   <PathIcon Data="{StaticResource IconStop}" Width="10" Height="10" />
                   <TextBlock Text="Stop" />
                 </StackPanel>
               </Button>
-              <Button x:Name="TerminalClearButton" Click="TerminalClear_Click" FontSize="11"
-                      AutomationProperties.AutomationId="Terminal.Clear">
+              <Button x:Name="TerminalClearButton" Click="TerminalClear_Click" FontSize="{DynamicResource TextSize11}"
+                      AutomationProperties.AutomationId="Terminal.Clear" AutomationProperties.Name="Clear terminal output">
                 <StackPanel Orientation="Horizontal" Spacing="4">
                   <PathIcon Data="{StaticResource IconClear}" Width="10" Height="10" />
                   <TextBlock Text="Clear" />
                 </StackPanel>
               </Button>
             </WrapPanel>
-          </Grid>
+          </StackPanel>
 
           <!-- Terminal Output Console -->
           <TextBox Grid.Row="1" x:Name="TerminalConsoleOutput" IsReadOnly="True" AcceptsReturn="True"
-                   Background="#1E1E1E" Foreground="#E0E0E0"
+                   Background="{DynamicResource SystemControlBackgroundAltHighBrush}" Foreground="{DynamicResource SystemControlForegroundBaseHighBrush}"
                    BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                    BorderThickness="1" CornerRadius="4"
-                   FontFamily="Consolas, Cascadia Code, monospace" FontSize="12"
+                   FontFamily="Consolas, Cascadia Code, monospace" FontSize="{DynamicResource TextSize12}"
                    TextWrapping="Wrap" Margin="0,0,0,8"
                    AutomationProperties.AutomationId="Terminal.ConsoleOutput"
                    AutomationProperties.Name="Paired terminal live console scrollback" />
 
           <!-- Command Input Row -->
-          <Grid Grid.Row="2" x:Name="TerminalCommandRow" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,8">
-            <TextBox Grid.Column="0" x:Name="TerminalCommandInput"
-                     FontFamily="Consolas, Cascadia Code, monospace" FontSize="12"
+          <Grid Grid.Row="2" x:Name="TerminalCommandRow" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+            <TextBox Grid.Column="0" x:Name="TerminalCommandInput" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="120"
+                     FontFamily="Consolas, Cascadia Code, monospace" FontSize="{DynamicResource TextSize12}"
                      PlaceholderText="Enter shell command (e.g. dir, git status, dotnet test)..."
                      KeyDown="TerminalCommandInput_KeyDown"
                      AutomationProperties.AutomationId="Terminal.CommandInput"
-                     AutomationProperties.Name="Terminal command input line" />
+                     AutomationProperties.Name="Terminal command draft"
+                     AutomationProperties.HelpText="Control Enter runs the command. Enter inserts a line break. Review multiline text before running." />
             <Button Grid.Column="1" x:Name="TerminalRunButton" Click="TerminalRun_Click"
                     FontWeight="SemiBold" Margin="6,0,0,0"
-                    AutomationProperties.AutomationId="Terminal.Run">
+                    AutomationProperties.AutomationId="Terminal.Run" AutomationProperties.Name="Run command">
               <StackPanel Orientation="Horizontal" Spacing="4">
                 <PathIcon Data="{StaticResource IconPlay}" Width="10" Height="10" />
                 <TextBlock Text="Run" />
               </StackPanel>
             </Button>
-            <Button Grid.Column="2" Click="TerminalPasteDraft_Click"
-                    Margin="6,0,0,0"
-                    AutomationProperties.AutomationId="Terminal.PasteDraft"
-                    AutomationProperties.HelpText="Paste staged terminal draft into the command input.">
-              <StackPanel Orientation="Horizontal" Spacing="4">
-                <PathIcon Data="{StaticResource IconTerminal}" Width="10" Height="10" />
-                <TextBlock Text="Paste Draft" />
-              </StackPanel>
-            </Button>
+
           </Grid>
 
           <!-- Selective Bi-Directional Transfer to ChatGPT Draft Bar -->
@@ -374,44 +414,58 @@
                   Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"
                   BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                   BorderThickness="1" CornerRadius="6" Padding="8">
-            <StackPanel Spacing="6">
-              <TextBlock Text="Selective Output Transfer to Chat Draft" FontSize="12" FontWeight="SemiBold" />
-              <WrapPanel Orientation="Horizontal">
+            <Expander x:Name="TerminalTransferExpander" Header="Review and copy output" IsExpanded="False"
+                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                      AutomationProperties.Name="Review and copy terminal output">
+              <ScrollViewer MaxHeight="180">
+                <StackPanel Spacing="6">
+                  <WrapPanel Orientation="Horizontal">
+            <Button Click="TerminalPasteDraft_Click"
+                    Margin="0,0,6,4"
+                    AutomationProperties.AutomationId="Terminal.PasteDraft"
+                    AutomationProperties.HelpText="Paste staged terminal draft into the command input." AutomationProperties.Name="Paste staged terminal draft">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <PathIcon Data="{StaticResource IconTerminal}" Width="10" Height="10" />
+                <TextBlock Text="Paste Draft" />
+              </StackPanel>
+            </Button>
                 <Button Content="Stage selection for chat" Click="TerminalStageSelection_Click"
-                        Margin="0,0,6,4" FontSize="11"
+                        Margin="0,0,6,4" FontSize="{DynamicResource TextSize11}"
                         AutomationProperties.AutomationId="Terminal.StageSelectionForChat"
                         AutomationProperties.HelpText="Review only the selected terminal output before staging it." />
                 <Button Content="Paste into command draft" Click="TerminalPasteClipboard_Click"
-                        Margin="0,0,6,4" FontSize="11"
+                        Margin="0,0,6,4" FontSize="{DynamicResource TextSize11}"
                         AutomationProperties.AutomationId="Terminal.PasteClipboardDraft"
                         AutomationProperties.HelpText="Paste copied text into the command input without running it." />
                 <Button Click="TerminalSendLastOutput_Click"
-                        Margin="0,0,6,4" FontSize="11"
+                        Margin="0,0,6,4" FontSize="{DynamicResource TextSize11}"
                         AutomationProperties.AutomationId="Terminal.SendLastOutput"
-                        AutomationProperties.HelpText="Transfers clean, ANSI-stripped output of last command to draft input.">
+                        AutomationProperties.HelpText="Transfers clean, ANSI-stripped output of last command to draft input." AutomationProperties.Name="Review last terminal output for chat">
                   <StackPanel Orientation="Horizontal" Spacing="4">
                     <PathIcon Data="{StaticResource IconSend}" Width="10" Height="10" />
                     <TextBlock Text="Send Output to Chat Draft" />
                   </StackPanel>
                 </Button>
                 <Button Click="TerminalSendErrorTrace_Click"
-                        Margin="0,0,6,4" FontSize="11"
+                        Margin="0,0,6,4" FontSize="{DynamicResource TextSize11}"
                         AutomationProperties.AutomationId="Terminal.SendErrorTrace"
-                        AutomationProperties.HelpText="Extracts error stack traces and captures for ChatGPT triage.">
+                        AutomationProperties.HelpText="Extracts error stack traces and captures for ChatGPT triage." AutomationProperties.Name="Review terminal error trace for chat">
                   <StackPanel Orientation="Horizontal" Spacing="4">
                     <PathIcon Data="{StaticResource IconWarning}" Width="10" Height="10" />
                     <TextBlock Text="Send Error Trace to Chat Draft" />
                   </StackPanel>
                 </Button>
                 <Button Content="Copy staged chat draft" Click="TerminalCopyChatDraft_Click"
-                        Margin="0,0,6,4" FontSize="11"
+                        Margin="0,0,6,4" FontSize="{DynamicResource TextSize11}"
                         AutomationProperties.AutomationId="Terminal.CopyChatDraft"
                         AutomationProperties.HelpText="Copy the reviewed, staged chat draft for manual paste into ChatGPT." />
               </WrapPanel>
-              <TextBlock Text="Transfers strip terminal ANSI codes and apply secret redaction before staging."
-                         FontSize="10"
+              <TextBlock Text="Review the full transfer text before sharing. Secret pattern matching is incomplete."
+                         FontSize="{DynamicResource TextSize10}"
                          Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-            </StackPanel>
+                </StackPanel>
+              </ScrollViewer>
+            </Expander>
           </Border>
           <ContentControl Grid.Row="1" Grid.RowSpan="3" x:Name="InteractiveTerminalHost" IsVisible="False"
                           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />

@@ -23,11 +23,17 @@ public static class HostIdentity
 
 public static class AppState
 {
-    public static string DirectoryPath =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "SemperSupra",
-            "SupraChat");
+    public static string DirectoryPath
+    {
+        get
+        {
+            var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolderOption.DoNotVerify);
+            if (!Path.IsPathFullyQualified(root))
+                throw new InvalidOperationException("The operating system did not provide an absolute local application data directory.");
+            return Path.Combine(root, "SemperSupra", "SupraChat");
+        }
+    }
 
     public static void TryRestrict(string path)
     {

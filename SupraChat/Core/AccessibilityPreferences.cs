@@ -5,7 +5,9 @@ namespace SupraChat.Core;
 public sealed record AccessibilityPreferences(
     string Schema,
     double InterfaceScale,
-    bool ReducedMotion)
+    bool ReducedMotion,
+    string Appearance = "System",
+    bool CompanionShortcut = false)
 {
     public static AccessibilityPreferences Default =>
         new(AccessibilityPreferencesStore.Schema, 1.0, false);
@@ -49,12 +51,16 @@ public static class AccessibilityPreferencesStore
 
     public static async Task<AccessibilityPreferences> SaveAsync(
         double interfaceScale,
-        bool reducedMotion)
+        bool reducedMotion,
+        string appearance = "System",
+        bool companionShortcut = false)
     {
         var value = Normalize(new AccessibilityPreferences(
             Schema,
             interfaceScale,
-            reducedMotion));
+            reducedMotion,
+            appearance,
+            companionShortcut));
 
         await Gate.WaitAsync();
         try
@@ -78,12 +84,15 @@ public static class AccessibilityPreferencesStore
 
     public static AccessibilityPreferences Normalize(AccessibilityPreferences value)
     {
-        var scale = Math.Clamp(value.InterfaceScale, MinimumScale, MaximumScale);
+        var scale = double.IsFinite(value.InterfaceScale)
+            ? Math.Clamp(value.InterfaceScale, MinimumScale, MaximumScale) : 1.0;
         scale = Math.Round(scale / ScaleStep) * ScaleStep;
         return value with
         {
             Schema = Schema,
-            InterfaceScale = Math.Round(scale, 1)
+            InterfaceScale = Math.Round(scale, 1),
+            Appearance = new[] { "System", "Light", "Dark" }
+                .FirstOrDefault(option => string.Equals(option, value.Appearance, StringComparison.OrdinalIgnoreCase)) ?? "System"
         };
     }
 }

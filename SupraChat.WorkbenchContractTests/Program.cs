@@ -21,8 +21,10 @@ static class Program
         catch (ObjectDisposedException) { _cases++; return; }
         throw new InvalidOperationException("WORKBENCH_DISPOSED_REFUSAL_MISSING_" + name);
     }
-    static int Main()
+    static int Main(string[] args)
     {
+        if (args is ["--terminal-arguments"])
+            return TerminalCommandArgumentChecks.RunAsync().GetAwaiter().GetResult();
         // No local desktop, browser, credential, network, terminal process or profile.
         Check(WorkspacePaneSizing.Choose(750, 400, 48, true, true, false) == WorkspacePaneLayout.ChatOnly,
             "short_stack_gives_chat_full_viewport");

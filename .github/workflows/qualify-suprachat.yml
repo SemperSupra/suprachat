@@ -77,9 +77,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Session workbench contracts failed.' }
           dotnet run --project SupraChat.LedgerDraftTests/SupraChat.LedgerDraftTests.csproj -c Release
           if ($LASTEXITCODE -ne 0) { throw 'Ledger draft contracts failed.' }
+          dotnet run --project SupraChat.WorkbenchContractTests/SupraChat.WorkbenchContractTests.csproj -c Release --no-build -- --terminal-arguments
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic shell argument boundaries failed.' }
 
       - name: Build automation and agent shell
         run: dotnet build SupraChat.Automation/SupraChat.Automation.csproj -c Release
+
+      - name: Qualify CLI and JSON-RPC interaction contracts
+        shell: pwsh
+        run: |
+          $assembly = Join-Path $PWD 'SupraChat.Automation/bin/Release/net10.0/SupraChat.Automation.dll'
+          python tools/audience-dx/verify.py -- dotnet $assembly
+          if ($LASTEXITCODE -ne 0) { throw 'Audience DX contracts failed.' }
+
+      - name: Render and exercise owned UI layouts
+        if: runner.os == 'Linux'
+        run: dotnet run --project SupraChat.ExperienceTests/SupraChat.ExperienceTests.csproj -c Release -- artifacts/experience
+
+      - name: Upload owned UI layout evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-owned-ui-layouts
+          path: artifacts/experience/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Qualify metadata trace automation and agent controls
         shell: pwsh
@@ -347,6 +369,26 @@ jobs:
             ephemeral_context_default = $true
             semantic_snapshot = 'aria-ai'
           } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $browserRoot 'runtime.json')
+
+      - name: Exercise bundled terminal renderer accessibility
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'out/${{ matrix.rid }}/runtime/browser'
+          $env:SUPRACHAT_PLAYWRIGHT_PACKAGE = Join-Path $PWD 'SupraChat/bin/Release/net10.0/.playwright/package'
+          $env:SUPRACHAT_REQUIRE_TERMINAL_BROWSER = 'yes'
+          $env:SUPRACHAT_TERMINAL_SCREENSHOT_DIR = Join-Path $PWD 'artifacts/terminal'
+          node --test tools/terminal-accessibility.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled terminal accessibility checks failed.' }
+
+      - name: Upload terminal renderer evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-terminal-accessibility-${{ matrix.rid }}
+          path: artifacts/terminal/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Package human/automation/agent/accessibility contracts
         shell: pwsh
@@ -1427,24 +1469,34 @@ jobs:
                   # is retained even if a later legacy tab hits the known UIA flake.
                   @{ tab = 'Tab.Sessions'; controls = @('Sessions.Heading', 'Sessions.NewTitle', 'Sessions.NewConversation', 'Sessions.NewWorkspace', 'Sessions.Create', 'Sessions.Rename', 'Sessions.List', 'Sessions.Status', 'Sessions.ExportJsonPreview', 'Sessions.ExportMarkdownPreview', 'Sessions.ExportPreview') },
                   @{ tab = 'Tab.AgentLab'; controls = @('Auth.SignIn', 'AgentLab.Prompt', 'Auth.Status') },
-                  @{ tab = 'Tab.AutomationAgents'; controls = @('Accessibility.Status', 'Trace.Start', 'Trace.Stop', 'Trace.Read', 'Trace.Export', 'Trace.Status', 'Trace.Output', 'Control.Streams', 'Control.Refresh', 'Control.Preview', 'Control.Confirm', 'Control.Status') }
+                  @{ tab = 'Tab.Settings'; controls = @('Settings.Appearance', 'Accessibility.Status', 'Accessibility.ScaleUp', 'Accessibility.ReducedMotion') },
+                  @{ tab = 'Tab.AutomationAgents'; controls = @('Trace.Start', 'Trace.Stop', 'Trace.Read', 'Trace.Export', 'Trace.Status', 'Trace.Output', 'Control.Streams', 'Control.Refresh', 'Control.Preview', 'Control.Confirm', 'Control.Status') }
                 )) {
                   $tab = Require-SemanticControl $area.tab
-                  $selection = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-                  $selection.Select()
+                  $selection = $null
                   $selected = $false
-                  $selectionDeadline = (Get-Date).AddSeconds(12)
-                  do {
-                    # Reacquire the element and pattern while Avalonia's UIA
-                    # provider publishes the selection change asynchronously.
-                    $tab = Require-SemanticControl $area.tab
+                  if ($area.tab -eq 'Tab.Sessions') {
+                    # Session review is now an action inside Workspace, not a competing root tab.
+                    $tab.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    $null = Require-SemanticControl 'Sessions.Heading' -timeoutSeconds 15
+                    $selected = $true
+                  } else {
                     $selection = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-                    if ($selection.Current.IsSelected) {
-                      $selected = $true
-                      break
-                    }
-                    Start-Sleep -Milliseconds 100
-                  } while ((Get-Date) -lt $selectionDeadline)
+                    $selection.Select()
+                    $selected = $false
+                    $selectionDeadline = (Get-Date).AddSeconds(12)
+                    do {
+                      # Reacquire the element and pattern while Avalonia's UIA
+                      # provider publishes the selection change asynchronously.
+                      $tab = Require-SemanticControl $area.tab
+                      $selection = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+                      if ($selection.Current.IsSelected) {
+                        $selected = $true
+                        break
+                      }
+                      Start-Sleep -Milliseconds 100
+                    } while ((Get-Date) -lt $selectionDeadline)
+                  }
                   if (-not $selected) {
                     # Reacquire and revalidate the declared process root for
                     # diagnostics; a remounted window must not leave a stale root.

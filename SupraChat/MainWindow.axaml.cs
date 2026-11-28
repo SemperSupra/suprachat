@@ -61,23 +61,30 @@ public partial class MainWindow : Window
         };
         public PairedWorkspaceSettings Settings { get; set; } = settings;
         public bool FocusTerminalWhenCompact { get; set; }
+        public Action? DraftReviewHandler { get; set; }
+        public Action<TerminalFocusRequest>? FocusRegionHandler { get; set; }
     }
 
-    public MainWindow()
+    public MainWindow() : this(previewMode: false) { }
+
+    internal MainWindow(bool previewMode)
     {
+        _previewMode = previewMode;
         _responses = new ResponsesClient(_trace.Binding, _trace.Controls);
         _core = new SupraChatCore(responses: _responses);
         InitializeComponent();
-        var shortcutModifier = OperatingSystem.IsMacOS() ? "Command+Option" : "Ctrl+Alt";
+        InitializeExperience();
+        InitializeApplicationLifetime();
+        var shortcutModifier = OperatingSystem.IsMacOS() ? "Command" : "Control";
         AutomationProperties.SetAcceleratorKey(ChatPaneFocusButton, $"{shortcutModifier}+1");
-        AutomationProperties.SetAcceleratorKey(TerminalPaneFocusButton, $"{shortcutModifier}+2");
+        AutomationProperties.SetAcceleratorKey(TerminalPaneFocusButton, "F6");
         ChatSessionTabs.SelectionChanged += (_, args) =>
         {
             if (ReferenceEquals(args.Source, ChatSessionTabs) &&
                 _pairedChatSessions.FirstOrDefault(session => ReferenceEquals(session.Tab, ChatSessionTabs.SelectedItem)) is { } selectedSession)
                 SelectChatSession(selectedSession);
         };
-        var layout = PairedWorkspaceLayout.Load();
+        var layout = _previewMode ? new PairedWorkspaceLayout(null, new()) : PairedWorkspaceLayout.Load();
         var saved = layout.Workspaces.Count > 0 ? layout.Workspaces : new() { NewWorkspaceSettings() };
         for (var index = 0; index < saved.Count; index++)
             AddChatSession(index == 0 ? InitialChatView : CreateWorkspaceWebView(), saved[index]);
@@ -88,7 +95,10 @@ public partial class MainWindow : Window
         RootTabs.SelectionChanged += (_, args) =>
         {
             if (ReferenceEquals(args.Source, RootTabs))
+            {
+                _paneFocusRequest++;
                 UpdateChatTerminalDock();
+            }
         };
         void UpdatePaneSize()
         {
@@ -110,18 +120,23 @@ public partial class MainWindow : Window
             }
             UpdatePaneSize();
         };
-        if (OperatingSystem.IsWindows())
+        if (!_previewMode && OperatingSystem.IsWindows())
             _nativeMetadataOwnerLifetime = NativeReviewOwnerLifetime.Attach(this, () => _nativeMetadataWindow as NativeMetadataReviewWindow);
         ShowTrace("status");
         LoadCapabilityCatalog();
         var initialTab = Environment.GetEnvironmentVariable("SUPRACHAT_INITIAL_TAB");
         if (string.Equals(initialTab, "Sessions", StringComparison.OrdinalIgnoreCase))
-            RootTabs.SelectedItem = SessionsTab;
+            OpenDraftReview();
         else if (string.Equals(initialTab, "3", StringComparison.OrdinalIgnoreCase))
             RootTabs.SelectedIndex = 3;
         UpdateChatTerminalDock();
         Opened += async (_, _) =>
         {
+            if (_previewMode)
+            {
+                ApplyAccessibilityPreferences();
+                return;
+            }
             var operation = DogfoodObservability.BeginOperation("ui-open");
             await DogfoodObservability.RecordOperationAsync("ui", "window-opened", "start", operation);
             InitializeDesktopIntegration();
@@ -140,7 +155,7 @@ public partial class MainWindow : Window
                 });
         };
         ScalingChanged += (_, _) => RefreshAccessibilityStatus();
-        _ = InitializeAgentLabAsync();
+        if (!_previewMode) _ = InitializeAgentLabAsync();
     }
 
     private void ChatTerminalToggle_Click(object? sender, RoutedEventArgs e)
@@ -168,7 +183,7 @@ public partial class MainWindow : Window
         session.FocusTerminalWhenCompact = terminal;
         if (terminal)
             ChatTerminalToggle.IsChecked = true;
-        RootTabs.SelectedIndex = 0;
+        ShowWorkspaceContent();
         UpdateChatTerminalDock();
         var request = ++_paneFocusRequest;
         Dispatcher.UIThread.Post(() =>
@@ -215,58 +230,7 @@ public partial class MainWindow : Window
         var session = AddChatSession(CreateWorkspaceWebView(), NewWorkspaceSettings());
         ChatSessionTabs.SelectedItem = session.Tab;
         SelectChatSession(session);
-        SaveWorkspaceLayout();
-    }
-
-    private async void CloseWorkspace_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_activeChatSession is not { } closing || _pairedChatSessions.Count < 2)
-            return;
-
-        var confirm = new Button { Content = "Close workspace" };
-        var cancel = new Button { Content = "Cancel", IsDefault = true, IsCancel = true };
-        var dialog = new Window
-        {
-            Title = $"Close {closing.Settings.Name}?",
-            Width = 480,
-            SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = new StackPanel
-            {
-                Margin = new Avalonia.Thickness(20), Spacing = 12,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "The terminal will stop and local drafts and scrollback for this workspace will be cleared. Your ChatGPT conversations will stay in ChatGPT.",
-                        TextWrapping = Avalonia.Media.TextWrapping.Wrap
-                    },
-                    new StackPanel
-                    {
-                        Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8,
-                        Children = { cancel, confirm }
-                    }
-                }
-            }
-        };
-        cancel.Click += (_, _) => dialog.Close(false);
-        confirm.Click += (_, _) => dialog.Close(true);
-        if (!await dialog.ShowDialog<bool>(this))
-            return;
-
-        var index = _pairedChatSessions.IndexOf(closing);
-        var next = _pairedChatSessions[index == _pairedChatSessions.Count - 1 ? index - 1 : index + 1];
-        ChatSessionTabs.SelectedItem = next.Tab;
-        SelectChatSession(next);
-        closing.Workbench.DraftReviewRequested -= OpenDraftReview;
-        closing.Workbench.CloseTerminal();
-        closing.WebView.NavigationCompleted -= ChatView_NavigationCompleted;
-        closing.WebView.EnvironmentRequested -= ChatView_EnvironmentRequested;
-        ChatWebViews.Children.Remove(closing.WebView);
-        ChatTerminalHost.Children.Remove(closing.TerminalDock);
-        _pairedChatSessions.Remove(closing);
-        ChatSessionTabs.Items.Remove(closing.Tab);
-        CloseWorkspaceButton.IsEnabled = _pairedChatSessions.Count > 1;
+        ShowWorkspaceContent();
         SaveWorkspaceLayout();
     }
 
@@ -284,16 +248,38 @@ public partial class MainWindow : Window
     private PairedChatSession AddChatSession(NativeWebView webView, PairedWorkspaceSettings settings)
     {
         var tab = new TabStripItem { Content = settings.Name };
-        var workbench = new WorkbenchView();
+        var workbench = new WorkbenchView(enableNativeTerminal: !_previewMode);
         workbench.ApplyTerminalSettings(settings);
-        workbench.DraftReviewRequested += OpenDraftReview;
         var session = new PairedChatSession(webView, workbench, tab, settings);
+        session.DraftReviewHandler = () =>
+        {
+            if (ReferenceEquals(_activeChatSession, session)) OpenDraftReview();
+        };
+        session.FocusRegionHandler = request =>
+        {
+            if (ReferenceEquals(_activeChatSession, session))
+                MoveFocusRegion(request == TerminalFocusRequest.PreviousRegion, fromTerminal: true);
+        };
+        workbench.DraftReviewRequested += session.DraftReviewHandler;
+        workbench.FocusRegionRequested += session.FocusRegionHandler;
+        workbench.ApplyAccessibilityPreferences(_accessibilityPreferences);
+        workbench.GotFocus += (_, _) =>
+        {
+            if (ReferenceEquals(_activeChatSession, session) && !_draftReviewVisible)
+                session.FocusTerminalWhenCompact = true;
+        };
+        webView.GotFocus += (_, _) =>
+        {
+            if (ReferenceEquals(_activeChatSession, session)) session.FocusTerminalWhenCompact = false;
+        };
         _pairedChatSessions.Add(session);
         ChatTerminalHost.Children.Add(session.TerminalDock);
+        workbench.MoveTerminalTo(session.TerminalDock);
         AutomationProperties.SetAutomationId(tab, $"ChatGPT.Session.{settings.Id:N}");
         ChatSessionTabs.Items.Add(tab);
         CloseWorkspaceButton.IsEnabled = _pairedChatSessions.Count > 1;
-        webView.Source = PairedWorkspaceLayout.ProjectAddress(settings.ProjectUrl) ?? new Uri("https://chatgpt.com/");
+        if (!_previewMode)
+            webView.Source = PairedWorkspaceLayout.ProjectAddress(settings.ProjectUrl) ?? new Uri("https://chatgpt.com/");
         return session;
     }
 
@@ -312,19 +298,49 @@ public partial class MainWindow : Window
 
         _activeChatSession = session;
         SessionWorkbenchHost.Content = session.Workbench;
-        session.WebView.IsVisible = true;
+        session.WebView.IsVisible = !_previewMode;
         ChatTerminalToggle.IsChecked = session.Settings.ShowTerminal;
         PinnedProjectButton.IsVisible = PairedWorkspaceLayout.ProjectAddress(session.Settings.ProjectUrl) is not null;
         UpdateChatTerminalDock(captureBeforeChanging: false);
         UpdatePlanIndicatorFromUri(session.WebView.Source);
     }
 
-    private void ChatDraftReview_Click(object? sender, RoutedEventArgs e) => OpenDraftReview();
+    private void ChatDraftReview_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_draftReviewVisible) ShowWorkspaceContent();
+        else OpenDraftReview();
+    }
 
     private void OpenDraftReview()
     {
-        RootTabs.SelectedItem = SessionsTab;
-        Dispatcher.UIThread.Post(SessionWorkbench.FocusDraftInput);
+        if (_activeChatSession is not { } session) return;
+        CaptureWorkspaceLayout(session);
+        _draftReviewVisible = true;
+        RootTabs.SelectedItem = WorkspaceTab;
+        SessionWorkbenchHost.IsVisible = true;
+        ChatTerminalGrid.IsVisible = false;
+        SessionReviewButton.Content = "Back to chat & terminal";
+        AutomationProperties.SetName(SessionReviewButton, "Back to chat and terminal");
+        UpdateChatTerminalDock(captureBeforeChanging: false);
+        var request = ++_paneFocusRequest;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (request == _paneFocusRequest && ReferenceEquals(_activeChatSession, session) &&
+                _draftReviewVisible && ReferenceEquals(RootTabs.SelectedItem, WorkspaceTab))
+                session.Workbench.FocusDraftInput();
+        });
+    }
+
+    private void ShowWorkspaceContent()
+    {
+        _paneFocusRequest++;
+        _draftReviewVisible = false;
+        RootTabs.SelectedItem = WorkspaceTab;
+        SessionWorkbenchHost.IsVisible = false;
+        ChatTerminalGrid.IsVisible = true;
+        SessionReviewButton.Content = "Session drafts";
+        AutomationProperties.SetName(SessionReviewButton, "Session drafts");
+        UpdateChatTerminalDock(captureBeforeChanging: false);
     }
 
     private void CaptureWorkspaceLayout(PairedChatSession session)
@@ -349,8 +365,9 @@ public partial class MainWindow : Window
         };
     }
 
-    private void SaveWorkspaceLayout()
+    private bool SaveWorkspaceLayout()
     {
+        if (_previewMode) return true;
         if (_activeChatSession is { } active)
             CaptureWorkspaceLayout(active);
         try
@@ -358,10 +375,12 @@ public partial class MainWindow : Window
             new PairedWorkspaceLayout(_activeChatSession?.Settings.Id,
                 _pairedChatSessions.Select(session => session.Settings).ToList()).Save();
             WorkspaceStatus.Text = string.Empty;
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            WorkspaceStatus.Text = "Could not save workspace settings.";
+            WorkspaceStatus.Text = "Workspace changes are in memory but could not be saved. Check storage access and try again.";
+            return false;
         }
     }
 
@@ -369,159 +388,6 @@ public partial class MainWindow : Window
     {
         if (PairedWorkspaceLayout.ProjectAddress(_activeChatSession?.Settings.ProjectUrl) is { } address)
             ChatView.Navigate(address);
-    }
-
-    private async void WorkspaceSettings_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_activeChatSession is not { } session)
-            return;
-
-        var name = new TextBox { Text = session.Settings.Name, MaxLength = 80 };
-        var project = new TextBox { Text = session.Settings.ProjectUrl };
-        var issue = new TextBox { Text = session.Settings.DurableIssue, MaxLength = 250 };
-        var directory = new TextBox { Text = session.Settings.StartupDirectory };
-        var environment = new TextBox
-        {
-            AcceptsReturn = true, MinHeight = 78,
-            Text = string.Join(Environment.NewLine,
-                session.Settings.EnvironmentOverrides?.Select(pair => $"{pair.Key}={pair.Value}") ?? [])
-        };
-        var feedback = new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
-        var save = new Button { Content = "Save", IsDefault = true };
-        var cancel = new Button { Content = "Cancel", IsCancel = true };
-        var form = new StackPanel { Margin = new Avalonia.Thickness(20), Spacing = 8 };
-        foreach (var (label, input) in new[]
-        {
-            ("Workspace name", name), ("ChatGPT project link (optional)", project),
-            ("DLE issue link or owner/repo#number (optional)", issue),
-            ("Terminal startup directory (optional)", directory),
-            ("Environment overrides, one NAME=value per line (no secrets)", environment)
-        })
-        {
-            AutomationProperties.SetName(input, label);
-            form.Children.Add(new TextBlock { Text = label });
-            form.Children.Add(input);
-        }
-        form.Children.Add(feedback);
-        form.Children.Add(new StackPanel
-        {
-            Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8,
-            Children = { save, cancel }
-        });
-        var dialog = new Window
-        {
-            Title = "Workspace settings", Width = 560, SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = form
-        };
-        cancel.Click += (_, _) => dialog.Close();
-        save.Click += (_, _) =>
-        {
-            var title = name.Text?.Trim();
-            var projectText = project.Text?.Trim();
-            var projectAddress = PairedWorkspaceLayout.ProjectAddress(projectText);
-            var issueLocator = PairedWorkspaceLayout.IssueLocator(issue.Text);
-            var startup = directory.Text?.Trim();
-            if (string.IsNullOrWhiteSpace(title))
-            {
-                feedback.Text = "Enter a workspace name.";
-                return;
-            }
-            if (!string.IsNullOrEmpty(projectText) && projectAddress is null)
-            {
-                feedback.Text = "Paste the project homepage link from ChatGPT.";
-                return;
-            }
-            if (!string.IsNullOrWhiteSpace(issue.Text) && issueLocator is null)
-            {
-                feedback.Text = "Enter a GitHub issue link or owner/repo#number.";
-                return;
-            }
-            if (!string.IsNullOrEmpty(startup) && (!Path.IsPathFullyQualified(startup) || !Directory.Exists(startup)))
-            {
-                feedback.Text = "Enter an existing absolute directory.";
-                return;
-            }
-
-            var variables = new Dictionary<string, string>(
-                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            foreach (var line in (environment.Text ?? string.Empty).Split('\n'))
-            {
-                if (string.IsNullOrWhiteSpace(line))
-                    continue;
-                var separator = line.IndexOf('=');
-                var key = separator > 0 ? line[..separator].Trim() : string.Empty;
-                if (!System.Text.RegularExpressions.Regex.IsMatch(key, @"^[A-Za-z_][A-Za-z0-9_]*$") ||
-                    !variables.TryAdd(key, line[(separator + 1)..].TrimEnd('\r')))
-                {
-                    feedback.Text = "Use one NAME=value per line, with unique variable names.";
-                    return;
-                }
-                if (TerminalTransferBridge.ContainsSensitiveTokens(line))
-                {
-                    feedback.Text = "Remove credential-like values before saving.";
-                    return;
-                }
-            }
-
-            session.Settings = session.Settings with
-            {
-                Name = title, ProjectUrl = projectAddress?.AbsoluteUri,
-                StartupDirectory = string.IsNullOrEmpty(startup) ? null : startup,
-                EnvironmentOverrides = variables,
-                DurableIssue = issueLocator
-            };
-            session.Tab.Content = title;
-            session.Workbench.ApplyTerminalSettings(session.Settings);
-            PinnedProjectButton.IsVisible = projectAddress is not null;
-            SaveWorkspaceLayout();
-            dialog.Close();
-        };
-        await dialog.ShowDialog(this);
-    }
-
-    private async void ResumeFromDle_Click(object? sender, RoutedEventArgs e)
-    {
-        var locator = PairedWorkspaceLayout.IssueLocator(_activeChatSession?.Settings.DurableIssue);
-        if (locator is null)
-        {
-            WorkspaceStatus.Text = "Set a DLE issue in Workspace settings first.";
-            return;
-        }
-
-        var prompt = $"Resume {locator}.";
-        var copy = new Button { Content = "Copy prompt" };
-        var close = new Button { Content = "Cancel", IsDefault = true, IsCancel = true };
-        var preview = new TextBox { Text = prompt, IsReadOnly = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
-        AutomationProperties.SetName(preview, "Resume prompt");
-        var feedback = new TextBlock { Text = "Copy the prompt, then paste it into the intended actor." };
-        var dialog = new Window
-        {
-            Title = "Resume from DLE", Width = 540, SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = new StackPanel
-            {
-                Margin = new Avalonia.Thickness(20), Spacing = 10,
-                Children = { preview, feedback, new StackPanel
-                {
-                    Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8,
-                    Children = { copy, close }
-                } }
-            }
-        };
-        close.Click += (_, _) => dialog.Close();
-        copy.Click += async (_, _) =>
-        {
-            var clipboard = dialog.Clipboard;
-            if (clipboard is null)
-                feedback.Text = "Clipboard unavailable. Select and copy the prompt manually.";
-            else
-            {
-                await clipboard.SetTextAsync(prompt);
-                dialog.Close();
-                WorkspaceStatus.Text = "Resume prompt copied.";
-            }
-        };
-        await dialog.ShowDialog(this);
     }
 
     private void UpdateChatTerminalDock(bool captureBeforeChanging = true)
@@ -537,21 +403,14 @@ public partial class MainWindow : Window
         var sideBySide = layout == WorkspacePaneLayout.SideBySide;
         var terminalOnly = layout == WorkspacePaneLayout.TerminalOnly;
         var showTerminal = HasSplit || terminalOnly;
-        if (showTerminal && session.TerminalDock.Content is null)
-            session.Workbench.MoveTerminalTo(session.TerminalDock);
-        else if (ReferenceEquals(RootTabs.SelectedItem, SessionsTab) && session.TerminalDock.Content is not null)
-        {
-            session.TerminalDock.Content = null;
-            session.Workbench.MoveTerminalTo(null);
-        }
 
         var fraction = Math.Clamp(stacked ? session.Settings.StackedChatFraction : session.Settings.ChatFraction, 0.1, 0.9);
         var columns = ChatTerminalGrid.ColumnDefinitions;
         var rows = ChatTerminalGrid.RowDefinitions;
         columns[0].MinWidth = sideBySide ? WorkspacePaneSizing.ChatWidth : 0;
-        columns[2].MinWidth = sideBySide ? WorkspacePaneSizing.TerminalWidth : 0;
+        columns[2].MinWidth = sideBySide ? session.Workbench.MinimumTerminalWidth : 0;
         rows[0].MinHeight = stacked ? WorkspacePaneSizing.ChatHeight(_chatNavigationHeight) : 0;
-        rows[2].MinHeight = stacked ? WorkspacePaneSizing.TerminalHeight : 0;
+        rows[2].MinHeight = stacked ? session.Workbench.MinimumTerminalHeight : 0;
         columns[0].Width = new GridLength(sideBySide ? fraction : 1, GridUnitType.Star);
         columns[1].Width = new GridLength(sideBySide ? WorkspacePaneSizing.Divider : 0);
         columns[2].Width = sideBySide ? new GridLength(1 - fraction, GridUnitType.Star) : new GridLength(0);
@@ -571,10 +430,9 @@ public partial class MainWindow : Window
         ChatTerminalHost.IsVisible = showTerminal;
         ChatPaneHost.IsVisible = !terminalOnly;
         ChatTerminalDivider.IsVisible = HasSplit;
-        PaneSizeMenu.IsEnabled = HasSplit;
-        ChatTerminalToggle.Content = ChatTerminalToggle.IsChecked != true
-            ? "Show terminal"
-            : showTerminal ? "Hide terminal" : "Turn split off";
+        PaneSizeMenu.IsEnabled = true;
+        PaneShareSlider.IsEnabled = MoreChatSpaceButton.IsEnabled = MoreTerminalSpaceButton.IsEnabled = HasSplit;
+        AutomationProperties.SetName(ChatTerminalToggle, "Show terminal beside chat");
         RefreshSplitControls(session);
     }
 
@@ -593,132 +451,36 @@ public partial class MainWindow : Window
                 WorkspacePaneLayout.Stacked => "Stacked to fit",
                 _ => ChatTerminalToggle.IsChecked == true ? "One pane to fit" : "Split panes"
             };
-        AutomationProperties.SetName(SplitOrientationButton, SplitOrientationLabel.Text);
+        AutomationProperties.SetName(SplitOrientationButton, canChangeOrientation ? stacked ? "Show panes side by side" : "Stack panes vertically" : SplitOrientationLabel.Text);
+        ToolTip.SetTip(SplitOrientationButton, AutomationProperties.GetName(SplitOrientationButton));
+        UpdatePaneShareSemantics();
     }
 
     private bool HasSplit => _renderedPaneLayout is WorkspacePaneLayout.SideBySide or WorkspacePaneLayout.Stacked;
 
     private WorkspacePaneLayout ChoosePaneLayout(PairedChatSession workspace, bool? preferStacked = null) =>
         WorkspacePaneSizing.Choose(ChatTerminalGrid.Bounds.Width, ChatTerminalGrid.Bounds.Height, _chatNavigationHeight,
-            RootTabs.SelectedIndex == 0 && ChatTerminalToggle.IsChecked == true,
-            preferStacked ?? workspace.Settings.StackPanes, workspace.FocusTerminalWhenCompact);
-
-    private void MainWindow_KeyDown(object? sender, KeyEventArgs e)
-    {
-        var primaryModifier = OperatingSystem.IsMacOS()
-            ? KeyModifiers.Meta
-            : KeyModifiers.Control;
-
-        if ((e.KeyModifiers & primaryModifier) != primaryModifier)
-            return;
-
-        if ((e.KeyModifiers & KeyModifiers.Alt) != 0 && e.Key is Key.D1 or Key.D2 or Key.D3)
-        {
-            if (e.Key == Key.D3)
-                OpenDraftReview();
-            else
-                FocusWorkspacePane(terminal: e.Key == Key.D2);
-            e.Handled = true;
-            return;
-        }
-
-        switch (e.Key)
-        {
-            case Key.D1:
-                FocusWorkspacePane(terminal: false);
-                e.Handled = true;
-                break;
-            case Key.D2:
-                RootTabs.SelectedIndex = 1;
-                PromptBox.Focus();
-                e.Handled = true;
-                break;
-            case Key.D3:
-                RootTabs.SelectedIndex = 2;
-                e.Handled = true;
-                break;
-            case Key.D4:
-                RootTabs.SelectedIndex = 3;
-                e.Handled = true;
-                break;
-            case Key.D5:
-                RootTabs.SelectedItem = SessionsTab;
-                e.Handled = true;
-                break;
-            case Key.L:
-                RootTabs.SelectedIndex = 1;
-                PromptBox.Focus();
-                e.Handled = true;
-                break;
-            case Key.OemPlus:
-            case Key.Add:
-                _ = ChangeAccessibilityScaleAsync(AccessibilityPreferencesStore.ScaleStep);
-                e.Handled = true;
-                break;
-            case Key.OemMinus:
-            case Key.Subtract:
-                _ = ChangeAccessibilityScaleAsync(-AccessibilityPreferencesStore.ScaleStep);
-                e.Handled = true;
-                break;
-            case Key.D0:
-            case Key.NumPad0:
-                _ = SaveAccessibilityPreferencesAsync(1.0, _accessibilityPreferences.ReducedMotion);
-                e.Handled = true;
-                break;
-        }
-    }
-
-    private async Task LoadAccessibilityPreferencesAsync()
-    {
-        _accessibilityPreferences = await AccessibilityPreferencesStore.LoadAsync();
-        ApplyAccessibilityPreferences();
-    }
-
-    private async Task SaveAccessibilityPreferencesAsync(double scale, bool reducedMotion)
-    {
-        _accessibilityPreferences = await AccessibilityPreferencesStore.SaveAsync(scale, reducedMotion);
-        ApplyAccessibilityPreferences();
-    }
-
-    private void ApplyAccessibilityPreferences()
-    {
-        FontSize = 14 * _accessibilityPreferences.InterfaceScale;
-        ReducedMotionBox.IsChecked = _accessibilityPreferences.ReducedMotion;
-        AccessibilityPreferencesStatus.Text =
-            $"Interface scale {_accessibilityPreferences.InterfaceScale * 100:0}% · " +
-            $"reduced motion {(_accessibilityPreferences.ReducedMotion ? "on" : "off")} · " +
-            $"keyboard {AccessibilityContract.PrimaryModifierName}++/-/0";
-        RefreshAccessibilityStatus();
-    }
-
-    private async Task ChangeAccessibilityScaleAsync(double delta) =>
-        await SaveAccessibilityPreferencesAsync(
-            _accessibilityPreferences.InterfaceScale + delta,
-            _accessibilityPreferences.ReducedMotion);
-
-    private async void AccessibilityScaleDown_Click(object? sender, RoutedEventArgs e) =>
-        await ChangeAccessibilityScaleAsync(-AccessibilityPreferencesStore.ScaleStep);
-
-    private async void AccessibilityScaleReset_Click(object? sender, RoutedEventArgs e) =>
-        await SaveAccessibilityPreferencesAsync(1.0, _accessibilityPreferences.ReducedMotion);
-
-    private async void AccessibilityScaleUp_Click(object? sender, RoutedEventArgs e) =>
-        await ChangeAccessibilityScaleAsync(AccessibilityPreferencesStore.ScaleStep);
-
-    private async void ReducedMotionBox_Click(object? sender, RoutedEventArgs e) =>
-        await SaveAccessibilityPreferencesAsync(
-            _accessibilityPreferences.InterfaceScale,
-            ReducedMotionBox.IsChecked == true);
+            RootTabs.SelectedIndex == 0 && !_draftReviewVisible && ChatTerminalToggle.IsChecked == true,
+            preferStacked ?? workspace.Settings.StackPanes, workspace.FocusTerminalWhenCompact,
+            workspace.Workbench.MinimumTerminalWidth, workspace.Workbench.MinimumTerminalHeight);
 
     private void InitializeDesktopIntegration()
     {
-        if (!OperatingSystem.IsWindows() || _windowsCompanionHotkey is not null)
+        if (_previewMode || !OperatingSystem.IsWindows()) return;
+        if (!_accessibilityPreferences.CompanionShortcut)
+        {
+            _windowsCompanionHotkey?.Dispose();
+            _windowsCompanionHotkey = null;
             return;
-
-        _windowsCompanionHotkey = new WindowsCompanionHotkey(this);
-        var registered = _windowsCompanionHotkey.TryRegister();
-        if (!registered)
-            AuthStatus.Text = $"Windows companion shortcut {WindowsCompanionHotkey.ShortcutDescription} is unavailable; another application may own it.";
+        }
+        if (_windowsCompanionHotkey is not null) return;
+        var hotkey = new WindowsCompanionHotkey(this);
+        if (hotkey.TryRegister()) _windowsCompanionHotkey = hotkey;
+        else
+        {
+            hotkey.Dispose();
+            AccessibilityPreferencesStatus.Text += " The optional Alt+Space shortcut is unavailable; another application may own it.";
+        }
     }
 
     private async void RefreshMachineSurface_Click(object? sender, RoutedEventArgs e) =>
@@ -726,14 +488,9 @@ public partial class MainWindow : Window
 
     private void RefreshAccessibilityStatus()
     {
-        var accessibility = AccessibilityContract.Describe();
         AccessibilityStatus.Text =
-            $"screen-reader-semantics={(accessibility.Human.ScreenReaderSemantics ? "ready" : "unavailable")} · " +
-            $"keyboard={(accessibility.Human.KeyboardOnly ? "ready" : "unavailable")} · " +
-            $"system-theme/high-contrast={(accessibility.Human.HighContrastFollowsPlatform ? "follow-platform" : "custom")} · " +
-            $"render-scale={RenderScaling:0.##} · interface-scale={_accessibilityPreferences.InterfaceScale:0.0} · " +
-            $"reduced-motion={(_accessibilityPreferences.ReducedMotion ? "on" : "off")} · " +
-            $"shortcuts={string.Join(",", accessibility.Human.Shortcuts)}";
+            "Native controls expose labels, roles and keyboard actions. Screen-reader, high-contrast and embedded-view behavior still require verification on your operating system. " +
+            $"Display scaling {RenderScaling * 100:0}%; native text size {_accessibilityPreferences.InterfaceScale * 100:0}%.";
     }
 
     private async Task RefreshMachineSurfaceAsync()
@@ -749,8 +506,8 @@ public partial class MainWindow : Window
         MachineExecutablePathBox.Text = automationPath;
         MachineStatus.Text =
             $"platform={PlatformLabel()} · " +
-            $"automation={(File.Exists(automationPath) ? "ready" : "not-packaged")} · " +
-            $"agent-stdio={(File.Exists(automationPath) ? "ready" : "not-packaged")} · " +
+            $"automation={(File.Exists(automationPath) ? "packaged" : "not-packaged")} · " +
+            $"agent-stdio={(File.Exists(automationPath) ? "packaged" : "not-packaged")} · " +
             $"codex={(Path.IsPathRooted(codexPath) && File.Exists(codexPath) ? "bundled" : "PATH-fallback")} · " +
             $"screen-capture={(screenCapture.Implemented ? screenCapture.Adapter : "unavailable")} · " +
             $"authorization={(credential is null ? "required" : credential.HasPlanUsage ? "plan-ready" : "identity-only")}";
@@ -979,18 +736,18 @@ public partial class MainWindow : Window
 
         if (isWork)
         {
-            UpdatePlanIndicator(isWorkPlan: true, "Work Workspace (Approval Required)");
+            UpdatePlanIndicator(isWorkPlan: true, "Work · unverified");
         }
         else if (!_isExplicitWorkPlanSelected)
         {
-            UpdatePlanIndicator(isWorkPlan: false, "Personal mode · subscription unverified");
+            UpdatePlanIndicator(isWorkPlan: false, "Personal · unverified");
         }
     }
 
     private void UpdatePlanIndicator(bool isWorkPlan, string label)
     {
         EntitlementPillText.Text = label;
-        if (this.FindResource(isWorkPlan ? "IconWarning" : "IconCheck") is Avalonia.Media.Geometry geom)
+        if (this.FindResource("IconInfo") is Avalonia.Media.Geometry geom)
         {
             EntitlementIcon.Data = geom;
         }
@@ -1001,11 +758,11 @@ public partial class MainWindow : Window
         _isExplicitWorkPlanSelected = !_isExplicitWorkPlanSelected;
         if (_isExplicitWorkPlanSelected)
         {
-            UpdatePlanIndicator(isWorkPlan: true, "Work Plan (Operator Confirmed)");
+            UpdatePlanIndicator(isWorkPlan: true, "Work · unverified");
         }
         else
         {
-            UpdatePlanIndicator(isWorkPlan: false, "Personal mode · subscription unverified");
+            UpdatePlanIndicator(isWorkPlan: false, "Personal · unverified");
         }
     }
 
@@ -1604,13 +1361,16 @@ public partial class MainWindow : Window
             await EnsureCredentialAsync();
             await StopResponsesWebSocketAsync();
 
-            _responsesWebSocket = await ResponsesWebSocketClient.ConnectAsync(_credential!.AccessToken, trace: _trace.Binding, controls: _trace.Controls);
-            _responsesWebSocketCts = new CancellationTokenSource();
-            var socket = _responsesWebSocket;
-            var cancellationToken = _responsesWebSocketCts.Token;
-            _responsesWebSocketMonitorTask = Task.Run(
-                () => MonitorResponsesWebSocketAsync(socket, cancellationToken),
-                cancellationToken);
+            await TrackOwnedServiceStartAsync("Responses connection",
+                () => ResponsesWebSocketClient.ConnectAsync(_credential!.AccessToken, trace: _trace.Binding, controls: _trace.Controls),
+                socket =>
+                {
+                    _responsesWebSocket = socket;
+                    _responsesWebSocketCts = new CancellationTokenSource();
+                    var cancellationToken = _responsesWebSocketCts.Token;
+                    _responsesWebSocketMonitorTask = Task.Run(
+                        () => MonitorResponsesWebSocketAsync(socket, cancellationToken), cancellationToken);
+                }, socket => socket.DisposeAsync());
 
             AuthStatus.Text = "Responses WebSocket connected to the authenticated plan-sharing endpoint.";
         }
@@ -1636,16 +1396,22 @@ public partial class MainWindow : Window
 
             if (_responsesWebSocket is not { IsConnected: true })
             {
-                _responsesWebSocket = await ResponsesWebSocketClient.ConnectAsync(_credential!.AccessToken, trace: _trace.Binding, controls: _trace.Controls);
-                _responsesWebSocketCts = new CancellationTokenSource();
-                var socket = _responsesWebSocket;
-                var cancellationToken = _responsesWebSocketCts.Token;
-                _responsesWebSocketMonitorTask = Task.Run(
-                    () => MonitorResponsesWebSocketAsync(socket, cancellationToken),
-                    cancellationToken);
+                await TrackOwnedServiceStartAsync("Responses connection",
+                    () => ResponsesWebSocketClient.ConnectAsync(_credential!.AccessToken, trace: _trace.Binding, controls: _trace.Controls),
+                    socket =>
+                    {
+                        _responsesWebSocket = socket;
+                        _responsesWebSocketCts = new CancellationTokenSource();
+                        var cancellationToken = _responsesWebSocketCts.Token;
+                        _responsesWebSocketMonitorTask = Task.Run(
+                            () => MonitorResponsesWebSocketAsync(socket, cancellationToken), cancellationToken);
+                    }, socket => socket.DisposeAsync());
             }
 
-            await _responsesWebSocket.SendRawAsync(
+            ThrowIfApplicationClosing();
+            var activeSocket = _responsesWebSocket ??
+                throw new InvalidOperationException("The Responses connection is unavailable. Connect again before sending.");
+            await activeSocket.SendRawAsync(
                 ResponsesWebSocketEventBox.Text ?? "{}",
                 model.Slug);
             AuthStatus.Text = "Responses WebSocket event sent.";
@@ -2015,6 +1781,7 @@ public partial class MainWindow : Window
     {
         try
         {
+            ThrowIfApplicationClosing();
             var url = BrowserUrlBox.Text?.Trim();
             if (string.IsNullOrWhiteSpace(url))
                 throw new InvalidOperationException("Enter an absolute HTTP or HTTPS URL.");
@@ -2022,8 +1789,11 @@ public partial class MainWindow : Window
             await StopBrowserSessionAsync();
             BrowserSnapshotBox.Text = "Starting isolated browser…";
             var profile = Path.Combine(AppState.DirectoryPath, "browser-profile");
-            _browserSession = await BrowserSession.StartPersistentAsync(profile, headless: false);
-            var snapshot = await _browserSession.NavigateAndSnapshotAsync(url);
+            var browser = await TrackOwnedServiceStartAsync("browser",
+                () => BrowserSession.StartPersistentAsync(profile, headless: false),
+                session => _browserSession = session, session => session.DisposeAsync());
+            ThrowIfApplicationClosing();
+            var snapshot = await browser.NavigateAndSnapshotAsync(url);
             BrowserSnapshotBox.Text = JsonSerializer.Serialize(
                 snapshot,
                 new JsonSerializerOptions { WriteIndented = true });
@@ -2031,7 +1801,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            await StopBrowserSessionAsync();
+            if (!_applicationShutdownRequested) await StopBrowserSessionAsync();
             BrowserSnapshotBox.Text = ex.ToString();
             AuthStatus.Text = $"Clean-room browser start/inspect failed: {ex.Message}";
         }
@@ -2044,7 +1814,7 @@ public partial class MainWindow : Window
         AuthStatus.Text = "Clean-room browser stopped.";
     }
 
-    private async Task StopBrowserSessionAsync()
+    private async Task StopBrowserSessionCoreAsync()
     {
         if (_browserSession is null)
             return;
@@ -2154,6 +1924,7 @@ public partial class MainWindow : Window
 
     private async Task EnsureCredentialAsync(string? correlationId = null)
     {
+        ThrowIfApplicationClosing();
         var priorToken = _credential?.AccessToken;
         try
         {
@@ -2167,6 +1938,7 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("Use Continue with ChatGPT first.", ex);
         }
 
+        ThrowIfApplicationClosing();
         if (priorToken is not null &&
             !string.Equals(priorToken, _credential.AccessToken, StringComparison.Ordinal))
         {
@@ -2183,13 +1955,15 @@ public partial class MainWindow : Window
             return _codex;
 
         await StopCodexAsync();
-        _codex = await CodexAppServerClient.StartAsync(_credential!.AccessToken, trace: _trace.Binding, controls: _trace.Controls);
-
-        _codexEventsCts = new CancellationTokenSource();
-        _codexEvents = _codex.SubscribeEvents();
-        _codexMonitorTask = MonitorCodexAsync(_codexEvents, _codexEventsCts.Token);
-
-        return _codex;
+        return await TrackOwnedServiceStartAsync("agent connection",
+            () => CodexAppServerClient.StartAsync(_credential!.AccessToken, trace: _trace.Binding, controls: _trace.Controls),
+            client =>
+            {
+                _codex = client;
+                _codexEventsCts = new CancellationTokenSource();
+                _codexEvents = client.SubscribeEvents();
+                _codexMonitorTask = MonitorCodexAsync(_codexEvents, _codexEventsCts.Token);
+            }, client => client.DisposeAsync());
     }
 
     private async Task MonitorCodexAsync(
@@ -2250,7 +2024,7 @@ public partial class MainWindow : Window
         ResponsesWebSocketEventsBox.Text = next.Length <= 80000 ? next : next[^80000..];
     }
 
-    private async Task StopResponsesWebSocketAsync()
+    private async Task StopResponsesWebSocketCoreAsync()
     {
         var monitor = _responsesWebSocketMonitorTask;
         _responsesWebSocketMonitorTask = null;
@@ -2296,7 +2070,7 @@ public partial class MainWindow : Window
         ProtocolEventsBox.Text = next.Length <= 60000 ? next : next[^60000..];
     }
 
-    private async Task StopCodexAsync()
+    private async Task StopCodexCoreAsync()
     {
         var monitor = _codexMonitorTask;
         _codexMonitorTask = null;
@@ -2487,25 +2261,4 @@ public partial class MainWindow : Window
     private static string Short(string value) =>
         value.Length <= 12 ? value : value[..6] + "…" + value[^4..];
 
-    protected override void OnClosed(EventArgs e)
-    {
-        SaveWorkspaceLayout();
-        _nativeMetadataWindow?.Close();
-        foreach (var session in _pairedChatSessions)
-            session.Workbench.CloseTerminal();
-        _trace.Dispose();
-        try
-        {
-            _windowsCompanionHotkey?.Dispose();
-            _windowsCompanionHotkey = null;
-            StopBrowserSessionAsync().GetAwaiter().GetResult();
-            StopCodexAsync().GetAwaiter().GetResult();
-            StopResponsesWebSocketAsync().GetAwaiter().GetResult();
-        }
-        catch
-        {
-        }
-
-        base.OnClosed(e);
-    }
 }
