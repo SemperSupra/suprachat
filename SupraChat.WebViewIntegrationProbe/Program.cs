@@ -273,6 +273,7 @@ internal sealed class ProbeApp : Application
 
             Program.Phase("navigate-first-loopback-canary");
             await NavigateAsync(core, fixture.Uri("/suprachat-vm-fixture/first"), token);
+            Program.Phase("observe-first-gm-canary");
             try { await CanaryAsync(core, 1, token); }
             catch (TimeoutException)
             {

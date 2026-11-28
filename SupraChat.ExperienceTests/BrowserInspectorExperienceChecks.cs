@@ -191,8 +191,17 @@ internal static class BrowserInspectorExperienceChecks
             Flush();
         }
 
-        internal T Named<T>(string id) where T : Control => Inspector.GetVisualDescendants().OfType<T>()
-            .Single(control => AutomationProperties.GetAutomationId(control) == id);
+        internal T Named<T>(string id) where T : Control
+        {
+            // TabControl realizes only its selected content in the visual tree.
+            // Inspect the actual retained tab contents as well, so the privacy
+            // assertion checks a hidden reader rather than pretending it is visible.
+            var visual = Inspector.GetVisualDescendants().OfType<Control>().ToArray();
+            var tabContents = visual.OfType<TabControl>().SelectMany(tabs => tabs.Items.OfType<TabItem>())
+                .Select(tab => tab.Content).OfType<Control>();
+            return visual.Concat(tabContents).OfType<T>().Distinct()
+                .Single(control => AutomationProperties.GetAutomationId(control) == id);
+        }
 
         internal void IncludeText()
         {
