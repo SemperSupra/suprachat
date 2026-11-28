@@ -1,5 +1,6 @@
 using Microsoft.Playwright;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using SupraChat.Core;
 
@@ -36,6 +37,10 @@ internal static partial class Program
 
     public static async Task<int> Main(string[] args)
     {
+        // JSON/JSON-RPC is UTF-8 even when the Windows console's OEM code page differs.
+        // Set this before Console.In/Out are created so redirected agent input stays literal.
+        Console.InputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+        Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         try
         {
             if (args.Length == 0)

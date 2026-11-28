@@ -32,6 +32,7 @@ internal sealed class BrowserPageInspector : Window
     private readonly Button _review = new() { Content = "Review response for terminal" };
     private bool _busy;
     private bool _closed;
+    private bool _refreshPending;
 
     internal BrowserPageInspector(Guid workspace, string name, NativeWebView view, Window owner, double scale,
         Func<bool> ownerAlive, Func<string, Task<bool>> reviewPageText, Func<BrowserPromptDraft?> promptDraft)
@@ -84,7 +85,11 @@ internal sealed class BrowserPageInspector : Window
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Margin = new Thickness(14), RowSpacing = 10 };
         grid.Children.Add(header); Grid.SetRow(tabs, 1); grid.Children.Add(tabs); Content = grid;
         refresh.Click += async (_, _) => await RefreshAsync();
-        _includeText.IsCheckedChanged += async (_, _) => { ClearDisplayedContent(); await RefreshAsync(); };
+        _includeText.IsCheckedChanged += (_, _) =>
+        {
+            if (_includeText.IsChecked != true) _observation.RevokeTextCapture();
+            ClearDisplayedContent(); RequestRefresh();
+        };
         _follow.IsCheckedChanged += (_, _) => { if (_follow.IsChecked == true) _timer.Start(); else _timer.Stop(); };
         _stage.Click += async (_, _) => await StageAsync();
         _review.Click += async (_, _) => await ReviewResponseAsync();
@@ -114,6 +119,21 @@ internal sealed class BrowserPageInspector : Window
 
     private void ClearDisplayedContent()
     { _page.Text = _dom.Text = _drift.Text = string.Empty; _stage.IsEnabled = _review.IsEnabled = false; }
+
+    private void RequestRefresh()
+    {
+        if (_closed || !_ownerAlive()) return;
+        if (_busy) _refreshPending = true;
+        else _ = RefreshAsync();
+    }
+
+    private void FinishBusyOperation()
+    {
+        _busy = false;
+        if (!_refreshPending) return;
+        _refreshPending = false;
+        if (!_closed && _ownerAlive()) Dispatcher.UIThread.Post(RequestRefresh);
+    }
 
     private async Task RefreshAsync()
     {
@@ -155,7 +175,7 @@ internal sealed class BrowserPageInspector : Window
         { if (!_closed) { _follow.IsChecked = false; ClearDisplayedContent(); _observation.Detach(); _status.Text = "The page did not respond in time. Following is paused; refresh to observe it again."; } }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException or IOException)
         { if (!_closed) { ClearDisplayedContent(); _status.Text = "This page could not be observed. Open ChatGPT in this workspace and refresh the inspector."; } }
-        finally { _busy = false; }
+        finally { FinishBusyOperation(); }
     }
 
     private async Task StageAsync()
@@ -183,7 +203,7 @@ internal sealed class BrowserPageInspector : Window
         { if (!_closed) { _follow.IsChecked = false; _observation.Detach(); _status.Text = "Staging timed out and its effect is unverified. Inspect the page draft before any further action. No retry was made."; } }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         { if (!_closed) _status.Text = "Could not stage the draft. Refresh the observation and review the page."; }
-        finally { _busy = false; }
+        finally { FinishBusyOperation(); }
     }
 
     private async Task ReviewResponseAsync()

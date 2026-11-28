@@ -173,7 +173,7 @@ with tempfile.TemporaryDirectory(prefix="suprachat-audience-dx-") as temporary:
     require(cli(["browser-dom-snapshot", "--params", '{"url":"https://example.com"}'], 2)
             ["error"]["code"] == "INVALID_PARAMS", "A DOM fixture scope silently admitted an unrelated origin")
     integration_rpc = rpc([
-        {"jsonrpc": "2.0", "id": "runtime", "method": "terminal/runtime/read"},
+        {"jsonrpc": "2.0", "id": "runtime-ภาษาไทย-😀", "method": "terminal/runtime/read"},
         {"jsonrpc": "2.0", "id": "plan", "method": "terminal/launch/plan", "params": launch},
         {"jsonrpc": "2.0", "id": "bad-runtime", "method": "terminal/runtime/read", "params": {"unexpected": True}},
         {"jsonrpc": "2.0", "id": "bad-plan", "method": "terminal/launch/plan", "params": {"executable": sys.executable, "arguments": [4]}},
@@ -181,6 +181,7 @@ with tempfile.TemporaryDirectory(prefix="suprachat-audience-dx-") as temporary:
         {"jsonrpc": "2.0", "id": "no-dom-consent", "method": "browser/dom/stage", "params": {"text": "inert fixture"}},
         {"jsonrpc": "2.0", "id": "no-browser", "method": "browser/dom/read"},
     ])
+    require(integration_rpc[0]["id"] == "runtime-ภาษาไทย-😀", "JSON-RPC stdin did not decode literal UTF-8 independently of the OS console code page")
     require(integration_rpc[0]["result"]["backend"] == runtime["backend"]
             and integration_rpc[1]["result"]["launches_processes"] is False and not marker.exists(),
             "Agent launch planning diverged or executed a process")

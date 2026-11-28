@@ -66,6 +66,8 @@ In **Settings → Browser sessions**, enable Windows extensions and restart Supr
 
 Extension registration is not proof that content scripts, GM storage, interception, popup entry points or MCP work in a particular embedded runtime. The qualification fixture uses an owned loopback page and a matching userscript to test GM write/read persistence and a DOM marker. It must not substitute the older nonmatching CRUD canary for actual userscript execution. Tokens and synthetic browser profiles are disposable and excluded from public evidence.
 
+The [first native R57 qualification run](https://github.com/SemperSupra/suprachat/actions/runs/46168697119) verified registration, the upstream dashboard and ordinary canary creation, but did not observe the canary execute. The integration remains an opt-in candidate, not a qualified userscript runtime. The PR receipt records subsequent diagnostics and the exact tested version; a successful install message alone must not be presented as script-execution readiness.
+
 The portable macOS WKWebView and Linux native WebView do not become Chromium extension hosts through this implementation. They retain the portable DOM inspector. Uniform extension behavior across all OSes would require either engine-specific implementations or a separately evaluated common Chromium host. That remains an architectural decision with packaging, resource, update and accessibility costs.
 
 Official MCP capabilities are negotiated with the connected version. In particular, newer upstream documentation describes `GM_mcp` / `GM.mcp` handlers introduced in 2.50.1; the 2.50.0 pin must not claim those newer capabilities.
@@ -92,6 +94,8 @@ The existing session ledger and draft owner remain authoritative. R57 does not a
 `browser-dom-snapshot --params '{"url":"…","include_text":false}'` captures a bounded observation in a separate isolated Playwright context. A retained agent browser uses `browser/start`, `browser/navigate`, `browser/dom/read` and `browser/dom/stage`. Staging requires explicit confirmation, the observed document token and revision. It only stages text and returns local readback evidence.
 
 These machine operations label their scope as `separate-playwright-context`; they do not attach to a running GUI's signed-in ChatGPT view. The default global provider sensor/actuator registry remains disconnected. A native inspector's successful readback does not activate those unrelated ports. An attached agent bridge for the embedded profile must use the existing session/control authority and prove its identity, lifetime and effects.
+
+The new native DOM observer accepts only default-port HTTPS `chatgpt.com` and `chat.openai.com`. The machine DOM operations additionally accept HTTP loopback pages for local work. Generic browser navigation/ARIA operations have a wider HTTP(S) scope; that does not widen the DOM observer's supported origins.
 
 ## Deeper diagnostics and automatic adaptation
 

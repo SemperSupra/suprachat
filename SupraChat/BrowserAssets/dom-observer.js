@@ -143,18 +143,28 @@
             textRemaining -= result.length;
             return result;
         }
-        function textOf(element, maximum, directOnly = false) {
+        function textOf(element, maximum, directOnly = false, preserveWhitespace = false) {
             if (!includeText || sensitive(element)) return "";
-            let output = "", examined = 0;
-            const walker = element.ownerDocument.createTreeWalker(element, 4);
+            let output = "", examined = 0, previousBlock = null;
+            const walker = element.ownerDocument.createTreeWalker(element, preserveWhitespace ? 5 : 4);
             for (let node = walker.nextNode(); node && examined < 128 && output.length < maximum; node = walker.nextNode()) {
                 examined++;
                 if (directOnly && node.parentNode !== element) continue;
-                if (node.parentElement?.closest("script,style,noscript,template,[hidden],[aria-hidden='true']")) continue;
+                const parent = node.nodeType === 1 ? node : node.parentElement;
+                if (parent?.closest("script,style,noscript,template,[hidden],[aria-hidden='true']")) continue;
+                if (node.nodeType === 1) {
+                    if (node.tagName === "BR") output += "\n";
+                    continue;
+                }
+                if (preserveWhitespace) {
+                    const block = parent?.closest("p,pre,div,li,blockquote,h1,h2,h3,h4,h5,h6,article,section,td,th");
+                    if (output && previousBlock && block !== previousBlock && !output.endsWith("\n")) output += "\n";
+                    previousBlock = block;
+                }
                 output += (node.nodeValue || "").slice(0, maximum - output.length);
             }
             if (examined === 128 || output.length === maximum) truncation.textLimit = true;
-            return boundedText(output.replace(/\s+/g, " ").trim(), maximum);
+            return boundedText(preserveWhitespace ? output : output.replace(/\s+/g, " ").trim(), maximum);
         }
         function nameOf(element) {
             if (!includeText) return "";
@@ -176,7 +186,7 @@
             if (isComposer) composers.push({ element, key });
             const messageRole = element.getAttribute("data-message-author-role");
             if (["user", "assistant", "tool", "system"].includes(messageRole)) {
-                if (messages.length < limits.messages) messages.push({ key, role: messageRole, text: textOf(element, 4096) });
+                if (messages.length < limits.messages) messages.push({ key, role: messageRole, text: textOf(element, 4096, false, true) });
                 else truncation.messageLimit = true;
             }
             if (element.getAttribute("data-is-streaming") === "true" ||

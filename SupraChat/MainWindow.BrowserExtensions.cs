@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -15,7 +16,7 @@ public partial class MainWindow
     private WindowsBrowserEnvironment? _extensionEnvironment;
     private readonly CancellationTokenSource _extensionLifetime = new();
     private readonly HashSet<NativeWebView> _extensionViews = new();
-    private readonly HashSet<NativeWebView> _knownExtensionViews = new();
+    private readonly ConditionalWeakTable<NativeWebView, object> _knownExtensionViews = new();
     private readonly List<Window> _extensionDashboards = new();
     private bool _extensionOperationBusy;
     private bool _extensionShutdown;
@@ -70,8 +71,9 @@ public partial class MainWindow
             if (_extensionShutdown) { environment.Dispose(); return; }
             _extensionEnvironment = environment;
             _extensionViews.Add(view);
-            if (_knownExtensionViews.Add(view))
+            if (!_knownExtensionViews.TryGetValue(view, out _))
             {
+                _knownExtensionViews.Add(view, new object());
                 view.AdapterDestroyed += (_, _) => ReleaseExtensionView(view);
                 view.DetachedFromVisualTree += (_, _) => ReleaseExtensionView(view);
                 view.AdapterCreated += (_, _) => UpdateExtensionControls();

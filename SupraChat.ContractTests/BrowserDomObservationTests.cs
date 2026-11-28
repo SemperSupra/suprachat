@@ -49,6 +49,17 @@ public static class BrowserDomObservationTests
         Require(observer.TryAcceptStageResult(Serialize(acceptedStage), out var readback) && readback!.Staged, "Only exact local stage receipts are accepted.");
         Require(!observer.TryAcceptStageResult(Serialize(acceptedStage with { SubmissionRequested = true }), out _), "A submission cannot be laundered as staging.");
         Require(!observer.TryAcceptStageResult(Serialize(acceptedStage with { DocumentToken = new string('f', 32) }), out _), "Wrong-document stage result is refused.");
+        var textGeneration = observer.Generation;
+        var textDocumentToken = observer.DocumentToken;
+        observer.RevokeTextCapture();
+        Require(observer.Generation > textGeneration && observer.DocumentToken == textDocumentToken &&
+            observer.Current is null && observer.Drift is null && observer.ObservedAtUtc is null && !observer.IsConnected,
+            "Text opt-out immediately clears retained content and invalidates in-flight reads without replacing document identity.");
+        Require(!observer.TryAccept(Serialize(changedText with { Revision = 5 }), Source, out status) && status == "REFUSED_TEXT_SCOPE",
+            "A late text readback cannot restore content after opt-out.");
+        observer.SnapshotScript(includeText: false);
+        Require(observer.TryAccept(Serialize(Snapshot(observer, 6)), Source, out _) && observer.Current?.TextIncluded == false,
+            "A structural follow-up reconnects without retaining page text.");
         var oldToken = observer.DocumentToken;
         var oldStop = observer.StopScript();
         var generation = observer.Generation;

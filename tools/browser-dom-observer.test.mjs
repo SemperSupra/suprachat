@@ -107,6 +107,24 @@ test("portable DOM observer and prompt staging in a real synthetic browser", asy
         assert.equal(/CLOSED_SHADOW_MUST|FOREIGN_FRAME_MUST/.test(JSON.stringify(observation)), false);
         assert.ok(observation.limitations.includes("OPEN_SHADOW_ROOTS_ONLY_CLOSED_ROOTS_UNOBSERVABLE"));
     });
+    await t.test("message transfer sources preserve code line breaks, indentation and literal spacing", async () => {
+        await reset();
+        const code = '# comment must end here\nif True:\n    print("two  spaces")\n\tprint("tab indent")\n';
+        await page.evaluate(code => {
+            const message = document.querySelector('[data-message-author-role="assistant"]');
+            const pre = document.createElement("pre"), block = document.createElement("code"), span = document.createElement("span");
+            const split = code.indexOf("    print");
+            block.append(document.createTextNode(code.slice(0, split)));
+            span.textContent = code.slice(split); block.append(span); pre.append(block); message.replaceChildren(pre);
+        }, code);
+        let observation = await snapshot(true);
+        assert.equal(observation.messages.find(message => message.role === "assistant").text, code);
+        await page.evaluate(() => {
+            document.querySelector('[data-message-author-role="assistant"]').innerHTML = '<p>First paragraph</p><p>Second<br>line</p>';
+        });
+        observation = await snapshot(true);
+        assert.equal(observation.messages.find(message => message.role === "assistant").text, "First paragraph\nSecond\nline");
+    });
     await t.test("a unique empty composer stages literal text, verifies readback and never submits", async () => {
         const observation = await reset();
         const literal = '</script><img src=x onerror="window.injected=true"> ภาษาไทย 😀\nsecond line';

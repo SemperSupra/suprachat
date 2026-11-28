@@ -13,6 +13,38 @@ using SupraChat.Core;
 
 namespace SupraChat.WebViewIntegrationProbe;
 
+internal sealed class UserScriptsCapabilityDiagnostic
+{
+    public bool Sampled { get; set; }
+    public bool SampleComplete { get; set; }
+    public string NamespaceType { get; set; } = "unobserved";
+    public bool NamespaceAccessThrew { get; set; }
+    public bool GetScriptsMethodAvailable { get; set; }
+    public bool GetScriptsAttempted { get; set; }
+    public bool GetScriptsCompleted { get; set; }
+    public bool GetScriptsSucceeded { get; set; }
+    public int? BootstrapRegistrationCount { get; set; }
+    public bool PermissionNoteObserved { get; set; }
+    public bool LegacyPermissionNoteObserved { get; set; }
+    public string ApiErrorKind { get; set; } = "none";
+    public string? CaptureFailureKind { get; set; }
+}
+
+internal sealed class CanaryMarkerDiagnostic
+{
+    public bool Sampled { get; set; }
+    public bool AttributePresent { get; set; }
+    public bool WithinSizeBound { get; set; }
+    public bool JsonParsed { get; set; }
+    public bool SchemaMatches { get; set; }
+    public bool ContentScriptObserved { get; set; }
+    public bool GmStorageReadback { get; set; }
+    public bool SyntheticOnly { get; set; }
+    public bool CounterIsSafeInteger { get; set; }
+    public bool ExpectedCounter { get; set; }
+    public string? CaptureFailureKind { get; set; }
+}
+
 internal sealed class ProbeReceipt
 {
     public string Schema { get; } = "suprachat-native-browser-integration/v1";
@@ -27,6 +59,8 @@ internal sealed class ProbeReceipt
     public bool ExtensionInventoryVerified { get; set; }
     public bool DashboardObserved { get; set; }
     public bool CanaryCreatedThroughUpstreamUi { get; set; }
+    public UserScriptsCapabilityDiagnostic UserScriptsCapability { get; set; } = new();
+    public CanaryMarkerDiagnostic FirstCanaryMarker { get; set; } = new();
     public bool ContentScriptObserved { get; set; }
     public bool GmStorageReadback { get; set; }
     public bool GmPersistenceObserved { get; set; }
@@ -214,6 +248,7 @@ internal sealed class ProbeApp : Application
             await DashboardAsync(core, dashboard, token);
             state.DashboardObserved = true;
             Program.Phase("upstream-dashboard-observed");
+            await ObserveUserScriptsCapabilityAsync(core, state, token);
 
             var assembly = Assembly.GetExecutingAssembly();
             var resource = assembly.GetManifestResourceNames().Single(name => name.EndsWith("suprachat-vm-canary.user.js", StringComparison.Ordinal));
@@ -238,7 +273,12 @@ internal sealed class ProbeApp : Application
             Program.Phase("canary-created-through-upstream-ui");
 
             await NavigateAsync(core, fixture.Uri("/suprachat-vm-fixture/first"), token);
-            await CanaryAsync(core, 1, token);
+            try { await CanaryAsync(core, 1, token); }
+            catch (TimeoutException)
+            {
+                await ObserveCanaryMarkerAsync(core, state, token);
+                throw;
+            }
             state.ContentScriptObserved = state.GmStorageReadback = true;
             Program.Phase("actual-content-injection-and-gm-readback");
             await NavigateAsync(core, fixture.Uri("/suprachat-vm-fixture/second"), token);
@@ -362,6 +402,125 @@ internal sealed class ProbeApp : Application
         }
         throw new TimeoutException("The expected owned fixture state was not observed.");
     }
+
+    // Public extension API observation only: no permission changes, registration, or VM storage access.
+    // WebView2 ExecuteScriptAsync does not await a JavaScript Promise, so retain a small result on
+    // this disposable dashboard document and poll it within a separate two-second diagnostic bound.
+    private static async Task ObserveUserScriptsCapabilityAsync(CoreWebView2 core, ProbeReceipt state, CancellationToken token)
+    {
+        const string start = """
+            (() => {
+              const d = { Sampled: true, SampleComplete: false, NamespaceType: 'unobserved', NamespaceAccessThrew: false,
+                GetScriptsMethodAvailable: false, GetScriptsAttempted: false, GetScriptsCompleted: false, GetScriptsSucceeded: false,
+                BootstrapRegistrationCount: null, PermissionNoteObserved: false,
+                LegacyPermissionNoteObserved: false, ApiErrorKind: 'none' };
+              globalThis.__supraChatNativeUserScriptsDiagnostic = d;
+              const errorKind = e => ['Error','TypeError','ReferenceError','DOMException','SecurityError','NotSupportedError']
+                .includes(e?.name) ? e.name : 'Other';
+              const noteObserved = key => {
+                const text = globalThis.chrome?.i18n?.getMessage(key);
+                return !!text && [...document.querySelectorAll('aside a')].some(a => a.textContent.trim() === text);
+              };
+              d.PermissionNoteObserved = noteObserved('userScriptsPermissionNote');
+              d.LegacyPermissionNoteObserved = noteObserved('userScriptsPermissionNoteOld');
+              let api;
+              try {
+                api = globalThis.chrome?.userScripts;
+                const kind = typeof api;
+                d.NamespaceType = ['undefined','object','function'].includes(kind) ? kind : 'other';
+              } catch (e) {
+                d.NamespaceAccessThrew = true;
+                d.ApiErrorKind = errorKind(e);
+                d.SampleComplete = true;
+                return true;
+              }
+              try {
+                d.GetScriptsMethodAvailable = typeof api?.getScripts === 'function';
+                if (!d.GetScriptsMethodAvailable) { d.SampleComplete = true; return true; }
+                d.GetScriptsAttempted = true;
+                Promise.resolve(api.getScripts({ ids: ['1001'] })).then(scripts => {
+                  if (Array.isArray(scripts)) {
+                    d.GetScriptsSucceeded = true;
+                    d.BootstrapRegistrationCount = scripts.length;
+                  } else d.ApiErrorKind = 'InvalidResponse';
+                }, e => { d.ApiErrorKind = errorKind(e); }).finally(() => {
+                  d.PermissionNoteObserved = noteObserved('userScriptsPermissionNote');
+                  d.LegacyPermissionNoteObserved = noteObserved('userScriptsPermissionNoteOld');
+                  d.GetScriptsCompleted = true;
+                  d.SampleComplete = true;
+                });
+              } catch (e) {
+                d.ApiErrorKind = errorKind(e);
+                d.GetScriptsCompleted = d.GetScriptsAttempted;
+                d.SampleComplete = true;
+              }
+              return true;
+            })()
+            """;
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
+        bound.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            await core.ExecuteScriptAsync(start).WaitAsync(bound.Token);
+            while (true)
+            {
+                var json = await core.ExecuteScriptAsync("globalThis.__supraChatNativeUserScriptsDiagnostic").WaitAsync(bound.Token);
+                if (json.Length > 4096) throw new JsonException("Diagnostic response exceeds its fixed bound.");
+                state.UserScriptsCapability = JsonSerializer.Deserialize<UserScriptsCapabilityDiagnostic>(json)
+                    ?? throw new JsonException("Diagnostic response is absent.");
+                if (state.UserScriptsCapability.SampleComplete) break;
+                await Task.Delay(100, bound.Token);
+            }
+        }
+        catch (Exception error) { state.UserScriptsCapability.CaptureFailureKind = DiagnosticFailureKind(error); }
+        Console.WriteLine("NATIVE_BROWSER_USER_SCRIPTS_CAPABILITY " + JsonSerializer.Serialize(state.UserScriptsCapability));
+    }
+
+    private static async Task ObserveCanaryMarkerAsync(CoreWebView2 core, ProbeReceipt state, CancellationToken token)
+    {
+        const string inspect = """
+            (() => {
+              const d = { Sampled: true, AttributePresent: false, WithinSizeBound: false, JsonParsed: false,
+                SchemaMatches: false, ContentScriptObserved: false, GmStorageReadback: false,
+                SyntheticOnly: false, CounterIsSafeInteger: false, ExpectedCounter: false };
+              const text = document.documentElement?.getAttribute('data-suprachat-vm-canary');
+              d.AttributePresent = typeof text === 'string';
+              if (!d.AttributePresent || text.length > 4096) return d;
+              d.WithinSizeBound = true;
+              try {
+                const r = JSON.parse(text);
+                d.JsonParsed = true;
+                d.SchemaMatches = r?.schema === 'suprachat-vm-canary/v1';
+                d.ContentScriptObserved = r?.contentScriptObserved === true;
+                d.GmStorageReadback = r?.gmStorageReadback === true;
+                d.SyntheticOnly = r?.syntheticOnly === true;
+                d.CounterIsSafeInteger = Number.isSafeInteger(r?.counter);
+                d.ExpectedCounter = r?.counter === 1;
+              } catch { }
+              return d;
+            })()
+            """;
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
+        bound.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            var json = await core.ExecuteScriptAsync(inspect).WaitAsync(bound.Token);
+            if (json.Length > 4096) throw new JsonException("Diagnostic response exceeds its fixed bound.");
+            state.FirstCanaryMarker = JsonSerializer.Deserialize<CanaryMarkerDiagnostic>(json)
+                ?? throw new JsonException("Diagnostic response is absent.");
+        }
+        catch (Exception error) { state.FirstCanaryMarker.CaptureFailureKind = DiagnosticFailureKind(error); }
+        Console.WriteLine("NATIVE_BROWSER_FIRST_CANARY_MARKER " + JsonSerializer.Serialize(state.FirstCanaryMarker));
+    }
+
+    private static string DiagnosticFailureKind(Exception error) => error switch
+    {
+        OperationCanceledException => "CanceledOrBoundElapsed",
+        TimeoutException => "Timeout",
+        System.Runtime.InteropServices.COMException => "COM",
+        JsonException => "InvalidJson",
+        _ => "Other"
+    };
 
     private static Task CanaryAsync(CoreWebView2 core, int counter, CancellationToken token) => WaitTrueAsync(core,
         "(() => {try {const r=JSON.parse(document.documentElement.getAttribute('data-suprachat-vm-canary'));return r?.schema==='suprachat-vm-canary/v1' && r.contentScriptObserved===true && r.gmStorageReadback===true && r.syntheticOnly===true && r.counter===" + counter + ";}catch{return false;}})()", token);

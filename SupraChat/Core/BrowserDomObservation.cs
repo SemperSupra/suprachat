@@ -102,6 +102,18 @@ public sealed class BrowserDomObservation
 
     public string StopScript() => $"JSON.stringify({Slot}?.stop({JsonSerializer.Serialize(DocumentToken)}) ?? {{schema:'{SnapshotSchema}',status:'DISCONNECTED'}})";
 
+    public void RevokeTextCapture()
+    {
+        // Keep the document identity so a structural follow-up can use the
+        // installed observer, while invalidating every in-flight host read.
+        Generation++;
+        _textRequested = false;
+        Current = null;
+        Drift = null;
+        ObservedAtUtc = null;
+        State = DocumentToken is null ? "DISCONNECTED" : "AWAITING_STRUCTURAL_READBACK";
+    }
+
     public void Detach()
     {
         Generation++;

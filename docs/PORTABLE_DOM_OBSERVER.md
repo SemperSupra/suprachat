@@ -26,6 +26,11 @@ factories accept only loopback HTTP origins and label evidence
 synthetic. These labels identify the intended host; the host must actually
 execute and return the script from that page.
 
+Native DOM observation accepts only default-port HTTPS `chatgpt.com` and
+`chat.openai.com`. The normal automation host additionally accepts HTTP loopback
+origins. Other sites are outside these DOM read/stage operations even when the
+separate browser's generic navigation or ARIA operations can reach them.
+
 `StopScript()` contains its original document token. A delayed close operation
 cannot stop an observer installed for a later document. The host clears memory
 with `Detach()` on close/destruction. Neither the token nor a page response is a
@@ -38,6 +43,12 @@ storage and has no network, clipboard, or persistence path. Full-text readbacks
 are private page content: keep them in the local inspector's memory and exclude
 them from logs, CI artifacts and structural exports. Text transfer into another
 workspace surface is a separate explicit user action.
+
+Text opt-out calls `RevokeTextCapture()` immediately: retained snapshots and
+drift are cleared, host generation advances, and late full-text replies are
+refused. The inspector coalesces a text-scope change during a busy browser call
+into one follow-up refresh, even with Follow changes off. Document identity is
+retained so the structural read can use the existing observer.
 
 ## Observation model
 
@@ -54,6 +65,12 @@ is not a total count of browser changes. Each capture also checks the current
 route and discovers new accessible roots. Streaming values are labeled
 `STREAMING_HINT_OBSERVED`, `IDLE_HINT_OBSERVED`, or `UNKNOWN`. They describe page
 attributes/controls, never server-side completion or successful submission.
+
+Message text preserves line breaks, indentation, tabs, and literal spacing,
+with paragraph/block and `br` boundaries represented as line breaks. Semantic
+labels and short node summaries may normalize whitespace. Message extraction
+remains bounded DOM text, not an exact reconstruction of every rendered style;
+the code/message transfer source must not use a normalized semantic label.
 
 Drift compares the previous and current bounded snapshots. Structural changes
 and text changes are separate; text comparison is unknown unless both samples
