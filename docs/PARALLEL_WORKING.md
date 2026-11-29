@@ -44,29 +44,43 @@ Every implementation preserves human UX (including keyboard/screen-reader and av
 
 ## Verification and local startup
 
-The public offline critic `tools/qualification/validate_parallel_workset.py` validates the workset contract, dependency DAG, path disjointness, role parity, human preemption and zero-paid/free-tier guardrails. Public fixture is *synthetic only*; never upload the private manifest or evidence into public CI. The private workset may be checked **locally** with the public critic after both trusted repositories are available.
+The public R48 Python critic `tools/qualification/validate_parallel_workset.py` checks a private DLE workset's schema, capability bounds, dependencies, audience parity, and unsafe authority requests **as a candidate pool**. READY entries are not automatically admitted to run. The R49 **read-only** Go selector `tools/parallel-wave-selector` then chooses a maximal disjoint READY subset within actual available local and free public slots. A separate owner/workset admission and execution controller remains necessary; neither script launches workers, spends money, or grants authority.
 
-The existing PS5.1-safe `tools/local/Enter-SupraChatCowork.ps1 -Mode Apply` refreshes the sibling repositories and emits `SUPRACHAT-LOCAL-ACTOR.txt`; it does not reset dirty worktrees, copy secrets or grant new authority. The human's cold-start message can be simply: **"Resume SupraChat from the DLE; run independent READY batches under AGENTS.md."** All detailed instructions belong in this policy, the workset, and the issue receipts.
+The PS5.1-compatible `tools/local/Enter-SupraChatCowork.ps1 -Mode Apply` fetches the public and private repositories without resetting dirty worktrees. It emits a small local actor baton that references this guide and live private issue #2. The human's cold start may be simply **"Resume SupraChat from the DLE; run independent READY batches under AGENTS.md."**
 
-For the local actor in the public checkout, after both repositories are current and the pointer's review branch is available (until the owner integrates it):
+### Verified private workset pointer
+
+From the public checkout, use the following only when the private source branch referenced by issue #2 is available in the trusted sibling checkout. The exact file may not yet be present on private `main`. Do not synthesize a pointer or load an obsolete historical manifest.
 
 ```powershell
-$pointer = Get-Content ../suprachat-private/worksets/active-parallel-workset.json -Raw | ConvertFrom-Json
+$pointerPath = '../suprachat-private/worksets/active-parallel-workset.json'
+if (-not (Test-Path -LiteralPath $pointerPath -PathType Leaf)) {
+    throw 'ACTIVE_WORKSET_POINTER_UNAVAILABLE_RECONCILE_PRIVATE_DLE'
+}
+$pointer = Get-Content -LiteralPath $pointerPath -Raw | ConvertFrom-Json
 if ($pointer.schema -ne 'suprachat-active-parallel-workset/v1' -or
     $pointer.owner_issue -ne 'SemperSupra/suprachat-private#2' -or
-    $pointer.workset_path -notmatch '^worksets/parallel-batches-r[0-9]+[.]json
-```
-
-The output contains one small bounded JSON card per runnable lane with pinned base SHA, branch, allowlisted write paths, deterministic oracle command, adversarial case and expected evidence. Read that card rather than recreating a long user prompt. The command is **read-only** and does not dispatch a worker or authorize any action. If the private branch has not been integrated, fetch the exact branch linked in private DLE #2 into an isolated worktree; never overwrite a dirty checkout.
-) {
+    $pointer.workset_repository -ne 'SemperSupra/suprachat-private' -or
+    $pointer.workset_path -notmatch '^worksets/parallel-batches-r[0-9]+[.]json$') {
     throw 'UNTRUSTED_DLE_WORKSET_POINTER'
 }
-$workset = Join-Path ../suprachat-private $pointer.workset_path
-python tools/qualification/validate_parallel_workset.py $workset --cards
+$privateRoot = (Resolve-Path -LiteralPath '../suprachat-private').Path
+$workset = Join-Path $privateRoot $pointer.workset_path
+if (-not (Test-Path -LiteralPath $workset -PathType Leaf)) {
+    throw 'ACTIVE_WORKSET_MISSING_RECONCILE_PRIVATE_DLE'
+}
+python ./tools/qualification/validate_parallel_workset.py $workset
+if ($LASTEXITCODE -ne 0) { throw 'WORKSET_CRITIC_FAILED' }
+Push-Location ./tools/parallel-wave-selector
+try {
+    go run . -manifest $workset -public-slots 2 -local-slots 0
+    if ($LASTEXITCODE -ne 0) { throw 'READY_WAVE_SELECTION_FAILED' }
+}
+finally { Pop-Location }
 ```
 
-The output contains one small bounded JSON card per runnable lane with pinned base SHA, branch, allowlisted write paths, deterministic oracle command, adversarial case and expected evidence. Read that card rather than recreating a long user prompt. The command is **read-only** and does not dispatch a worker or authorize any action. If the private branch has not been integrated, fetch the exact branch linked in private DLE #2 into an isolated worktree; never overwrite a dirty checkout.
+The Go output is a **selection proposal**, not an execution receipt: each selected card identifies a pinned revision, branch, write-path allowance, oracle, negative case and human intervention boundary. Confirm the source revision, worktree ownership, local slot count and current authority in private issue #2 before dispatching. On an exhausted local actor, `-local-slots 0` still permits independently qualified public/free packets. Use the actual admitted local capacity rather than hardcoding a slot from the mere presence of a model or shell. Never upload private manifests, worktree paths, credentials, or owner browser state to public CI.
 
-### Fail-closed current-workset selection
+### Fail-closed pointer without global deadlock
 
-The local bootstrap reads `worksets/active-parallel-workset.json` from the checked-out **private** DLE. If the pointer is missing, malformed, or points to a workset not yet fetched from the exact branch in private issue #2, the baton MUST state `UNRESOLVED_FROM_PRIVATE_DLE` and no READY task can start. Never fall back silently to the historically valid R48 workset: it can contain superseded assignments and already completed tasks. First reconcile the latest branch/owner decision and only then run the read-only task-card critic. Historical R48/R49 manifests remain evidence; only the verified pointer selects the current wave.
+When the optional `active-parallel-workset.json` is absent, stale, or malformed, **manifest-dependent cards remain HELD**. This must not globally stop separately admitted READY packages already authorized by current private issue #2 and their exact workset/PR/CI evidence. Those packages may proceed through their own bounds; do not manufacture or bypass a missing permission. Reconcile at start, after source/runner changes, and before closeout; publish exact receipts and the next small baton to private DLE #2. Preserve all dirty local worktrees, failed CI, and owner-controlled merge/release gates.

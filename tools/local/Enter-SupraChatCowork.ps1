@@ -257,7 +257,7 @@ function Get-BatchBaton {
     $relative = Resolve-ParallelWorksetRelative -PrivateRoot $Plan.PrivatePath
     if ($relative) {
         $activeWorkset = Join-Path $Plan.PrivatePath $relative
-        $cardInstruction = 'After DLE reconciliation, emit bounded cards: python tools/qualification/validate_parallel_workset.py "' + $activeWorkset + '" --cards'
+        $cardInstruction = 'After DLE reconciliation, validate the candidate pool: python tools/qualification/validate_parallel_workset.py "' + $activeWorkset + '"; then run the R49 Go read-only wave selector from tools/parallel-wave-selector: go run . -manifest "' + $activeWorkset + '" -public-slots 2 -local-slots 0. The selection is a proposal, not execution authority.'
     }
     else {
         $activeWorkset = 'UNRESOLVED_FROM_PRIVATE_DLE'
