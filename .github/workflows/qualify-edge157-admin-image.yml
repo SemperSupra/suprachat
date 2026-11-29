@@ -1,9 +1,6 @@
 name: Qualify isolated signed Microsoft Edge 157 administrative image
 on:
-  pull_request:
-    paths:
-      - 'tools/edge157-control/**'
-      - '.github/workflows/qualify-edge157-admin-image.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

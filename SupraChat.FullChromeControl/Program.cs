@@ -275,7 +275,21 @@ internal static class Program
     private static void AuditLaunch(BrowserDriver browser, string profile)
     {
         browser.Navigate().GoToUrl(VersionPage);
+#if SUPRACHAT_EDGE158_EXPERIMENT
+        // Microsoft Edge canonicalizes its own version page differently from
+        // Chrome. Require one of two exact ordinary internal-page spellings;
+        // any other URL produces a fixed categorical failure without export.
+        var actualVersionPage = browser.Url;
+        if (actualVersionPage != VersionPage && actualVersionPage != "edge://version")
+        {
+            var category = actualVersionPage.StartsWith("edge://", StringComparison.OrdinalIgnoreCase) ?
+                "EDGE_INTERNAL" : actualVersionPage.StartsWith("chrome://", StringComparison.OrdinalIgnoreCase) ?
+                "CHROME_INTERNAL" : "OUTSIDE_INTERNAL";
+            throw new ControlFailure("BROWSER_PROVENANCE_PAGE_UNAVAILABLE_" + category);
+        }
+#else
         if (browser.Url != VersionPage) throw new ControlFailure("BROWSER_PROVENANCE_PAGE_UNAVAILABLE");
+#endif
         var command = browser.ExecuteScript("return document.querySelector('#command_line')?.textContent;") as string;
         var actualProfile = browser.ExecuteScript("return document.querySelector('#profile_path')?.textContent;") as string;
         if (command is null || command.Length is < 1 or > 32768 || actualProfile is null || actualProfile.Length > 4096)

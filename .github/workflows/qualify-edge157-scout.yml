@@ -1,11 +1,7 @@
 name: Discover official Microsoft Edge 157 asset hashes
 
 on:
-  pull_request:
-    paths:
-      - 'tools/edge157-control/**'
-      - '.github/workflows/qualify-edge157-scout.yml'
-      - '.github/workflows/qualify-edge157-native.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
