@@ -8,9 +8,9 @@ from tools.qualification.validate_parallel_workset import validate, bounded_acto
 
 FIXTURE=Path(__file__).parent/"fixtures"/"parallel_workset_synthetic.json"
 
-def reject(plan, code):
+def reject(plan, code, admission=False):
     try:
-        validate(plan)
+        bounded_actor_cards(plan) if admission else validate(plan)
     except ValueError as e:
         assert code in str(e), (code, str(e))
         return
@@ -19,7 +19,10 @@ def reject(plan, code):
 def main():
     base=json.loads(FIXTURE.read_text(encoding="utf-8"))
     outcome=validate(base)
-    assert outcome["concurrent"]==2
+    assert outcome["concurrent"]==0
+    assert outcome["candidate_count"]==2
+    assert len(outcome["ready_candidates"])==2
+    assert outcome["selection_required"] is True
     assert len(outcome["runnable"])==2
     assert outcome["blocked"]==["protected-hil-fence"]
     assert outcome["private_source_in_public_ci"] is False
@@ -45,7 +48,8 @@ def main():
     # READY tasks. That is not a plan-schema failure or an authorization grant.
     one=change(lambda x:x["tasks"][0].update(state="DONE"))
     one_result=validate(one)
-    assert one_result["concurrent"]==1
+    assert one_result["concurrent"]==0
+    assert one_result["candidate_count"]==1
     assert one_result["parallelism_disposition"]=="WIDTH_ONE_REQUIRES_DLE_REASON"
     assert one_result["width_one_requires_dle_reason"] is True
     assert bounded_actor_cards(one)["parallel_count"]==1
@@ -54,14 +58,35 @@ def main():
                           for task in x["tasks"] if task["state"]=="READY"])
     none_result=validate(none)
     assert none_result["concurrent"]==0
+    assert none_result["candidate_count"]==0
     assert none_result["parallelism_disposition"]=="NO_READY"
     assert none_result["width_one_requires_dle_reason"] is False
     assert bounded_actor_cards(none)["parallel_count"]==0
 
+    # Candidate validation must not confuse READY with admitted execution.
+    crowded=change(lambda x:x["tasks"].extend([
+        dict(x["tasks"][0],id="extra-ready-alpha",source_branch="agent/r48-extra-alpha",
+             write_paths=["tools/qualification"]),
+        dict(x["tasks"][1],id="extra-ready-beta",source_branch="agent/r48-extra-beta",
+             write_paths=["tools/more"])]))
+    crowd=validate(crowded)
+    assert crowd["candidate_count"]==4 and crowd["concurrent"]==0
+    assert crowd["selection_required"] is True
+    reject(crowded,"CONCURRENT_CAPACITY_EXCEEDED",admission=True)
+    overlap=change(lambda x:x["tasks"][1].update(write_paths=["tools/qualification"]))
+    assert validate(overlap)["candidate_count"]==2
+    reject(overlap,"WRITE_PATH_COLLISION",admission=True)
+    running_overlap=change(lambda x:(
+        x["tasks"][0].update(state="RUNNING"),
+        x["tasks"][1].update(state="RUNNING",write_paths=["tools/qualification"])))
+    reject(running_overlap,"WRITE_PATH_COLLISION")
+    assert bounded_actor_cards(base)["admission_required"] is True
+    assert bounded_actor_cards(base)["selected_by_r49_selector"] is False
+
     cases=[
-       (lambda x:x["tasks"][1].update(source_branch=x["tasks"][0]["source_branch"]), "SHARED_BRANCH_COLLISION"),
-       (lambda x:x["tasks"][1].update(write_paths=["tools/qualification"]), "WRITE_PATH_COLLISION"),
-       (lambda x:x["tasks"][1].update(write_paths=["tools"]), "WRITE_PATH_COLLISION"),
+       (lambda x:x["tasks"][1].update(source_branch=x["tasks"][0]["source_branch"]), "SHARED_BRANCH_COLLISION", True),
+       (lambda x:x["tasks"][1].update(write_paths=["tools/qualification"]), "WRITE_PATH_COLLISION", True),
+       (lambda x:x["tasks"][1].update(write_paths=["tools"]), "WRITE_PATH_COLLISION", True),
        (lambda x:x["tasks"][1].update(depends_on=["actor-contract-critic"]), "DEPENDENT_TASK_SCHEDULED_TOO_EARLY"),
        (lambda x:x["tasks"][2].update(state="READY",blocker=None,source_branch="agent/r48-held-tool",oracle_command="python -m tools.qualification.test_parallel_workset"), "DEPENDENT_TASK_SCHEDULED_TOO_EARLY"),
        (lambda x:x["tasks"][0].update(source_branch="evil:escape"), "SOURCE_BRANCH_REQUIRED"),
@@ -83,8 +108,8 @@ def main():
        (lambda x:x["tasks"][0].update(id="actor-bootstrap-baton"), "TASK_ID"),
        (lambda x:x.update(integration_gates=["owner-approved-merge","exact-head-public-ci"]), "INTEGRATION_ORDER"),
     ]
-    for mutation, code in cases:
-        reject(change(mutation),code)
+    for mutation, code, *flags in cases:
+        reject(change(mutation),code,admission=bool(flags))
     print(json.dumps({"schema":"suprachat-r48-batch-critic-test/v1",
                       "result":"PASS","negative_cases":len(cases),
                       "runnable":outcome["runnable"],"actual_workers_dispatched":False,
