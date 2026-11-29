@@ -1,0 +1,72 @@
+name: Qualify isolated Chrome for Testing 157 userscript comparison
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qualify-cft157-control.yml'
+      - 'tools/cft157-control/**'
+      - 'SupraChat.FullChromeControl/**'
+      - 'SupraChat/Core/WindowsBrowserExtensions.cs'
+      - 'SupraChat.WebViewIntegrationProbe/LoopbackFixture.cs'
+      - 'tools/browser-fixtures/suprachat-vm-canary.user.js'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  disposable-cft157-comparison:
+    runs-on: windows-2025
+    timeout-minutes: 14
+    env:
+      AVALONIA_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Use pinned supported .NET SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Preserve original Chrome 158 strict validator
+        run: python tools/full-chrome-control/verify-receipt.py --self-test
+      - name: Falsify incomplete Chrome 157 experiment receipts
+        run: python tools/cft157-control/verify-receipt.py --self-test
+      - name: Build isolated major-157 variant of the same fixture source
+        shell: pwsh
+        run: dotnet build SupraChat.FullChromeControl/SupraChat.FullChromeControl.csproj -c Release -p:DefineConstants=SUPRACHAT_CFT157_EXPERIMENT
+      - name: Fetch SHA256-pinned public Chrome 157 browser and driver
+        shell: pwsh
+        run: ./tools/cft157-control/Get-Cft157Pair.ps1
+      - name: Fetch unchanged verified Violentmonkey MV3 canary package
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'Violentmonkey-mv3-v2.50.0.zip'
+          Invoke-WebRequest -Uri 'https://github.com/violentmonkey/violentmonkey/releases/download/v2.50.0/Violentmonkey-mv3-v2.50.0.zip' -OutFile $archive -TimeoutSec 90 -MaximumRetryCount 0
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -cne '72f1de5a2edc4bc3cd3b3ca06c2b3631cdde4f06f8ed9e8b2b565bf77258b36c') {
+            throw 'Pinned Violentmonkey archive does not match the qualified original.'
+          }
+      - name: Observe ordinary Chrome 157 extension permission and GM lifecycle
+        shell: pwsh
+        run: |
+          ./tools/cft157-control/Test-Cft157Control.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'Violentmonkey-mv3-v2.50.0.zip') -ReceiptPath (Join-Path $env:RUNNER_TEMP 'cft157-control.json')
+      - name: Require strict experimental-only receipt
+        if: always()
+        shell: pwsh
+        run: python tools/cft157-control/verify-receipt.py (Join-Path $env:RUNNER_TEMP 'cft157-control.json') --host (Join-Path $env:RUNNER_TEMP 'cft157-control.json.host.json') --require-pass
+      - name: Retain bounded native and host evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-cft157-experimental-control
+          path: |
+            ${{ runner.temp }}/cft157-control.json
+            ${{ runner.temp }}/cft157-control.json.host.json
+            ${{ runner.temp }}/cft157-control.phase.txt
+          if-no-files-found: warn
+          retention-days: 7
