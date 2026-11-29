@@ -147,13 +147,15 @@ def validate(doc: object) -> dict:
     for tid in lookup:
         walk(tid)
 
-    runnable = [t for t in tasks if t["state"] in ("READY", "RUNNING")]
-    # A constrained workset may legitimately have one READY task (or none).
-    # Do not invent workers or reject safe progress solely to force batch width.
-    require(len(runnable) <= budget["max_concurrent"],
+    ready = [t for t in tasks if t["state"] == "READY"]
+    running = [t for t in tasks if t["state"] == "RUNNING"]
+    runnable = ready + running
+    # READY tasks are candidates, not admitted workers. R49 selects a disjoint
+    # subset within capacity; actual RUNNING tasks must already be safe.
+    require(len(running) <= budget["max_concurrent"],
             "CONCURRENT_CAPACITY_EXCEEDED")
-    for i, a in enumerate(runnable):
-        for b in runnable[i+1:]:
+    for i, a in enumerate(running):
+        for b in running[i+1:]:
             require(a["repo"] != b["repo"] or a["source_branch"] != b["source_branch"],
                     "SHARED_BRANCH_COLLISION")
             require(independent(a, b), "WRITE_PATH_COLLISION")
@@ -172,23 +174,35 @@ def validate(doc: object) -> dict:
         "result": "PASS",
         "runnable": sorted(t["id"] for t in runnable),
         "blocked": sorted(t["id"] for t in tasks if t["state"] in ("BLOCKED","HELD")),
-        "concurrent": len(runnable),
-        "parallelism_disposition": ("PARALLEL_READY" if len(runnable) >= 2 else
-                                    "WIDTH_ONE_REQUIRES_DLE_REASON" if len(runnable) == 1 else
+        "concurrent": len(running),
+        "ready_candidates": sorted(t["id"] for t in ready),
+        "candidate_count": len(ready),
+        "selection_required": bool(ready),
+        "parallelism_disposition": ("PARALLEL_READY" if len(ready) >= 2 else
+                                    "WIDTH_ONE_REQUIRES_DLE_REASON" if len(ready) == 1 else
                                     "NO_READY"),
-        "width_one_requires_dle_reason": len(runnable) == 1,
+        "width_one_requires_dle_reason": len(ready) == 1,
         "private_source_in_public_ci": False,
         "tool_authority_granted": False,
         "work_executed": False,
     }
 
 def bounded_actor_cards(doc: dict) -> dict:
-    # Caller must validate before exposing the task cards to a local actor.
-    verdict=validate(doc)
-    runnable=set(verdict["runnable"])
+    # Legacy card projection accepts an already admitted, disjoint wave only.
+    # For candidate pools use validate() followed by the R49 wave selector.
+    validate(doc)
+    runnable=[t for t in doc["tasks"] if t["state"] in ("READY","RUNNING")]
+    require(len(runnable) <= doc["budget"]["max_concurrent"],
+            "CONCURRENT_CAPACITY_EXCEEDED")
+    for i, a in enumerate(runnable):
+        for b in runnable[i+1:]:
+            require(a["repo"] != b["repo"] or a["source_branch"] != b["source_branch"],
+                    "SHARED_BRANCH_COLLISION")
+            require(independent(a, b), "WRITE_PATH_COLLISION")
+    selected=set(t["id"] for t in runnable if t["state"]=="READY")
     cards=[]
     for t in doc["tasks"]:
-        if t["id"] not in runnable:
+        if t["id"] not in selected:
             continue
         cards.append({
             "task_id":t["id"],"issue_ref":t["issue_ref"],
@@ -203,7 +217,9 @@ def bounded_actor_cards(doc: dict) -> dict:
     return {"schema":"suprachat-bounded-actor-cards/v1",
             "parallel_count":len(cards),"cards":cards,
             "no_private_github_actions":True,
-            "grants_execution_authority":False}
+            "grants_execution_authority":False,
+            "selected_by_r49_selector":False,
+            "admission_required":True}
 
 def main() -> None:
     import argparse
