@@ -130,8 +130,27 @@ internal static class WorkspaceAgentChecks
         await session.SendAsync(session.BindingEpoch, "early");
         await Until(() => session.Snapshot.Phase == "completed", "Completion before start response was lost.");
         Check(session.Snapshot.Messages.Any(x => x.Text == "early completed"), "Early streamed message was lost.");
+        var boundedEventsBefore = session.Snapshot.ObservedEventCount;
         await session.SendAsync(session.BindingEpoch, "bounded");
-        await Until(() => session.Snapshot.Phase == "completed", "Bounded output fixture did not complete.");
+        try { await Until(() => session.Snapshot.Phase == "completed", "Bounded output fixture did not complete."); }
+        catch (InvalidOperationException error) when (error.Message == "Bounded output fixture did not complete.")
+        {
+            var snapshot = session.Snapshot;
+            throw new InvalidOperationException(error.Message + " " + JsonSerializer.Serialize(new
+            {
+                phase = snapshot.Phase, connected = snapshot.Connected, active_turn = snapshot.HasActiveTurn,
+                native_failure_code = snapshot.ProtocolHealth?.FailureCode, fault_codes = snapshot.ProtocolFaults,
+                pending_controls = snapshot.PendingRequests.Count,
+                native_pending_requests = snapshot.ProtocolHealth?.PendingRequests,
+                native_pending_server_requests = snapshot.ProtocolHealth?.PendingServerRequests,
+                native_event_capacity = snapshot.ProtocolHealth?.EventCapacity,
+                legacy_events_dropped = snapshot.ProtocolHealth?.LegacyEventsDropped,
+                observed_events_since_submit = snapshot.ObservedEventCount - boundedEventsBefore,
+                message_count = snapshot.Messages.Count,
+                transcript_characters = snapshot.Messages.Sum(value => value.Text.Length),
+                activity_count = snapshot.Activity.Count, trimmed_characters = snapshot.TrimmedMessageCharacters
+            }), error);
+        }
         Check(session.Snapshot.Messages.Sum(x => x.Text.Length) <= WorkspaceAgentSession.MaximumTranscriptCharacters &&
             session.Snapshot.Messages.All(x => x.Text.Length <= WorkspaceAgentSession.MaximumMessageCharacters) &&
             session.Snapshot.Activity.Count <= WorkspaceAgentSession.MaximumActivities && session.Snapshot.TrimmedMessageCharacters > 0,
