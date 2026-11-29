@@ -130,7 +130,11 @@ internal static class Program
             if (browser.Capabilities.GetCapability("chrome") is not IReadOnlyDictionary<string, object> chromeCapabilities ||
                 !chromeCapabilities.TryGetValue("chromedriverVersion", out var version)) throw new ControlFailure("DRIVER_VERSION_UNOBSERVED");
             receipt.DriverVersion = Version(version);
+#if SUPRACHAT_CFT157_EXPERIMENT
+            if (!receipt.BrowserVersion.StartsWith("157.", StringComparison.Ordinal)) throw new ControlFailure("BROWSER_OUTSIDE_SELECTOR_BASELINE");
+#else
             if (!receipt.BrowserVersion.StartsWith("158.", StringComparison.Ordinal)) throw new ControlFailure("BROWSER_OUTSIDE_SELECTOR_BASELINE");
+#endif
             if (!receipt.BrowserVersion.Split('.').Take(3).SequenceEqual(receipt.DriverVersion.Split('.').Take(3)))
                 throw new ControlFailure("BROWSER_DRIVER_VERSION_MISMATCH");
             AuditLaunch(browser, profile);

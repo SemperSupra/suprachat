@@ -29,11 +29,19 @@ internal sealed class AfterReloadDocumentObservation
 internal sealed class ControlReceipt
 {
     public string Schema { get; } = "suprachat-full-chrome-userscript-control/v2";
+#if SUPRACHAT_CFT157_EXPERIMENT
+    public string Evidence { get; } = "DISPOSABLE_CFT157_EXPERIMENT_AND_LOOPBACK_ONLY";
+#else
     public string Evidence { get; } = "DISPOSABLE_FULL_CHROME_AND_LOOPBACK_ONLY";
+#endif
     public string Browser { get; } = "GOOGLE_CHROME";
     public string Protocol { get; } = "W3C_WEBDRIVER_LOCAL_CHROMEDRIVER_PIPE_TO_CHROME";
     public string ClientVersion { get; } = "Selenium.WebDriver/4.54.0";
+#if SUPRACHAT_CFT157_EXPERIMENT
+    public string SelectorBaseline { get; } = "CHROME_157_EXPERIMENTAL_PUBLIC_CONTROLS";
+#else
     public string SelectorBaseline { get; } = "CHROME_158_PUBLIC_EXTENSION_CONTROLS";
+#endif
     public string BrowserVersion { get; set; } = "unobserved";
     public string DriverVersion { get; set; } = "unobserved";
     public string ExtensionVersion { get; } = WindowsBrowserExtensions.Version;
