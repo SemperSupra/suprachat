@@ -148,7 +148,8 @@ def validate(doc: object) -> dict:
         walk(tid)
 
     runnable = [t for t in tasks if t["state"] in ("READY", "RUNNING")]
-    require(len(runnable) >= 2, "SERIAL_ONLY_ANTI_PATTERN")
+    # A constrained workset may legitimately have one READY task (or none).
+    # Do not invent workers or reject safe progress solely to force batch width.
     require(len(runnable) <= budget["max_concurrent"],
             "CONCURRENT_CAPACITY_EXCEEDED")
     for i, a in enumerate(runnable):
@@ -172,6 +173,10 @@ def validate(doc: object) -> dict:
         "runnable": sorted(t["id"] for t in runnable),
         "blocked": sorted(t["id"] for t in tasks if t["state"] in ("BLOCKED","HELD")),
         "concurrent": len(runnable),
+        "parallelism_disposition": ("PARALLEL_READY" if len(runnable) >= 2 else
+                                    "WIDTH_ONE_REQUIRES_DLE_REASON" if len(runnable) == 1 else
+                                    "NO_READY"),
+        "width_one_requires_dle_reason": len(runnable) == 1,
         "private_source_in_public_ci": False,
         "tool_authority_granted": False,
         "work_executed": False,

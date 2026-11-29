@@ -41,6 +41,23 @@ def main():
         v=copy.deepcopy(base)
         fn(v)
         return v
+    # A blocked dependency or exhausted venue can leave one, or zero, safe
+    # READY tasks. That is not a plan-schema failure or an authorization grant.
+    one=change(lambda x:x["tasks"][0].update(state="DONE"))
+    one_result=validate(one)
+    assert one_result["concurrent"]==1
+    assert one_result["parallelism_disposition"]=="WIDTH_ONE_REQUIRES_DLE_REASON"
+    assert one_result["width_one_requires_dle_reason"] is True
+    assert bounded_actor_cards(one)["parallel_count"]==1
+
+    none=change(lambda x:[task.update(state="HELD",blocker="Qualified execution venue unavailable")
+                          for task in x["tasks"] if task["state"]=="READY"])
+    none_result=validate(none)
+    assert none_result["concurrent"]==0
+    assert none_result["parallelism_disposition"]=="NO_READY"
+    assert none_result["width_one_requires_dle_reason"] is False
+    assert bounded_actor_cards(none)["parallel_count"]==0
+
     cases=[
        (lambda x:x["tasks"][1].update(source_branch=x["tasks"][0]["source_branch"]), "SHARED_BRANCH_COLLISION"),
        (lambda x:x["tasks"][1].update(write_paths=["tools/qualification"]), "WRITE_PATH_COLLISION"),
@@ -51,8 +68,6 @@ def main():
        (lambda x:x["tasks"][0].update(base_sha="unpinned"), "TASK_PIN"),
        (lambda x:x["tasks"][0].update(oracle_command="rm -rf /; echo pass"), "UNSAFE_ORACLE_COMMAND"),
        (lambda x:x["tasks"][0].update(negative_case="none"), "NEGATIVE_CASE_MISSING"),
-       (lambda x:x["tasks"][0].update(state="DONE"), "SERIAL_ONLY_ANTI_PATTERN"),
-       (lambda x:x["tasks"][0].update(state="HELD",blocker="Lack of qualified actor capacity"), "SERIAL_ONLY_ANTI_PATTERN"),
        (lambda x:x["tasks"][0].update(acceptance_oracle="okay"), "MISSING_ORACLE"),
        (lambda x:x["tasks"][0].update(audiences=["agent"]), "AUDIENCE_PARITY"),
        (lambda x:x["tasks"][0].update(human_override_response="IGNORE"), "HUMAN_PREEMPTION_LOST"),
