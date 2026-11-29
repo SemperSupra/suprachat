@@ -6,6 +6,7 @@ Windows-first, cross-platform ChatGPT parity client and actor-interview surface.
 
 1. ChatGPT parity surface: an Avalonia NativeWebView pointed at the official https://chatgpt.com/ top-level experience. Sign in to the official website in SupraChat's own persistent browser profile. It does not import the system browser's cookies, extensions or session.
 2. Agent Lab: OpenAI's documented Sign in with ChatGPT / ChatGPT-plan usage flow, direct streamed Responses API calls, and an optional Codex app-server binding.
+3. Workspace Agent: a native Codex app-server view beside Terminal in the existing workbench pane, using Codex's normal sign-in, execution policy and thread history.
 
 The separation is intentional: the SIWC preview route does not expose every ChatGPT product capability. The official ChatGPT surface remains the parity path; Agent Lab is the empirical actor qualification path.
 
@@ -55,6 +56,23 @@ suprachat-cli help accessibility-set
 suprachat-cli accessibility
 suprachat-cli accessibility-preferences
 ```
+
+## Native Agent and runtime drift
+
+In **Session drafts**, switch the terminal pane to **Agent**. **Connect Codex**
+starts the maintained app-server in the selected workspace; it does not send a
+model turn. **Send turn**, **Steer active turn**, **Interrupt turn**, and typed
+approval/input controls operate on the current native thread. Terminal/Agent
+switching preserves drafts and the current thread. Changing the selected
+workspace invalidates the old binding and closes its owned transport.
+
+While connected, Agent observes model availability every two minutes. The page
+inspector's existing **Follow** loop observes browser/runtime and DOM metadata.
+Both can prepare a bounded drift request for review. Missing or stale evidence
+remains unknown; metadata agreement grants no permission or model acceptance.
+Generated changes still require independent tests and the existing deployment
+authority. See [Runtime drift and Agent workbench](docs/RUNTIME_DRIFT_AND_AGENT_WORKBENCH.md)
+for sensors, machine interfaces, qualification limits and parallel/sequential work.
 
 ## Terminal profiles and browser control
 
@@ -108,7 +126,7 @@ is not an installed release or proof of native screen-reader acceptance.
 - the required chatgpt.tokens.use.direct grant is checked before inference;
 - Responses calls force store=false and stream=true;
 - tokens are never passed on a command line or logged;
-- Codex app-server receives the token only through ACCESS_TOKEN;
+- the Lab's token-backed Codex adapter receives its token only through ACCESS_TOKEN; Workspace Agent uses Codex's separate native account and does not receive a browser/Lab token;
 - local credential state remains outside Git.
 
 ## Current parity posture

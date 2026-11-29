@@ -1,0 +1,83 @@
+{
+  "requirements": {
+    "id": "public-browser-fixture",
+    "revision": "1",
+    "surface": "Browser",
+    "subject": {
+      "id": "workspace-synthetic",
+      "binding_id": "document-synthetic",
+      "generation": 1
+    },
+    "maximum_observation_age": "00:05:00",
+    "required_capabilities": [
+      "snapshot",
+      "composer"
+    ],
+    "allowed_scopes": [
+      "embedded-document"
+    ],
+    "maximum_baseline_age": "7.00:00:00",
+    "behavior": null
+  },
+  "baseline": {
+    "requirements_digest": "8cc000f9dc7b00180ebd627bc2141e22fa394e6ca255d0ae39673dc172c6b6f1",
+    "observation": {
+      "surface": "Browser",
+      "subject": {
+        "id": "workspace-synthetic",
+        "binding_id": "document-synthetic",
+        "generation": 1
+      },
+      "provenance": {
+        "kind": "Synthetic",
+        "collector_id": "public-fixture",
+        "collector_version": "1",
+        "observed_at_utc": "2026-11-28T23:59:30+00:00",
+        "complete": true,
+        "gap_count": 0,
+        "binding_verified": true
+      },
+      "runtime_version": "1.0.0",
+      "contract_version": "observer/v1",
+      "capabilities": [
+        "snapshot",
+        "composer"
+      ],
+      "scopes": [
+        "embedded-document"
+      ],
+      "model_identity": null,
+      "behavior": null,
+      "diagnostic_latency_milliseconds": null
+    }
+  },
+  "observation": {
+    "surface": "Browser",
+    "subject": {
+      "id": "workspace-synthetic",
+      "binding_id": "document-synthetic",
+      "generation": 1
+    },
+    "provenance": {
+      "kind": "Synthetic",
+      "collector_id": "public-fixture",
+      "collector_version": "1",
+      "observed_at_utc": "2026-11-28T23:59:59+00:00",
+      "complete": true,
+      "gap_count": 0,
+      "binding_verified": true
+    },
+    "runtime_version": "2.0.0",
+    "contract_version": "observer/v1",
+    "capabilities": [
+      "snapshot",
+      "composer"
+    ],
+    "scopes": [
+      "embedded-document"
+    ],
+    "model_identity": null,
+    "behavior": null,
+    "diagnostic_latency_milliseconds": null
+  }
+}

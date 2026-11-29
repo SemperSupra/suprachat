@@ -24,6 +24,9 @@ public partial class WorkbenchView : UserControl
     private readonly LedgerLocalDrafts _drafts;
     private readonly SessionTerminalHost _terminalHost = new();
     private InteractiveTerminalView? _interactiveTerminal;
+    private AgentWorkbenchView? _agentWorkbench;
+    private bool _agentMode;
+    private bool _terminalWasInteractive;
     private PairedWorkspaceSettings? _terminalSettings;
     internal Func<string?, string?, string?>? SaveTerminalProfileSelection { get; set; }
     private string? _w2ReviewId;
@@ -114,7 +117,7 @@ public partial class WorkbenchView : UserControl
     {
         get
         {
-            var required = InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
+            var required = _agentMode ? 380 * _accessibilityPreferences.InterfaceScale : InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
                 ? _interactiveTerminal.MinimumUsableWidth + 34
                 : Math.Max(320, TerminalRunButton.DesiredSize.Width + 180 * _accessibilityPreferences.InterfaceScale + 40);
             return _minimumTerminalWidth = Math.Max(_minimumTerminalWidth, required);
@@ -127,7 +130,7 @@ public partial class WorkbenchView : UserControl
         {
             var scale = _accessibilityPreferences.InterfaceScale;
             var header = Math.Max(TerminalHeader.Bounds.Height, 76 * scale) + 8;
-            var body = InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
+            var body = _agentMode ? 440 * scale : InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
                 ? _interactiveTerminal.MinimumUsableHeight
                 : Math.Max(TerminalCommandRow.Bounds.Height, 36 * scale) +
                     Math.Max(TerminalTransferExpander.Bounds.Height, 36 * scale) +
@@ -159,7 +162,9 @@ public partial class WorkbenchView : UserControl
     }
     internal void FocusCommandInput()
     {
-        if (InteractiveTerminalHost.IsVisible)
+        if (_agentMode)
+            _agentWorkbench?.FocusInput();
+        else if (InteractiveTerminalHost.IsVisible)
             _interactiveTerminal?.FocusInput();
         else
             TerminalCommandInput.Focus();
@@ -169,16 +174,17 @@ public partial class WorkbenchView : UserControl
         _commandRunning || _sessionClose.HasPendingWork || _sessionRestore.HasPendingWork ||
         _discardedDrafts.Values.Any(value => value.Buffers.TerminalInput.Length > 0 || value.Buffers.ChatInput.Length > 0 ||
             value.Editor.Input.Length > 0 || value.Editor.CommandInput.Length > 0) ||
-        (_interactiveTerminal?.HasTransientWork ?? false));
+        (_interactiveTerminal?.HasTransientWork ?? false) || (_agentWorkbench?.HasTransientWork ?? false));
 
     internal Task CloseCompletion => Task.WhenAll(ObserveCommandStoppedAsync(),
-        _interactiveTerminal?.CloseCompletion ?? Task.CompletedTask);
+        _interactiveTerminal?.CloseCompletion ?? Task.CompletedTask,
+        _agentWorkbench?.CloseCompletion ?? Task.CompletedTask);
 
     internal Task StopForApplicationCloseAsync()
     {
         _terminalHost.Stop();
         var terminal = _interactiveTerminal?.StopAsync() ?? Task.CompletedTask;
-        return Task.WhenAll(ObserveCommandStoppedAsync(), terminal);
+        return Task.WhenAll(ObserveCommandStoppedAsync(), terminal, _agentWorkbench?.StopAsync() ?? Task.CompletedTask);
     }
 
     private async Task ObserveCommandStoppedAsync()
@@ -208,6 +214,7 @@ public partial class WorkbenchView : UserControl
             _interactiveTerminal.CloseShell();
         }
         _terminalHost.Dispose();
+        _ = _agentWorkbench?.CloseAsync();
         _drafts.Dispose();
         _discardedDrafts.Clear();
         _w2ReviewId = null;
@@ -227,10 +234,43 @@ public partial class WorkbenchView : UserControl
     internal event Action? DraftReviewRequested;
 
     private void TerminalMode_Click(object? sender, RoutedEventArgs e) =>
-        SetInteractiveMode(!InteractiveTerminalHost.IsVisible);
+        SetInteractiveMode(_agentMode ? _terminalWasInteractive : !InteractiveTerminalHost.IsVisible);
+
+    private void AgentMode_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_closed) return;
+        if (_agentMode) { SetInteractiveMode(_terminalWasInteractive); return; }
+        _terminalWasInteractive = InteractiveTerminalHost.IsVisible;
+        _agentMode = true;
+        _minimumTerminalHeight = _minimumTerminalWidth = 0;
+        if (_agentWorkbench is null)
+        {
+            _agentWorkbench = new AgentWorkbenchView();
+            AgentWorkbenchHost.Content = _agentWorkbench;
+        }
+        BindAgentSelection();
+        TerminalHeadingText.Text = "Workspace agent";
+        AgentModeButton.Content = "Terminal";
+        TerminalStatusPill.IsVisible = TerminalWorkingDirectory.IsVisible = TerminalStopButton.IsVisible =
+            TerminalClearButton.IsVisible = TerminalConsoleOutput.IsVisible = TerminalCommandRow.IsVisible =
+            TerminalTransferControls.IsVisible = InteractiveTerminalHost.IsVisible = false;
+        AgentWorkbenchHost.IsVisible = true;
+        _agentWorkbench.FocusInput();
+    }
+
+    private void BindAgentSelection()
+    {
+        if (_closed || _selectionPending || _agentWorkbench is null) return;
+        _agentWorkbench.Bind(new WorkspaceAgentBinding(_terminalSettings?.Id.ToString("N") ?? "local-workspace",
+            _selectedId ?? "workspace-draft", Path.GetFullPath(_terminalHost.StartupDirectory ?? _terminalHost.WorkingDirectory)));
+    }
 
     private void SetInteractiveMode(bool interactive)
     {
+        _agentMode = false;
+        AgentWorkbenchHost.IsVisible = false;
+        AgentModeButton.Content = "Agent";
+        TerminalHeadingText.Text = "Workspace terminal";
         _minimumTerminalHeight = _minimumTerminalWidth = 0;
         if (interactive && _interactiveTerminal is null)
         {
@@ -275,6 +315,7 @@ public partial class WorkbenchView : UserControl
         _terminalHost.EnvironmentOverrides = settings.EnvironmentOverrides;
         _interactiveTerminal?.ApplyProfileSettings(settings.TerminalSettingsPath, settings.TerminalProfileId);
         UpdateTerminalDirectory();
+        BindAgentSelection();
     }
 
     private void UpdateTerminalDirectory() =>
@@ -479,6 +520,8 @@ public partial class WorkbenchView : UserControl
         }
         finally { _refreshing = false; }
 
+        BindAgentSelection();
+
         if (receipt.Snapshot.Collisions.Count > 0)
         {
             var collisionLines = receipt.Snapshot.Collisions.Select(c =>
@@ -516,6 +559,7 @@ public partial class WorkbenchView : UserControl
     private void SetSelectionPending(bool pending)
     {
         _selectionPending = pending;
+        if (pending) _agentWorkbench?.SuspendBinding();
         DraftReviewPanel.IsEnabled = !pending && _selectedId is not null;
         TerminalCommandInput.IsEnabled = !pending;
         if (pending) W2Status.Text = "Loading the selected session. Your drafts are retained.";

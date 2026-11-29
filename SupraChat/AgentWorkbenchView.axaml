@@ -1,0 +1,71 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="SupraChat.AgentWorkbenchView">
+  <ScrollViewer x:Name="AgentRootScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+  <Grid RowDefinitions="Auto,Auto,Auto,Auto">
+    <StackPanel Grid.Row="0" Spacing="4">
+      <TextBlock x:Name="AgentBindingText" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
+                 AutomationProperties.AutomationId="Agent.Binding" />
+      <WrapPanel>
+        <TextBox x:Name="AgentModelInput" Width="180" MaxLength="200" Margin="0,0,6,4"
+                 PlaceholderText="Native default model" AutomationProperties.Name="Codex model override"
+                 AutomationProperties.AutomationId="Agent.Model" />
+        <Button x:Name="AgentConnectButton" Content="Connect Codex" Click="Connect_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="Agent.Connect" />
+        <Button x:Name="AgentDisconnectButton" Content="Disconnect" Click="Disconnect_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="Agent.Disconnect" />
+        <Button x:Name="AgentRefreshModelsButton" Content="Refresh availability" Click="RefreshModels_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="Agent.RefreshModels" />
+      </WrapPanel>
+      <TextBlock x:Name="AgentStatusText" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
+                 AutomationProperties.AutomationId="Agent.Status" AutomationProperties.LiveSetting="Polite" />
+      <TextBlock x:Name="AgentIdentityText" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
+                 AutomationProperties.AutomationId="Agent.NativeIdentity" />
+      <TextBlock x:Name="AgentDriftText" Text="Harness drift: awaiting a connection; model behavior unqualified."
+                 TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
+                 AutomationProperties.AutomationId="Agent.Drift" />
+    </StackPanel>
+    <TabControl Grid.Row="1" MinHeight="180" MaxHeight="300" Margin="0,6" AutomationProperties.AutomationId="Agent.Views">
+      <TabItem Header="Messages">
+        <TextBox x:Name="AgentMessagesText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                 AutomationProperties.AutomationId="Agent.Messages" AutomationProperties.Name="Native agent messages, bounded in memory" />
+      </TabItem>
+      <TabItem Header="Activity">
+        <TextBox x:Name="AgentActivityText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                 AutomationProperties.AutomationId="Agent.Activity" AutomationProperties.Name="Native agent activity" />
+      </TabItem>
+      <TabItem Header="Drift review">
+        <StackPanel Spacing="6">
+          <TextBlock Text="Review the observation packet before copying it into a work request. Nothing is sent automatically."
+                     TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}" />
+          <Button Content="Prepare drift review" Click="PrepareDrift_Click" AutomationProperties.AutomationId="Agent.PrepareDrift" />
+          <Button Content="Use reviewed packet as draft" Click="StageDrift_Click" AutomationProperties.AutomationId="Agent.StageDrift" />
+          <TextBox x:Name="AgentDriftReview" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="220"
+                   AutomationProperties.AutomationId="Agent.DriftReview" />
+        </StackPanel>
+      </TabItem>
+    </TabControl>
+    <Border Grid.Row="2" x:Name="AgentRequestBorder" IsVisible="False" Padding="8" BorderThickness="1"
+            BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" MaxHeight="260">
+      <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="AgentRequestsPanel" Spacing="8" AutomationProperties.AutomationId="Agent.Requests" />
+      </ScrollViewer>
+    </Border>
+    <StackPanel Grid.Row="3" Spacing="5">
+      <TextBox x:Name="AgentPromptInput" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="54" MaxHeight="130"
+               MaxLength="16384" KeyDown="Prompt_KeyDown" PlaceholderText="Describe the work for this native Codex thread…"
+               AutomationProperties.AutomationId="Agent.Prompt" AutomationProperties.Name="Agent prompt draft" />
+      <WrapPanel>
+        <Button x:Name="AgentSendButton" Content="Send turn" Click="Send_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="Agent.Send" />
+        <Button x:Name="AgentSteerButton" Content="Steer active turn" Click="Steer_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="Agent.Steer" />
+        <Button x:Name="AgentInterruptButton" Content="Interrupt turn" Click="Interrupt_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="Agent.Interrupt" />
+      </WrapPanel>
+      <TextBlock Text="Local app-session view. Codex owns execution and history. While connected, model availability is checked every two minutes; behavior still needs qualification."
+                 TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}" />
+    </StackPanel>
+  </Grid>
+  </ScrollViewer>
+</UserControl>

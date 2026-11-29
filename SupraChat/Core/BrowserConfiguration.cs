@@ -31,7 +31,7 @@ public static class BrowserConfiguration
             host = "Avalonia.NativeWebView",
             engine = OperatingSystem.IsWindows() ? "Microsoft Edge WebView2" :
                 OperatingSystem.IsMacOS() ? "WKWebView" : "native-linux-webview",
-            linux_backend = OperatingSystem.IsLinux() ? "GTK settings configured; actual runtime backend not inspected" : null,
+            linux_backend = OperatingSystem.IsLinux() ? "GTK and WPE profiles configured; inspect the view to observe its selected backend" : null,
             profile = "application-owned-persistent",
             workspace_account_isolation = false,
             shares_system_browser_profile = false,
@@ -40,6 +40,8 @@ public static class BrowserConfiguration
             production_dom_tracker_connected = false,
             embedded_dom_observer_available = true,
             dom_connection_state = "per-workspace inspector; this configuration read does not inspect a running view",
+            runtime_observation = "per-view AdapterInfo and typed native handle; Page inspector Changes includes the live metadata report",
+            runtime_schema = BrowserRuntimeCapabilities.Schema,
             dom_snapshot = "bounded semantic DOM, accessible frames and open shadow roots; optional memory-only page text",
             dom_prompt_staging = "reviewed local draft into an empty observed composer; immediate readback; SupraChat does not request submission",
             managed_userscript_installed = (bool?)null,
@@ -97,6 +99,13 @@ public static class BrowserConfiguration
             gtk.EphemeralDataManager = false;
             gtk.BaseDataDirectory = Path.Combine(webRoot, "linux", "data");
             gtk.BaseCacheDirectory = Path.Combine(webRoot, "linux", "cache");
+        }
+        else if (e is Avalonia.Platform.LinuxWpeWebViewEnvironmentRequestedEventArgs wpe)
+        {
+            // WebView 12.1.0 selects WPE when available. Its network-session
+            // directory API differs from GTK; leaving it unset uses WebKit defaults.
+            wpe.DataDirectory = Path.Combine(webRoot, "linux-wpe", "data");
+            wpe.CacheDirectory = Path.Combine(webRoot, "linux-wpe", "cache");
         }
     }
 }

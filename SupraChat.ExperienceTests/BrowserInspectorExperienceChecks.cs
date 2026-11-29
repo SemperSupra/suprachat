@@ -132,7 +132,7 @@ internal static class BrowserInspectorExperienceChecks
                 var notices = scroll.GetVisualDescendants().OfType<TextBlock>().Except(commandLabels).ToArray();
                 var readerText = reader.GetVisualDescendants().OfType<TextPresenter>().ToArray();
                 var tabs = fixture.Inspector.GetVisualDescendants().OfType<TabItem>().ToArray();
-                check(commandLabels.Length == 7 && commandLabels.All(label => label.FontSize == 14 * scale),
+                check(commandLabels.Length == 8 && commandLabels.All(label => label.FontSize == 14 * scale),
                     $"inspector_owned_text_command_labels_apply_scale_{tag}");
                 check(notices.Length >= 3 && notices.All(notice => notice.FontSize == 14 * scale),
                     $"inspector_owned_text_help_and_both_statuses_apply_scale_{tag}");

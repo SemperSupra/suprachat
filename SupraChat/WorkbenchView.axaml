@@ -339,7 +339,7 @@
           <StackPanel x:Name="TerminalHeader" Grid.Row="0" Spacing="6" Margin="0,0,0,8">
             <StackPanel Grid.Column="0" Spacing="2">
               <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <TextBlock Text="Workspace terminal" FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold"
+                <TextBlock x:Name="TerminalHeadingText" Text="Workspace terminal" FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold"
                            AutomationProperties.AutomationId="Terminal.Heading" />
                 <Border x:Name="TerminalStatusPill"
                         Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"
@@ -361,6 +361,10 @@
               <Button x:Name="TerminalModeButton" Content="Interactive shell" Click="TerminalMode_Click"
                       Margin="0,0,4,0" FontSize="{DynamicResource TextSize11}" IsVisible="False"
                       AutomationProperties.AutomationId="Terminal.Mode" />
+              <Button x:Name="AgentModeButton" Content="Agent" Click="AgentMode_Click"
+                      Margin="0,0,4,0" FontSize="{DynamicResource TextSize11}"
+                      AutomationProperties.AutomationId="Workbench.AgentMode"
+                      AutomationProperties.Name="Switch between terminal and native agent" />
               <Button x:Name="TerminalStopButton" Click="TerminalStop_Click" IsEnabled="False"
                       Margin="0,0,4,0" FontSize="{DynamicResource TextSize11}"
                       AutomationProperties.AutomationId="Terminal.Stop" AutomationProperties.Name="Stop command">
@@ -468,6 +472,8 @@
             </Expander>
           </Border>
           <ContentControl Grid.Row="1" Grid.RowSpan="3" x:Name="InteractiveTerminalHost" IsVisible="False"
+                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+          <ContentControl Grid.Row="1" Grid.RowSpan="3" x:Name="AgentWorkbenchHost" IsVisible="False"
                           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
 
         </Grid>

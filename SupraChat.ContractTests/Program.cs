@@ -5,6 +5,12 @@ using Avalonia.Automation.Provider;
 using SupraChat;
 using SupraChat.Core;
 
+if (args.Length == 1 && args[0] == "--synthetic-workspace-agent-fixture")
+{
+    await WorkspaceAgentChecks.RunFixtureAsync();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--synthetic-jsonrpc-control-fixture")
 {
     await GovernedControlChecks.RunRpcFixtureAsync();
@@ -738,6 +744,10 @@ ConsentCapacityChecks.Run();
 await NativeConsentChecks.RunAsync();
 await SupraChat.ContractTests.BrowserCapabilityContractTests.RunAsync();
 await SupraChat.ContractTests.BrowserDomObservationTests.RunAsync();
+await SupraChat.ContractTests.BrowserRuntimeDriftTests.RunAsync();
+SupraChat.ContractTests.RuntimeDriftTests.Run();
+SupraChat.ContractTests.WorkspaceAgentDriftTests.Run();
+await WorkspaceAgentChecks.RunAsync();
 SupraChat.ContractTests.BrowserExperienceModePolicyTests.Run();
 await SupraChat.ContractTests.BrowserTraceShapeOracleTests.RunAsync();
 await SupraChat.ContractTests.MultiVantageDifferentialTests.RunAsync();
