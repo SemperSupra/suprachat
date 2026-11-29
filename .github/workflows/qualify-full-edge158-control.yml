@@ -1,0 +1,64 @@
+name: Qualify disposable full Microsoft Edge userscript control
+on:
+  pull_request:
+    paths:
+      - 'SupraChat.FullChromeControl/**'
+      - 'SupraChat.FullEdge158Control/**'
+      - 'tools/edge157-control/**'
+      - 'SupraChat/Core/WindowsBrowserExtensions.cs'
+      - 'SupraChat.WebViewIntegrationProbe/LoopbackFixture.cs'
+      - 'tools/browser-fixtures/suprachat-vm-canary.user.js'
+      - '.github/workflows/qualify-full-edge158-control.yml'
+permissions:
+  contents: read
+concurrency:
+  group: edge158-ordinary-controls-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  disposable-full-edge158-control:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      AVALONIA_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Pin .NET
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build native EdgeDriver wrapper over unchanged GM fixture
+        run: dotnet build SupraChat.FullEdge158Control/SupraChat.FullEdge158Control.csproj -c Release
+      - name: Independent strict Edge158 receipt-negative tests
+        run: python tools/edge157-control/verify-edge158-receipt.py --self-test
+      - name: Validate original Chrome158 and Chrome157 strict validators
+        run: |
+          python tools/full-chrome-control/verify-receipt.py --self-test
+          python tools/cft157-control/verify-receipt.py --self-test
+      - name: Retrieve unchanged upstream Violentmonkey MV3 package
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'Violentmonkey-mv3-v2.50.0.zip'
+          Invoke-WebRequest -Uri 'https://github.com/violentmonkey/violentmonkey/releases/download/v2.50.0/Violentmonkey-mv3-v2.50.0.zip' -OutFile $archive -TimeoutSec 120 -MaximumRetryCount 0
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -cne '72f1de5a2edc4bc3cd3b3ca06c2b3631cdde4f06f8ed9e8b2b565bf77258b36c') { throw 'Upstream canary archive has changed.' }
+      - name: Exercise ordinary Edge158 permissions and unchanged GM canary
+        shell: pwsh
+        run: ./tools/edge157-control/Test-FullEdge158Control.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'Violentmonkey-mv3-v2.50.0.zip') -ReceiptPath (Join-Path $env:RUNNER_TEMP 'edge158-control.json')
+      - name: Require independently accepted native and host receipts
+        if: always()
+        shell: pwsh
+        run: python tools/edge157-control/verify-edge158-receipt.py (Join-Path $env:RUNNER_TEMP 'edge158-control.json') --host (Join-Path $env:RUNNER_TEMP 'edge158-control.json.host.json') --require-pass
+      - name: Preserve bounded first-result evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-full-edge158-control
+          path: |
+            ${{ runner.temp }}/edge158-control.json
+            ${{ runner.temp }}/edge158-control.json.host.json
+            ${{ runner.temp }}/edge158-control.phase.txt
+          if-no-files-found: warn
+          retention-days: 7

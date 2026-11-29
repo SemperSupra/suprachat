@@ -28,19 +28,39 @@ internal sealed class AfterReloadDocumentObservation
 
 internal sealed class ControlReceipt
 {
+#if SUPRACHAT_EDGE158_EXPERIMENT
+    public string Schema { get; } = "suprachat-full-edge158-userscript-control/v1";
+#else
     public string Schema { get; } = "suprachat-full-chrome-userscript-control/v2";
+#endif
 #if SUPRACHAT_CFT157_EXPERIMENT
     public string Evidence { get; } = "DISPOSABLE_CFT157_EXPERIMENT_AND_LOOPBACK_ONLY";
 #else
+#if SUPRACHAT_EDGE158_EXPERIMENT
+    public string Evidence { get; } = "DISPOSABLE_FULL_EDGE158_AND_LOOPBACK_ONLY";
+#else
     public string Evidence { get; } = "DISPOSABLE_FULL_CHROME_AND_LOOPBACK_ONLY";
 #endif
+#endif
+#if SUPRACHAT_EDGE158_EXPERIMENT
+    public string Browser { get; } = "MICROSOFT_EDGE";
+#else
     public string Browser { get; } = "GOOGLE_CHROME";
+#endif
+#if SUPRACHAT_EDGE158_EXPERIMENT
+    public string Protocol { get; } = "W3C_WEBDRIVER_LOCAL_MSEDGEDRIVER_PIPE_TO_EDGE";
+#else
     public string Protocol { get; } = "W3C_WEBDRIVER_LOCAL_CHROMEDRIVER_PIPE_TO_CHROME";
+#endif
     public string ClientVersion { get; } = "Selenium.WebDriver/4.54.0";
 #if SUPRACHAT_CFT157_EXPERIMENT
     public string SelectorBaseline { get; } = "CHROME_157_EXPERIMENTAL_PUBLIC_CONTROLS";
 #else
+#if SUPRACHAT_EDGE158_EXPERIMENT
+    public string SelectorBaseline { get; } = "EDGE_158_EXPERIMENTAL_PUBLIC_CONTROLS";
+#else
     public string SelectorBaseline { get; } = "CHROME_158_PUBLIC_EXTENSION_CONTROLS";
+#endif
 #endif
     public string BrowserVersion { get; set; } = "unobserved";
     public string DriverVersion { get; set; } = "unobserved";

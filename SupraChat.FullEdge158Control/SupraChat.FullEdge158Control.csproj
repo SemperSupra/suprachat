@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);SUPRACHAT_EDGE158_EXPERIMENT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Thin Edge-only compile of the same maintained native canary and source. -->
+    <PackageReference Include="Selenium.WebDriver" Version="4.54.0" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" GeneratePathProperty="true" ExcludeAssets="all" />
+    <Reference Include="Microsoft.Web.WebView2.Core">
+      <HintPath>$(PkgMicrosoft_Web_WebView2)/lib_manual/netcoreapp3.0/Microsoft.Web.WebView2.Core.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Compile Include="../SupraChat.FullChromeControl/Program.cs" Link="Program.cs" />
+    <Compile Include="../SupraChat.FullChromeControl/ChromeCanary.cs" Link="ChromeCanary.cs" />
+    <Compile Include="../SupraChat.FullChromeControl/Receipt.cs" Link="Receipt.cs" />
+    <Compile Include="../SupraChat.FullChromeControl/OwnedProcesses.cs" Link="OwnedProcesses.cs" />
+    <Compile Include="../SupraChat.FullChromeControl/NativeFolderPicker.cs" Link="NativeFolderPicker.cs" />
+    <Compile Include="../SupraChat.FullChromeControl/GlobalUsings.cs" Link="GlobalUsings.cs" />
+    <Compile Include="../SupraChat/Core/WindowsBrowserExtensions.cs" Link="Product/WindowsBrowserExtensions.cs" />
+    <Compile Include="../SupraChat/Core/WindowsBrowserEnvironment.cs" Link="Product/WindowsBrowserEnvironment.cs" />
+    <Compile Include="../SupraChat.WebViewIntegrationProbe/LoopbackFixture.cs" Link="Fixture/LoopbackFixture.cs" />
+    <EmbeddedResource Include="../tools/browser-fixtures/suprachat-vm-canary.user.js" Link="Fixture/suprachat-vm-canary.user.js" />
+  </ItemGroup>
+</Project>
