@@ -18,14 +18,15 @@ internal static class WorkspaceAgentChecks
         return Process.Start(start)!;
     }
 
-    private static WorkspaceAgentSession CreateSession(string cwd, Action<CodexAppServerClient>? capture = null) =>
+    private static WorkspaceAgentSession CreateSession(string cwd, Action<CodexAppServerClient>? capture = null,
+        Func<CancellationToken, Task>? waitForNextModelPoll = null) =>
         new(new("synthetic-workspace", "synthetic-local-session", cwd), async token =>
         {
             var client = new CodexAppServerClient(StartFixture());
             capture?.Invoke(client);
             try { await client.InitializeAsync(token); return client; }
             catch { await client.DisposeAsync(); throw; }
-        });
+        }, waitForNextModelPoll);
 
     private static async Task Until(Func<bool> predicate, string message)
     {
@@ -156,7 +157,83 @@ internal static class WorkspaceAgentChecks
             await Until(() => !overflow.IsRunning, "Unconsumed subscriber grew without bounds.");
             Check(overflow.ProtocolHealth.FailureCode == "CODEX_SUBSCRIBER_OVERFLOW", "Event loss was not a typed fail-closed protocol fault.");
         }
+        await CheckAvailabilityWatchAsync(cwd);
         Console.WriteLine("Workspace Agent checks PASS (native launch isolation, real stdio, approvals/input, stale binding/request, steer/interrupt, early completion, bounded output, protocol failure, teardown)");
+    }
+
+    private static async Task CheckAvailabilityWatchAsync(string cwd)
+    {
+        using var ticks = new ModelPollTicks();
+        CodexAppServerClient? transport = null;
+        await using var session = CreateSession(cwd, value => transport = value, ticks.WaitAsync);
+        Check(!session.Snapshot.ModelAvailabilityPollingEnabled && ticks.Waiters == 0,
+            "Native availability watch started on session construction.");
+        await session.ConnectAsync(session.BindingEpoch);
+        var initial = session.Snapshot;
+        Check(!initial.ModelAvailabilityPollingEnabled && initial.ModelAvailabilityNextCheckAt is null && ticks.Waiters == 0,
+            "Connect silently enabled periodic model polling.");
+        await session.SendAsync(session.BindingEpoch, "hold");
+        var turn = session.Snapshot.TurnId;
+        await using var events = transport!.SubscribeEvents();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        async Task Event(string method)
+        {
+            while ((await events.Reader.ReadAsync(deadline.Token)).Method != method) { }
+        }
+        await transport.RequestAsync("fixture/hold-models", cancellationToken: deadline.Token);
+        await session.SetModelAvailabilityPollingAsync(session.BindingEpoch, true);
+        await Until(() => ticks.Waiters == 1 && session.Snapshot.ModelAvailabilityNextCheckAt is not null, "Enabled watch did not schedule a check.");
+        ticks.Tick();
+        await Event("fixture/modelListHeld");
+        Check(session.Snapshot.ModelAvailabilityPollInFlight, "In-flight metadata observation not exposed.");
+        // The fixture withholds model/list while answering steering, so this
+        // detects starvation caused by sharing the agent mutation gate.
+        await session.SendAsync(session.BindingEpoch, "steer toward tests", steer: true).WaitAsync(TimeSpan.FromSeconds(5));
+        await session.SetModelAvailabilityPollingAsync(session.BindingEpoch, false).WaitAsync(TimeSpan.FromSeconds(5));
+        Check(!session.Snapshot.ModelAvailabilityPollingEnabled && !session.Snapshot.ModelAvailabilityPollInFlight &&
+            session.Snapshot.ModelAvailabilityNextCheckAt is null && session.Snapshot.TurnId == turn && session.Snapshot.HasActiveTurn,
+            "Pausing availability checks interrupted or replaced the active native turn.");
+        await transport.RequestAsync("fixture/models-drift", cancellationToken: deadline.Token);
+        await transport.RequestAsync("fixture/release-models", cancellationToken: deadline.Token);
+        await Event("fixture/modelListReleased");
+        Check(session.Snapshot.ModelInventoryObservedAt == initial.ModelInventoryObservedAt &&
+            session.Snapshot.ObservedModelIds.SequenceEqual(initial.ObservedModelIds) && session.Snapshot.ModelInventoryCurrent,
+            "Late response from a paused polling generation updated the current observation.");
+        await session.RefreshModelInventoryAsync(session.BindingEpoch);
+        var manual = session.Snapshot;
+        Check(!manual.ModelAvailabilityPollingEnabled && manual.ObservedModelIds.Contains("fixture-model-new") &&
+            manual.ModelInventoryObservedAt >= initial.ModelInventoryObservedAt && manual.TurnId == turn && manual.HasActiveTurn,
+            "Manual Refresh while paused failed or changed native execution.");
+        await session.SetModelAvailabilityPollingAsync(session.BindingEpoch, true);
+        await Until(() => ticks.Waiters == 1, "Resume did not recreate the local poll wait.");
+        ticks.Tick();
+        await Until(() => session.Snapshot.ModelInventoryObservedAt > manual.ModelInventoryObservedAt,
+            "Resumed watch did not collect an actual fresh observation.");
+        await Refused(() => session.SetModelAvailabilityPollingAsync(Guid.NewGuid(), false), "Stale workspace paused a current watch.");
+        Check(session.Snapshot.ModelAvailabilityPollingEnabled, "Stale pause changed the current preference.");
+        await Until(() => ticks.Waiters == 1, "Resumed watch did not schedule its next check.");
+        await transport.RequestAsync("fixture/hold-models", cancellationToken: deadline.Token);
+        ticks.Tick();
+        await Event("fixture/modelListHeld");
+        await session.CloseAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Check(session.Snapshot.Phase == "closed" && !session.Snapshot.ModelAvailabilityPollInFlight && ticks.Waiters == 0,
+            "Closing a workspace left an availability poll or process pending.");
+        Console.WriteLine("Native availability watch checks PASS (default off, pause fences held read, steer independent, manual refresh, resume, stale epoch, close)");
+    }
+
+    private sealed class ModelPollTicks : IDisposable
+    {
+        private readonly SemaphoreSlim _ticks = new(0);
+        private int _waiters;
+        internal int Waiters => Volatile.Read(ref _waiters);
+        internal async Task WaitAsync(CancellationToken token)
+        {
+            Interlocked.Increment(ref _waiters);
+            try { await _ticks.WaitAsync(token); }
+            finally { Interlocked.Decrement(ref _waiters); }
+        }
+        internal void Tick() => _ticks.Release();
+        public void Dispose() => _ticks.Dispose();
     }
 
     public static async Task RunFixtureAsync()
@@ -166,6 +243,8 @@ internal static class WorkspaceAgentChecks
         var cwd = "";
         var awaiting = "";
         var modelDrift = false;
+        var holdModels = false;
+        JsonElement? heldModelsId = null;
         async Task Write(object value) { await Console.Out.WriteLineAsync(JsonSerializer.Serialize(value)); await Console.Out.FlushAsync(); }
         Task Reply(JsonElement id, object value) => Write(new { id = id.Clone(), result = value });
         Task Notify(string method, object value) => Write(new { method, @params = value });
@@ -217,9 +296,23 @@ internal static class WorkspaceAgentChecks
                 case "account/read":
                     Check(!p.GetProperty("refreshToken").GetBoolean(), "Fixture attempted forced account refresh.");
                     await Reply(id, new { account = new { type = "chatgpt" }, requiresOpenaiAuth = true }); break;
-                case "model/list": await Reply(id, new { data = (modelDrift ? new[] { "fixture-model", "fixture-model-new" } : new[] { "fixture-model" })
-                    .Select(value => new { id = value }).ToArray(), nextCursor = (string?)null }); break;
+                case "model/list":
+                    if (holdModels)
+                    {
+                        holdModels = false; heldModelsId = id.Clone();
+                        await Notify("fixture/modelListHeld", new { });
+                    }
+                    else await Reply(id, new { data = (modelDrift ? new[] { "fixture-model", "fixture-model-new" } : new[] { "fixture-model" })
+                        .Select(value => new { id = value }).ToArray(), nextCursor = (string?)null });
+                    break;
                 case "fixture/models-drift": modelDrift = true; await Reply(id, new { }); break;
+                case "fixture/hold-models": holdModels = true; await Reply(id, new { }); break;
+                case "fixture/release-models":
+                    Check(heldModelsId is not null, "No held availability request.");
+                    await Reply(heldModelsId!.Value, new { data = new[] { new { id = "fixture-model-new" } }, nextCursor = (string?)null });
+                    heldModelsId = null;
+                    await Notify("fixture/modelListReleased", new { });
+                    await Reply(id, new { }); break;
                 case "thread/start":
                     cwd = p.GetProperty("cwd").GetString()!;
                     Check(!p.TryGetProperty("modelProvider", out _) && !p.TryGetProperty("baseInstructions", out _) &&

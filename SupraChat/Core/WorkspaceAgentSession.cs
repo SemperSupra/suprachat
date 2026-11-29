@@ -27,6 +27,9 @@ public sealed record WorkspaceAgentSnapshot(Guid BindingEpoch, string WorkspaceI
     public string? Sandbox { get; init; }
     public DateTimeOffset? ModelInventoryObservedAt { get; init; }
     public bool ModelInventoryCurrent { get; init; }
+    public bool ModelAvailabilityPollingEnabled { get; init; }
+    public bool ModelAvailabilityPollInFlight { get; init; }
+    public DateTimeOffset? ModelAvailabilityNextCheckAt { get; init; }
 }
 
 /// <summary>
@@ -46,8 +49,10 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
     private readonly object _sync = new();
     private readonly SemaphoreSlim _operations = new(1, 1);
     private readonly SemaphoreSlim _eventGate = new(1, 1);
+    private readonly SemaphoreSlim _modelInventoryGate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Func<CancellationToken, Task<CodexAppServerClient>> _start;
+    private readonly Func<CancellationToken, Task> _waitForNextModelPoll;
     private readonly List<WorkspaceAgentMessage> _messages = new();
     private readonly List<WorkspaceAgentActivity> _activities = new();
     private readonly List<WorkspaceAgentRequest> _requests = new();
@@ -58,6 +63,12 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
     private CodexAppServerClient.CodexEventSubscription? _subscription;
     private Task _monitor = Task.CompletedTask;
     private Task _modelPoll = Task.CompletedTask;
+    private Task _modelPollRetirements = Task.CompletedTask;
+    private CancellationTokenSource? _modelPollCancellation;
+    private long _modelPollGeneration;
+    private bool _modelAvailabilityPollingEnabled;
+    private bool _modelAvailabilityPollInFlight;
+    private DateTimeOffset? _modelAvailabilityNextCheckAt;
     private Task? _closing;
     private string _phase = "disconnected";
     private string? _threadId, _turnId, _model, _modelProvider, _serverUserAgent;
@@ -74,7 +85,8 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
         : this(binding, token => CodexAppServerClient.StartNativeAsync(binding.WorkingDirectory, token)) { }
 
     internal WorkspaceAgentSession(WorkspaceAgentBinding binding,
-        Func<CancellationToken, Task<CodexAppServerClient>> start)
+        Func<CancellationToken, Task<CodexAppServerClient>> start,
+        Func<CancellationToken, Task>? waitForNextModelPoll = null)
     {
         ArgumentNullException.ThrowIfNull(binding);
         if (string.IsNullOrWhiteSpace(binding.WorkspaceId) || string.IsNullOrWhiteSpace(binding.SessionId) ||
@@ -82,6 +94,7 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
             throw new ArgumentException("AGENT_BINDING_INVALID");
         Binding = binding with { WorkingDirectory = Path.GetFullPath(binding.WorkingDirectory) };
         _start = start;
+        _waitForNextModelPoll = waitForNextModelPoll ?? (token => Task.Delay(TimeSpan.FromMinutes(2), token));
     }
 
     public WorkspaceAgentBinding Binding { get; }
@@ -97,7 +110,10 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
                 _requests.ToArray(), _faults.ToArray(), _eventCount, _trimmed, _revision,
                 _client?.ProtocolHealth, _notice)
                 { ApprovalPolicy = _approvalPolicy, ApprovalReviewer = _approvalReviewer, Sandbox = _sandbox,
-                    ModelInventoryObservedAt = _modelInventoryObservedAt, ModelInventoryCurrent = _modelInventoryCurrent };
+                    ModelInventoryObservedAt = _modelInventoryObservedAt, ModelInventoryCurrent = _modelInventoryCurrent,
+                    ModelAvailabilityPollingEnabled = _modelAvailabilityPollingEnabled,
+                    ModelAvailabilityPollInFlight = _modelAvailabilityPollInFlight,
+                    ModelAvailabilityNextCheckAt = _modelAvailabilityNextCheckAt };
         }
     }
     private bool ActiveTurn => _phase is "starting" or "running" or "waiting" or "interrupting";
@@ -170,7 +186,7 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
                 _phase = "ready";
                 _notice = "Native thread ready. Send starts a model turn with workspace-write sandbox and on-request approvals.";
                 AddActivity("thread/start", "Native thread created; no model turn sent.");
-                _modelPoll = Task.Run(PollModelInventoryAsync);
+                if (_modelAvailabilityPollingEnabled) StartModelPollLocked();
             }
             Publish();
         }
@@ -182,11 +198,56 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
         finally { _operations.Release(); }
     }
 
-    public async Task RefreshModelInventoryAsync(Guid epoch, CancellationToken cancellationToken = default)
+    public Task RefreshModelInventoryAsync(Guid epoch, CancellationToken cancellationToken = default) =>
+        RefreshModelInventoryCoreAsync(epoch, null, cancellationToken);
+
+    /// <summary>Controls only availability metadata polling. It never interrupts a model turn.</summary>
+    public Task SetModelAvailabilityPollingAsync(Guid epoch, bool enabled)
+    {
+        Task stopped;
+        lock (_sync)
+        {
+            RequireEpoch(epoch);
+            if (_modelAvailabilityPollingEnabled == enabled) return _modelPollRetirements;
+            _modelAvailabilityPollingEnabled = enabled;
+            stopped = RetireModelPollLocked();
+            if (enabled && _client?.IsRunning == true && _threadId is not null) StartModelPollLocked();
+            AddActivity("model/list/watch", enabled
+                ? "Periodic availability checks enabled locally; no model inference."
+                : "Periodic availability checks paused; manual Refresh remains available.");
+        }
+        Publish();
+        return stopped;
+    }
+
+    private void StartModelPollLocked()
+    {
+        var generation = ++_modelPollGeneration;
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _modelPollCancellation = cancellation;
+        _modelPoll = Task.Run(() => PollModelInventoryAsync(generation, cancellation));
+    }
+
+    private Task RetireModelPollLocked()
+    {
+        _modelPollGeneration++;
+        _modelPollCancellation?.Cancel();
+        _modelPollCancellation = null;
+        _modelAvailabilityPollInFlight = false;
+        _modelAvailabilityNextCheckAt = null;
+        if (!_modelPoll.IsCompleted)
+            _modelPollRetirements = _modelPollRetirements.IsCompleted ? _modelPoll : Task.WhenAll(_modelPollRetirements, _modelPoll);
+        _modelPoll = Task.CompletedTask;
+        return _modelPollRetirements;
+    }
+
+    private async Task RefreshModelInventoryCoreAsync(Guid epoch, long? pollGeneration, CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
         linked.CancelAfter(TimeSpan.FromSeconds(15));
-        await _operations.WaitAsync(linked.Token).ConfigureAwait(false);
+        // Metadata has its own single-flight gate. A slow model/list response must
+        // not hold the turn/send/steer gate or interrupt the agent's work.
+        await _modelInventoryGate.WaitAsync(linked.Token).ConfigureAwait(false);
         var observing = false;
         try
         {
@@ -194,12 +255,18 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
             {
                 RequireEpoch(epoch);
                 if (_client?.IsRunning != true || _threadId is null) throw new InvalidOperationException("AGENT_CONNECT_FIRST");
+                if (pollGeneration is { } generation &&
+                    (!_modelAvailabilityPollingEnabled || generation != _modelPollGeneration)) return;
                 observing = true;
+                if (pollGeneration is not null) _modelAvailabilityPollInFlight = true;
             }
+            if (pollGeneration is not null) Publish();
             var models = await _client!.RequestAsync("model/list", Json(new { limit = 64 }), linked.Token).ConfigureAwait(false);
             lock (_sync)
             {
                 RequireEpoch(epoch);
+                if (pollGeneration is { } generation &&
+                    (!_modelAvailabilityPollingEnabled || generation != _modelPollGeneration || linked.IsCancellationRequested)) return;
                 SetModelInventory(models);
                 AddActivity("model/list", "Native model availability observed. This is not a model behavior evaluation.");
             }
@@ -207,15 +274,28 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
         }
         catch (Exception) when (observing && !_closingRequested)
         {
+            var publishGap = false;
             lock (_sync)
             {
-                _modelInventoryCurrent = false;
-                AddActivity("model/list", "Availability observation gap; previous inventory is retained as stale evidence.");
+                // A local pause is not a failed observation. Ignore the fenced
+                // response/gap of the cancelled generation, retaining its real
+                // prior timestamp and the currently active turn.
+                if (pollGeneration is null || (pollGeneration == _modelPollGeneration && !cancellationToken.IsCancellationRequested))
+                {
+                    _modelInventoryCurrent = false;
+                    AddActivity("model/list", "Availability observation gap; previous inventory is retained as stale evidence.");
+                    publishGap = true;
+                }
             }
-            Publish();
+            if (publishGap) Publish();
             throw;
         }
-        finally { _operations.Release(); }
+        finally
+        {
+            lock (_sync)
+                if (pollGeneration == _modelPollGeneration) _modelAvailabilityPollInFlight = false;
+            _modelInventoryGate.Release();
+        }
     }
 
     private void SetModelInventory(JsonElement response)
@@ -231,18 +311,44 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
             _models.Length == data.GetArrayLength();
     }
 
-    private async Task PollModelInventoryAsync()
+    private async Task PollModelInventoryAsync(long generation, CancellationTokenSource cancellation)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(2));
+        using var ownedCancellation = cancellation;
+        var token = cancellation.Token;
         try
         {
-            while (await timer.WaitForNextTickAsync(_lifetime.Token).ConfigureAwait(false))
+            while (!token.IsCancellationRequested)
             {
-                try { await RefreshModelInventoryAsync(BindingEpoch, _lifetime.Token).ConfigureAwait(false); }
-                catch (Exception) when (!_lifetime.IsCancellationRequested) { /* Gap is visible in the snapshot. */ }
+                lock (_sync)
+                {
+                    if (generation != _modelPollGeneration || !_modelAvailabilityPollingEnabled) return;
+                    _modelAvailabilityNextCheckAt = DateTimeOffset.UtcNow.AddMinutes(2);
+                }
+                Publish();
+                await _waitForNextModelPoll(token).ConfigureAwait(false);
+                lock (_sync)
+                {
+                    if (generation != _modelPollGeneration || !_modelAvailabilityPollingEnabled) return;
+                    _modelAvailabilityNextCheckAt = null;
+                }
+                try { await RefreshModelInventoryCoreAsync(BindingEpoch, generation, token).ConfigureAwait(false); }
+                catch (Exception) when (!token.IsCancellationRequested) { /* Gap is visible in the snapshot. */ }
             }
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception) when (token.IsCancellationRequested) { /* Native teardown may also close a pending read. */ }
+        finally
+        {
+            lock (_sync)
+            {
+                if (generation == _modelPollGeneration)
+                {
+                    _modelPollCancellation = null;
+                    _modelAvailabilityPollInFlight = false;
+                    _modelAvailabilityNextCheckAt = null;
+                }
+            }
+        }
     }
 
     public async Task SendAsync(Guid epoch, string text, bool steer = false, CancellationToken cancellationToken = default)
@@ -646,6 +752,7 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
             if (_closingRequested) return;
             _phase = "faulted"; _awaitingTurn = false; _earlyEvents.Clear(); _requests.Clear();
             _modelInventoryCurrent = false;
+            RetireModelPollLocked();
             AddFault(code);
             _notice = code == "AGENT_NATIVE_SIGN_IN_REQUIRED"
                 ? "Sign in using the installed Codex CLI, then reconnect here. Browser sign-in is a separate account session."
@@ -663,6 +770,7 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
             _closingRequested = true;
             _phase = "closing";
             _requests.Clear(); _earlyEvents.Clear();
+            RetireModelPollLocked();
             _notice = "Closing the owned app-server. No provider completion is inferred.";
             _lifetime.Cancel();
             return _closing = CloseCoreAsync();
@@ -673,13 +781,14 @@ public sealed class WorkspaceAgentSession : IAsyncDisposable
         // Connect may still be returning an owned process. Wait for its bounded
         // operation to unwind, then dispose the latest assigned client.
         await _operations.WaitAsync().ConfigureAwait(false);
+        await _modelInventoryGate.WaitAsync().ConfigureAwait(false);
         try
         {
             if (_subscription is not null) await _subscription.DisposeAsync().ConfigureAwait(false);
             if (_client is not null) await _client.DisposeAsync().ConfigureAwait(false);
         }
-        finally { _operations.Release(); }
-        try { await Task.WhenAll(_monitor, _modelPoll).ConfigureAwait(false); } catch (OperationCanceledException) { }
+        finally { _modelInventoryGate.Release(); _operations.Release(); }
+        try { await Task.WhenAll(_monitor, _modelPoll, _modelPollRetirements).ConfigureAwait(false); } catch (OperationCanceledException) { }
         lock (_sync) { _phase = "closed"; _notice = "Owned app-server closed. Native history remains with Codex."; }
         Publish();
     }

@@ -79,6 +79,7 @@ public partial class MainWindow : Window
         InitializeBrowserPreferences();
         InitializeExperience();
         InitializeApplicationLifetime();
+        InitializeLocalDriftWatch();
         var shortcutModifier = OperatingSystem.IsMacOS() ? "Command" : "Control";
         AutomationProperties.SetAcceleratorKey(ChatPaneFocusButton, $"{shortcutModifier}+1");
         AutomationProperties.SetAcceleratorKey(TerminalPaneFocusButton, "F6");
@@ -253,6 +254,7 @@ public partial class MainWindow : Window
     {
         var tab = new TabStripItem { Content = settings.Name };
         var workbench = new WorkbenchView(enableNativeTerminal: !_previewMode);
+        workbench.AttachDriftWatch(_localDriftWatch);
         workbench.ApplyTerminalSettings(settings);
         var session = new PairedChatSession(webView, workbench, tab, settings);
         InitializePageObservation(session);

@@ -1,0 +1,113 @@
+name: Compare observed native Codex protocol (public)
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qualify-codex-observed-runtime.yml'
+      - 'tools/qualify-codex-native.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-observed-protocol-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  native-protocol:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            rid: win-x64
+            asset: codex-x86_64-pc-windows-msvc.exe.tar.gz
+            member: codex-x86_64-pc-windows-msvc.exe
+            sha256: 95400b6b3f43f32ebdef9f02b444cc3fe7a9a16d10ce7db1dd8df7a7f5d584a4
+          - os: ubuntu-24.04
+            rid: linux-x64
+            asset: codex-x86_64-unknown-linux-musl.tar.gz
+            member: codex-x86_64-unknown-linux-musl
+            sha256: a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392
+          - os: macos-26
+            rid: osx-arm64
+            asset: codex-aarch64-apple-darwin.tar.gz
+            member: codex-aarch64-apple-darwin
+            sha256: bd121f8abd6b28b3fc476da04a348e25a83e89eda19d39107f68f8e966053092
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      # Observed in the local acceptance inventory. This is a comparison, not a
+      # change to SupraChat's bundled runtime, native account or model route.
+      SUPRACHAT_COMPARISON_VERSION: '0.172.0'
+      SUPRACHAT_COMPARISON_ASSET: ${{ matrix.asset }}
+      SUPRACHAT_COMPARISON_MEMBER: ${{ matrix.member }}
+      SUPRACHAT_COMPARISON_SHA256: ${{ matrix.sha256 }}
+      AVALONIA_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Fetch and verify the exact public native executable
+        shell: python {0}
+        run: |
+          import hashlib, json, os, pathlib, tarfile, urllib.request
+          version = os.environ['SUPRACHAT_COMPARISON_VERSION']
+          asset = os.environ['SUPRACHAT_COMPARISON_ASSET']
+          member = os.environ['SUPRACHAT_COMPARISON_MEMBER']
+          expected = os.environ['SUPRACHAT_COMPARISON_SHA256']
+          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'suprachat-codex-comparison'
+          root.mkdir(parents=True, exist_ok=True)
+          archive = root / asset
+          url = 'https://github.com/openai/codex/releases/download/rust-v' + version + '/' + asset
+          digest = hashlib.sha256()
+          size = 0
+          with urllib.request.urlopen(url, timeout=60) as response, archive.open('wb') as output:
+              while block := response.read(1024 * 1024):
+                  size += len(block)
+                  if size > 160 * 1024 * 1024:
+                      raise RuntimeError('COMPARISON_ARCHIVE_OVERSIZED')
+                  digest.update(block)
+                  output.write(block)
+          if digest.hexdigest() != expected:
+              raise RuntimeError('COMPARISON_ARCHIVE_HASH_MISMATCH')
+          executable = root / ('codex.exe' if os.name == 'nt' else 'codex')
+          with tarfile.open(archive, 'r:gz') as bundle:
+              matches = [item for item in bundle.getmembers()
+                         if item.name.removeprefix('./') == member and item.isfile()]
+              if len(matches) != 1 or matches[0].size > 512 * 1024 * 1024:
+                  raise RuntimeError('COMPARISON_EXECUTABLE_MEMBER_MISMATCH')
+              with bundle.extractfile(matches[0]) as source, executable.open('wb') as output:
+                  while block := source.read(1024 * 1024):
+                      output.write(block)
+          if os.name != 'nt':
+              executable.chmod(0o700)
+          evidence = pathlib.Path('artifacts/codex-observed')
+          evidence.mkdir(parents=True, exist_ok=True)
+          (evidence / 'source.json').write_text(json.dumps({
+              'schema': 'suprachat-native-codex-comparison-source/v1',
+              'source_sha': os.environ['GITHUB_SHA'], 'version': version,
+              'source_url': url, 'archive_sha256': digest.hexdigest(),
+              'changes_packaged_runtime': False, 'owner_profile_accessed': False
+          }, indent=2) + '\n', encoding='utf-8')
+
+      - name: Reuse credential-free initialize, schema and EOF qualification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = if ($IsWindows) { 'codex.exe' } else { 'codex' }
+          $executable = Join-Path (Join-Path $env:RUNNER_TEMP 'suprachat-codex-comparison') $name
+          python tools/qualify-codex-native.py --executable $executable --expected-version $env:SUPRACHAT_COMPARISON_VERSION --output artifacts/codex-observed/protocol.json
+          if ($LASTEXITCODE -ne 0) { throw 'Observed native Codex comparison failed. Preserve the bounded receipt.' }
+
+      - name: Preserve exact comparison evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-observed-codex-protocol-${{ matrix.rid }}
+          path: artifacts/codex-observed/*.json
+          retention-days: 7
+          if-no-files-found: warn

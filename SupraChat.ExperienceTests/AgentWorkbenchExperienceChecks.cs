@@ -27,6 +27,16 @@ internal static class AgentWorkbenchExperienceChecks
         var epoch = agent.Snapshot!.BindingEpoch;
         var prompt = agent.FindControl<TextBox>("AgentPromptInput")!;
         prompt.Text = "human agent draft";
+        var availability = agent.FindControl<CheckBox>("AgentAvailabilityPolling")!;
+        check(availability.IsChecked == false && !agent.Snapshot!.ModelAvailabilityPollingEnabled,
+            "agent_availability_polling_defaults_off_locally");
+        availability.IsChecked = true;
+        availability.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Flush();
+        check(agent.Snapshot is { Connected: false, ModelAvailabilityPollingEnabled: true } && prompt.Text == "human agent draft",
+            "agent_availability_checkbox_preserves_draft_without_starting_connection");
+        check(AutomationProperties.GetAutomationId(availability) == "Agent.AvailabilityPolling" &&
+            !string.IsNullOrWhiteSpace(AutomationProperties.GetName(availability)), "agent_availability_control_has_accessible_semantics");
         check(host.IsVisible && agent.Snapshot is { Connected: false, Phase: "disconnected" }, "agent_mode_creates_no_process_or_model_turn");
         check(AutomationProperties.GetAutomationId(prompt) == "Agent.Prompt" &&
             !string.IsNullOrWhiteSpace(AutomationProperties.GetName(prompt)), "agent_prompt_has_native_accessibility_semantics");
@@ -37,6 +47,8 @@ internal static class AgentWorkbenchExperienceChecks
         Flush();
         check(ReferenceEquals(host.Content, agent) && agent.Snapshot!.BindingEpoch == epoch && prompt.Text == "human agent draft",
             "terminal_agent_mode_switch_preserves_thread_owner_and_human_draft");
+        check(availability.IsChecked == true && agent.Snapshot!.ModelAvailabilityPollingEnabled,
+            "agent_polling_preference_survives_mode_switch_without_new_owner");
         using (var image = window.CaptureRenderedFrame())
             image?.Save(Path.Combine(output, "agent-workbench-disconnected.png"));
 
@@ -49,6 +61,13 @@ internal static class AgentWorkbenchExperienceChecks
         agent.Bind(new(original.WorkspaceId, original.SessionId, original.WorkingDirectory));
         Flush();
         check(prompt.Text == "human agent draft", "agent_restores_original_workspace_draft_without_overwrite");
+        check(availability.IsChecked == true && agent.Snapshot!.ModelAvailabilityPollingEnabled && !agent.Snapshot.Connected,
+            "agent_perview_polling_preference_survives_rebind_without_connecting");
+        availability.IsChecked = false;
+        availability.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Flush();
+        check(!agent.Snapshot!.ModelAvailabilityPollingEnabled && prompt.Text == "human agent draft",
+            "agent_local_pause_keeps_human_draft");
         agent.SuspendBinding();
         Flush();
         check(!agent.FindControl<Button>("AgentConnectButton")!.IsEnabled && !agent.FindControl<Button>("AgentSendButton")!.IsEnabled &&

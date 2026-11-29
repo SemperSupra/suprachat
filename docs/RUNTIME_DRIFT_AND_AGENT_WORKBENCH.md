@@ -70,11 +70,17 @@ current thread/turn; interruption acknowledgement is not proof that an in-flight
 effect stopped. Typed requests permit only the explicitly supported one-request
 decisions. Unsupported, incomplete or stale requests are refused.
 
-While connected, a two-minute native `model/list` poll records the actual response
-time and completeness. Failed, malformed or paginated inventories remain gaps;
-an ordinary UI repaint cannot refresh them. The combined drift receipt expires
-after three minutes, allowing the poll interval and bounded response time. This
-is an availability/protocol observation and makes no model inference request.
+Connect performs one bounded native `model/list` observation. **Check model
+availability every two minutes** is a separate, initially paused local control: enable it for
+two-minute checks while connected, pause it without interrupting the native
+turn, or choose **Refresh availability** for a single check while paused. The
+metadata gate is separate from turn control, so a held inventory response does
+not block steering or interruption. Pause cancels and fences the automatic
+observation; its acknowledgment does not claim the upstream request was undone.
+Failed, malformed or paginated inventories remain gaps, and an ordinary UI
+repaint cannot refresh their actual response timestamp. The combined drift
+receipt expires after three minutes. This is an availability/protocol observation
+and makes no model inference request.
 
 The shared automation executable exposes:
 
@@ -88,6 +94,89 @@ invoke a harness/model. It rejects unknown/repeated fields and oversized input.
 The assessment clock is host UTC; callers cannot supply a convenient clock to
 make stale evidence appear fresh. No command, patch, prompt or embedded script
 from an input packet is executed.
+
+## Local Drift Watch
+
+The **Drift Watch** option shares the workbench pane with Terminal and Agent.
+One application-owned service supplies every workspace view. **Start**, **Pause**,
+**Check now**, and the cadence control share the same local settings and latest
+receipt with the CLI and agent interface. A new state directory starts paused,
+with a 60-minute cadence; supported cadences are 15 through 1,440 minutes.
+
+An enabled setting is saved intent. It does not prove that a process is alive.
+The watch runs while SupraChat or `drift-watch-run` is open. Closing the app or
+foreground process cancels its owned checks and releases ownership. Reopening
+honors the saved setting. The application never creates an OpenAI/ChatGPT task,
+OS scheduled task, daemon, model turn or source-editing agent as a consequence of
+enabling the watch. If an existing local service manager is used to keep the
+foreground command running, that manager owns its process lifetime.
+
+The watch compares the build's existing supported package/runtime pins against
+fixed public NuGet and OpenAI Codex release endpoints. Package pins are derived
+from the owning build source and the existing Codex catalog, rather than a
+separate hand-maintained version list. The machine contract reports exact
+sources, pin evidence and bounds. Requests are unauthenticated HTTPS GETs, with
+bounded responses and timeouts and no arbitrary URL or redirect support. Only
+normalized version metadata, timestamps, reasons and evidence hashes are retained;
+release prose is never interpreted as a command or a model instruction.
+
+A different upstream version is **availability evidence**, not a reproduced
+runtime defect, a recommended upgrade, model behavior qualification or permission
+to modify source. Browser and Agent runtime observations remain their own evidence
+planes. Comparing a fixed private model-behavior cohort still requires the
+existing admitted model route, independent validator, comparable baseline and
+budget. A local capable actor may consume these receipts, reconcile the current
+DLE, and prepare the smallest authorized adaptation using the existing source
+and qualification path.
+
+Settings and the latest receipt are bounded atomic local files under SupraChat's
+application-data directory. Independent processes serialize settings updates and
+hold an OS-owned check lease; the persisted due time prevents duplicate scheduled
+checks. Pause changes an epoch so a quickly resumed watch cannot adopt a late
+result from before the pause. Check now works while paused and never enables the
+schedule. Failed sources retain the last successfully observed version and its
+original timestamp as explicitly incomplete evidence. A receipt fingerprint
+ignores normal timestamp churn so repeated identical findings can be deduplicated.
+These files are control and evidence projections, not a second project work ledger.
+They are unsigned local observations: their hashes bind the recorded inputs for
+comparison, but do not authenticate a validator or provide cryptographic
+attestation. Corrupt or inconsistent state is refused instead of becoming a new
+enabled default or an invented success.
+
+| CLI | JSON-RPC | Effect |
+| --- | --- | --- |
+| `drift-watch-contract` | `drift/watch/contract` | Read fixed sources, source pins, bounds and side effects without network access |
+| `drift-watch-status` | `drift/watch/status` | Read saved settings, receipt freshness and observed runner/check state |
+| `drift-watch-configure` | `drift/watch/configure` | Partially update enabled state and/or cadence; omitted fields retain their current values |
+| `drift-watch-check` | `drift/watch/check` | Perform one bounded local public metadata check, including while paused |
+| `drift-watch-run` | Foreground CLI lifetime | Run the local scheduler until Ctrl+C or termination, under the saved settings |
+
+```text
+suprachat-cli drift-watch-configure --enabled true --cadence-minutes 60
+suprachat-cli drift-watch-run
+```
+
+From another local terminal, `suprachat-cli drift-watch-configure --enabled false`
+pauses checks. `Ctrl+C` stops the foreground process without changing the saved
+setting. For disposable qualification or an explicitly separate local instance,
+CLI commands accept `--state-dir <absolute-directory>`; the equivalent JSON-RPC
+field is `state_directory`. Configure additionally accepts `enabled` and
+`cadence_minutes`. Unknown, repeated, malformed or mutation-shaped fields are
+rejected. Help never invokes an operation. CLI stdout and JSON-RPC responses are
+structured data, with no need to scrape a GUI or terminal presentation.
+
+A single-check response includes `check_disposition` and `committed_check_id`.
+`COMPLETED` or `UNKNOWN` identifies a newly committed receipt; the latter retains
+explicit source gaps. Contention, cancellation, a pause, invalid state or storage
+failure has its own disposition and no committed ID. Reading a retained receipt
+after a cancelled or skipped request is not proof that the requested check ran.
+
+Qualification includes real CLI and stdio processes, cross-process partial
+settings updates, cancellation/freshness/lease adversarial fixtures, and owned
+UI semantics and compact layout. Public runners also preserve actual public HTTP
+observations, including explicit UNKNOWN failures. The separate observed-Codex
+comparison workflow reuses the existing credential-free schema/initialize/EOF
+probe against an exact hash-pinned version without changing the packaged runtime.
 
 ## What may run in parallel
 

@@ -78,6 +78,7 @@ internal static class Program
         Flush();
         WorkbenchExperienceChecks.Run(Check);
         AgentWorkbenchExperienceChecks.Run(Check, output);
+        DriftWatchExperienceChecks.Run(Check, output);
         LifetimeExperienceChecks.Run(Check);
         BrowserInspectorExperienceChecks.Run(Check, output);
         BrowserPageInspectorDriftExperienceChecks.Run(Check);

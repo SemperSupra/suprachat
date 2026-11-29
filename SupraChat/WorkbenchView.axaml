@@ -365,6 +365,10 @@
                       Margin="0,0,4,0" FontSize="{DynamicResource TextSize11}"
                       AutomationProperties.AutomationId="Workbench.AgentMode"
                       AutomationProperties.Name="Switch between terminal and native agent" />
+              <Button x:Name="DriftWatchModeButton" Content="Drift Watch" Click="DriftWatchMode_Click"
+                      Margin="0,0,4,0" FontSize="{DynamicResource TextSize11}"
+                      AutomationProperties.AutomationId="Workbench.DriftWatchMode"
+                      AutomationProperties.Name="Switch between local Drift Watch and terminal" />
               <Button x:Name="TerminalStopButton" Click="TerminalStop_Click" IsEnabled="False"
                       Margin="0,0,4,0" FontSize="{DynamicResource TextSize11}"
                       AutomationProperties.AutomationId="Terminal.Stop" AutomationProperties.Name="Stop command">
@@ -474,6 +478,8 @@
           <ContentControl Grid.Row="1" Grid.RowSpan="3" x:Name="InteractiveTerminalHost" IsVisible="False"
                           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
           <ContentControl Grid.Row="1" Grid.RowSpan="3" x:Name="AgentWorkbenchHost" IsVisible="False"
+                          HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+          <ContentControl Grid.Row="1" Grid.RowSpan="3" x:Name="DriftWatchHost" IsVisible="False"
                           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
 
         </Grid>
