@@ -64,6 +64,11 @@ sign-in, provider page, model, or MCP connection is used.
 
 Categorical checkpoints preserve the first failed phase; vendor output and raw
 UI, profile paths, IDs, scripts and debugging addresses are not exported. A
+failed Load unpacked click is distinguished from waiting for the native picker.
+Known Selenium exception subtypes produce fixed categories, including click
+interception, an unavailable interaction, stale element, unexpected alert, or
+missing window, element or shadow root. Unknown driver errors retain a generic
+category; no exception message is used to infer a cause. A
 diagnostic failure cannot replace the first canary/control failure. Final success
 requires the complete lifecycle, the actual permission API result, immutable
 package re-verification, observed normal owned process exit, removed owned files,
@@ -103,6 +108,7 @@ production admission, or qualify MCP or authenticated provider behavior.
 - [Selenium 4.54.0 release](https://github.com/SeleniumHQ/selenium/releases/tag/selenium-4.54.0)
 - [Selenium.WebDriver 4.54.0 package](https://www.nuget.org/packages/Selenium.WebDriver/4.54.0)
 - [Selenium 4.54.0 public driver-service startup](https://github.com/SeleniumHQ/selenium/blob/selenium-4.54.0/dotnet/src/webdriver/DriverService.cs)
+- [Selenium 4.54.0 protocol-error classification](https://github.com/SeleniumHQ/selenium/blob/selenium-4.54.0/dotnet/src/webdriver/WebDriver.cs)
 - [Chrome ordinary unpacked installation](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
 - [Chrome userScripts permission and context reload](https://developer.chrome.com/docs/extensions/reference/api/userScripts)
 - [ChromeDriver capabilities](https://developer.chrome.com/docs/chromedriver/capabilities)

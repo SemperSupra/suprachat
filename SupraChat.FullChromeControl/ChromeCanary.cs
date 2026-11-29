@@ -35,7 +35,13 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
             // Observe its owned HWND concurrently, never via desktop-wide input.
             var picker = Task.Run(() => NativeFolderPicker.SelectAsync(processes, preparedDirectory, receipt, pickerLifetime.Token));
             Exception? first = null;
-            try { load.Click(); await picker; }
+            try
+            {
+                phase("click-load-unpacked-control");
+                load.Click();
+                phase("await-native-folder-selection");
+                await picker;
+            }
             catch (Exception error) { first = error; throw; }
             finally
             {

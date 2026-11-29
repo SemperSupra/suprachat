@@ -27,7 +27,8 @@ FALSE_SCOPE = """owner_profile_used authenticated_provider_used model_invoked ex
 raw_payload_exported webview2_qualified host_only_cause_established mcp_qualified production_admitted""".split()
 CODES = ["failure_code", "cleanup_failure_code", "native_picker_diagnostic_code", "first_marker_diagnostic_code"]
 PHASES = """startup verify-owned-inputs start-owned-chromedriver audit-actual-browser-launch observe-developer-mode-control
-load-unpacked-through-native-picker observe-installed-extension observe-api-before-permission enable-user-scripts-through-control
+load-unpacked-through-native-picker click-load-unpacked-control await-native-folder-selection
+observe-installed-extension observe-api-before-permission enable-user-scripts-through-control
 reload-owned-extension-through-control save-canary-through-upstream-editor observe-first-gm-canary observe-gm-persistence
 observe-nonmatching-route disable-owned-canary reenable-owned-canary delete-owned-canary close-owned-browser verified""".split()
 COUNTERS = """accepted_clients completed_requests fixture_documents_served rejected_at_capacity request_deadline_expirations
