@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 using OpenQA.Selenium;
 #if SUPRACHAT_EDGE158_EXPERIMENT
 using OpenQA.Selenium.Edge;
@@ -167,7 +168,7 @@ internal static class Program
 #endif
             if (!receipt.BrowserVersion.Split('.').Take(3).SequenceEqual(receipt.DriverVersion.Split('.').Take(3)))
                 throw new ControlFailure("BROWSER_DRIVER_VERSION_MISMATCH");
-            AuditLaunch(browser, profile);
+            AuditLaunch(browser, profile, chrome);
             receipt.FreshProfileObserved = receipt.LaunchArgumentsAudited = true;
             if (Volatile.Read(ref ownershipFault) != 0) throw new ControlFailure("PROCESS_OWNERSHIP_UNAVAILABLE");
             await new ChromeCanary(browser, processes, fixture, receipt, Phase, deadline.Token).RunAsync(prepared.DirectoryPath);
@@ -272,29 +273,55 @@ internal static class Program
         return match.Success ? match.Value : throw new ControlFailure("VERSION_UNOBSERVED");
     }
 
-    private static void AuditLaunch(BrowserDriver browser, string profile)
+    private static void AuditLaunch(BrowserDriver browser, string profile, string expectedExecutable)
     {
-        browser.Navigate().GoToUrl(VersionPage);
 #if SUPRACHAT_EDGE158_EXPERIMENT
-        // Microsoft Edge canonicalizes its own version page differently from
-        // Chrome. Require one of two exact ordinary internal-page spellings;
-        // any other URL produces a fixed categorical failure without export.
-        var actualVersionPage = browser.Url;
-        if (actualVersionPage != VersionPage && actualVersionPage != "edge://version")
+        // EdgeDriver on the tested hosted image does not expose edge://version
+        // through a WebDriver-owned page. Instead use the standard read-only CDP
+        // Browser.getBrowserCommandLine response, supported by Selenium 4.54.0
+        // via ExecuteCdpCommand. It requires the browser's normal
+        // --enable-automation, and must not be simulated or set by us.
+        // Keep paths and actual switches process-local, not in receipt/logs.
+        if (browser.Capabilities.GetCapability("browserName")?.ToString() != "MicrosoftEdge")
+            throw new ControlFailure("EDGE_BROWSER_IDENTITY_UNCONFIRMED");
+        object? observed;
+        try
         {
-            var category = actualVersionPage.StartsWith("edge://", StringComparison.OrdinalIgnoreCase) ?
-                "EDGE_INTERNAL" : actualVersionPage.StartsWith("chrome://", StringComparison.OrdinalIgnoreCase) ?
-                "CHROME_INTERNAL" : "OUTSIDE_INTERNAL";
-            throw new ControlFailure("BROWSER_PROVENANCE_PAGE_UNAVAILABLE_" + category);
+            observed = browser.ExecuteCdpCommand("Browser.getBrowserCommandLine", new Dictionary<string, object?>());
         }
+        catch (WebDriverException)
+        {
+            throw new ControlFailure("EDGE_CDP_COMMANDLINE_UNAVAILABLE");
+        }
+        if (observed is null) throw new ControlFailure("EDGE_CDP_COMMANDLINE_UNAVAILABLE");
+        var serialized = JsonSerializer.Serialize(observed);
+        if (serialized.Length is < 10 or > 32768) throw new ControlFailure("EDGE_CDP_COMMANDLINE_INVALID");
+        using var document = JsonDocument.Parse(serialized, new JsonDocumentOptions { MaxDepth = 16 });
+        if (document.RootElement.ValueKind != JsonValueKind.Object ||
+            !document.RootElement.TryGetProperty("arguments", out var observedArguments) ||
+            observedArguments.ValueKind != JsonValueKind.Array ||
+            observedArguments.GetArrayLength() is < 2 or > 128)
+            throw new ControlFailure("EDGE_CDP_COMMANDLINE_INVALID");
+        var arguments = observedArguments.EnumerateArray().Select(value =>
+        {
+            if (value.ValueKind != JsonValueKind.String) throw new ControlFailure("EDGE_CDP_COMMANDLINE_INVALID");
+            var argument = value.GetString();
+            if (argument is null || argument.Length is < 1 or > 4096)
+                throw new ControlFailure("EDGE_CDP_COMMANDLINE_INVALID");
+            return argument;
+        }).ToArray();
+        if (!Path.IsPathFullyQualified(arguments[0]) ||
+            !Path.GetFullPath(arguments[0]).Equals(Path.GetFullPath(expectedExecutable), StringComparison.OrdinalIgnoreCase))
+            throw new ControlFailure("EDGE_ACTUAL_EXECUTABLE_MISMATCH");
 #else
+        browser.Navigate().GoToUrl(VersionPage);
         if (browser.Url != VersionPage) throw new ControlFailure("BROWSER_PROVENANCE_PAGE_UNAVAILABLE");
-#endif
         var command = browser.ExecuteScript("return document.querySelector('#command_line')?.textContent;") as string;
         var actualProfile = browser.ExecuteScript("return document.querySelector('#profile_path')?.textContent;") as string;
         if (command is null || command.Length is < 1 or > 32768 || actualProfile is null || actualProfile.Length > 4096)
             throw new ControlFailure("BROWSER_PROVENANCE_UNAVAILABLE");
         var arguments = SplitCommandLine(command);
+#endif
         var switches = arguments.Where(value => value.StartsWith("--", StringComparison.Ordinal)).ToArray();
         foreach (var value in switches)
         {
@@ -307,9 +334,13 @@ internal static class Program
         }
         if (!switches.Contains("--remote-debugging-pipe", StringComparer.Ordinal) ||
             switches.Count(value => value.StartsWith("--user-data-dir=", StringComparison.Ordinal)) != 1 ||
-            !switches.Contains("--user-data-dir=" + profile, StringComparer.OrdinalIgnoreCase) ||
-            !Path.GetFullPath(actualProfile.Trim()).StartsWith(Path.GetFullPath(profile) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            !switches.Contains("--user-data-dir=" + profile, StringComparer.OrdinalIgnoreCase))
             throw new ControlFailure("OWNED_PROFILE_OR_PIPE_UNCONFIRMED");
+#if !SUPRACHAT_EDGE158_EXPERIMENT
+        if (!Path.GetFullPath(actualProfile.Trim()).StartsWith(
+                Path.GetFullPath(profile) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new ControlFailure("OWNED_PROFILE_OR_PIPE_UNCONFIRMED");
+#endif
     }
 
     private static string[] SplitCommandLine(string text)
