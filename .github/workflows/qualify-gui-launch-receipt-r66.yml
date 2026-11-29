@@ -1,0 +1,35 @@
+name: R66 Fixed GUI launch disposition receipt
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qualify-suprachat.yml'
+      - '.github/workflows/qualify-gui-launch-receipt-r66.yml'
+      - 'tools/uia-lifetime-diagnostics/**'
+permissions:
+  contents: read
+jobs:
+  synthetic-ps7:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Synthetic GUI classification and secret-exclusion cases
+        shell: pwsh
+        run: ./tools/uia-lifetime-diagnostics/tests/Test-GuiLaunchDisposition.ps1
+  synthetic-ps51:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Windows PowerShell 5.1 classification and secret exclusions
+        shell: powershell
+        run: .\tools\uia-lifetime-diagnostics\tests\Test-GuiLaunchDisposition.ps1
