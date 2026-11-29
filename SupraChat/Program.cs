@@ -52,6 +52,7 @@ internal static class Program
         {
             Log(StartupLifecycleObservation.DescribeException(ex));
             Log("fatal-startup-exception");
+            Log(StartupLifecycleObservation.DescribeOuterExceptionKind(ex));
             Log(ex.ToString());
             DogfoodObservability.RecordExceptionAsync("app", "fatal-startup", ex)
                 .GetAwaiter().GetResult();

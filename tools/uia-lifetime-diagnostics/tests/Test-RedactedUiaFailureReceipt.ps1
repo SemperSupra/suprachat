@@ -39,6 +39,36 @@ try {
     foreach ($secret in @('TOKEN-SECRET','SENSITIVE-USERNAME','COOKIE-PRIVATE','PRIVATE-USER','SECRET-EVENT','source.cs')) {
         if ($raw.Contains($secret)) { throw 'Raw secret leaked into receipt' }
     }
+    # Source-derived fixed exception kind is authoritative only when directly
+    # adjacent to the fatal event, and must never leak the following raw text.
+    foreach ($fixed in @(
+        @{ token = 'COM'; expected = 'COM' },
+        @{ token = 'TYPE_INITIALIZATION'; expected = 'TYPE_INITIALIZATION' },
+        @{ token = 'OTHER_OR_UNRECOGNIZED'; expected = 'OTHER_OR_UNRECOGNIZED' },
+        @{ token = 'PRIVATE_KIND'; expected = 'UNAVAILABLE' }
+    )) {
+        @(
+            ($ts + 'fatal-startup-exception'),
+            ($ts + 'fatal-exception-kind=' + $fixed.token),
+            ($ts + 'PRIVATE-RAW-EXCEPTION-SECRET')
+        ) | Set-Content -LiteralPath $startup -Encoding UTF8
+        $rawFixed = & $tool -StartupLog $startup
+        $found = $rawFixed | ConvertFrom-Json
+        if ($found.exception_category_observed -cne $fixed.expected -or
+            -not $found.fatal_startup_exception_marker_observed -or
+            $found.root_cause -ne 'UNKNOWN' -or $found.ui_automation_passed -or
+            $rawFixed -match 'PRIVATE-RAW|PRIVATE_KIND') {
+            throw 'FIXED_FATAL_KIND_PRIVACY_OR_CONTRACT_FAILED'
+        }
+    }
+    # Forged marker without producer timestamp is unavailable, not trusted.
+    @('fatal-startup-exception', 'fatal-exception-kind=COM') |
+        Set-Content -LiteralPath $startup -Encoding UTF8
+    $unbound = (& $tool -StartupLog $startup | ConvertFrom-Json)
+    if ($unbound.exception_category_observed -ne 'UNAVAILABLE' -or
+        $unbound.fatal_startup_exception_marker_observed) {
+        throw 'UNSTAMPED_FIXED_FATAL_KIND_ACCEPTED'
+    }
     $absent = (& $tool -StartupLog (Join-Path $temp 'absent.txt') | ConvertFrom-Json)
     if ($absent.startup_log_present -or $absent.fatal_startup_exception_marker_observed -or
         $absent.exception_category_observed -ne 'UNAVAILABLE') { throw 'Missing observations were fabricated' }
