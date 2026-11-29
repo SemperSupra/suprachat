@@ -35,6 +35,8 @@ It then operates the ordinary visible controls:
 3. The uniquely matching Violentmonkey name/version and actual extension ID.
 4. Its details → visible Allow User Scripts switch; read back the state through a
    new management document, then use the extension's ordinary Reload control.
+   Observe that its success toast was absent beforehand and becomes visibly
+   `Reloaded` on the same owned details page before opening the dashboard.
 5. A fresh upstream dashboard and the public `userScripts.getScripts` operation.
 6. Create/save the unchanged canary through the upstream editor, then require
    first GM readback, persistence, unmatched-route absence, disable/absence,
@@ -45,6 +47,18 @@ the started driver's observed process descendants, with bounded UIA traversal.
 The first candidate expects the standard English Folder/Select Folder controls.
 It has no coordinate fallback or arbitrary desktop typing. Missing, inaccessible,
 ambiguous, disabled, or refused controls are evidence of an unqualified path.
+
+The reload completion observation follows the inspected Chrome 158 UI source:
+its reload handler shows the localized success toast only after the delegated
+reload promise succeeds. With the existing `--lang=en-US`, the exact source label
+is `Reloaded`. The fixture reads `cr-toast-manager` inside the extension manager,
+then its ordinary open, displayed `#toast` with role `alert` and exact `#content`
+text. It requires an absent success baseline immediately before the existing
+single reload click and a visible success transition within the existing
+12-second bound. It does not dismiss a toast, call a private browser API, or
+retry a reload or navigation. No busy-phase observation is required, because
+that phase may finish between samples. Previous dashboard failures did not
+record this transition, so their exact cause remains unknown.
 
 Each existing click first uses normal viewport centering, then the existing
 12-second bounded wait to observe a stable in-view click point. A read-only
@@ -94,6 +108,26 @@ The independent Python validator rejects missing lifecycle facts, scope
 escalation, incomplete API observations, wrong runtime pairs and cleanup gaps.
 Its negative checks are validator evidence, not native browser evidence.
 
+Receipt version 2 adds a separate `after_reload_document` observation so the
+earlier `dashboard_observed` flag cannot be mistaken for a working post-reload
+dashboard. It records only whether a sample completed, a categorical document
+ready state, expected-URL and owned-runtime identity matches, i18n availability,
+the dashboard marker, and a fixed secondary diagnostic code. No URL, runtime ID,
+document text or raw exception is exported. The original navigation/UI failure
+is retained even if this diagnostic fails. Historical version 1 receipts remain
+unchanged and must be read with their corresponding source contract.
+
+If that sample positively identifies the owned extension document, the existing
+public `userScripts.getScripts` observation may run even after a dashboard UI
+timeout. It rechecks URL and runtime identity within the same script before the
+API call; a changed context is refused. This is diagnostic information only: a
+failed dashboard gate still prevents the completion flag and canary sequence.
+These diagnostics do not substitute for the separately observed reload-success
+transition, dashboard gate, full canary lifecycle, or cleanup. A passing receipt
+also requires the clean post-reload ownership, i18n, and dashboard-marker facts.
+There is no hidden browser API, navigation or click retry, or longer
+readiness/API deadline.
+
 ```powershell
 dotnet build SupraChat.FullChromeControl/SupraChat.FullChromeControl.csproj -c Release
 python tools/full-chrome-control/verify-receipt.py --self-test
@@ -127,6 +161,9 @@ production admission, or qualify MCP or authenticated provider behavior.
 - [ChromeDriver 158 click geometry and hit-testing](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/test/chromedriver/element_util.cc)
 - [Chrome 158 toolbar controls](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/browser/resources/extensions/toolbar.html.ts)
 - [Chrome 158 extension details](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/browser/resources/extensions/detail_view.html.ts)
+- [Chrome 158 ordinary reload and success-toast sequence](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/browser/resources/extensions/item_mixin.ts)
+- [Chrome 158 English reload labels](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/app/extensions_strings.grdp)
+- [Chrome 158 toast presentation](https://github.com/chromium/chromium/blob/158.0.8127.89/ui/webui/resources/cr_elements/cr_toast/cr_toast.ts)
 - [Chrome 158 visible permission-row control](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/browser/resources/extensions/toggle_row.html.ts)
 - [Chrome 158 toggle semantics](https://github.com/chromium/chromium/blob/158.0.8127.89/ui/webui/resources/cr_elements/cr_toggle/cr_toggle.ts)
 - [ChromeDriver 158 defaults](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/test/chromedriver/chrome_launcher.cc)

@@ -94,10 +94,15 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
         phase("reload-owned-extension-through-control");
         var reload = WaitControl(() => Unique(Shadow(Manager(), "extensions-detail-view"), "#dev-reload-button"));
         receipt.ExtensionReloadControlObserved = true;
-        ClickVisible(reload);
-        Dashboard();
+        WaitForVisibleClick(reload);
+        if (ReloadSuccessToastVisible()) throw new ControlFailure("RELOAD_SUCCESS_BASELINE_NOT_CLEAR");
+        receipt.ReloadSuccessToastInitiallyAbsent = true;
+        reload.Click();
+        Wait(ReloadSuccessToastVisible, "RELOAD_SUCCESS_TOAST_NOT_OBSERVED");
+        receipt.ReloadSuccessToastObserved = true;
+        try { Dashboard(); }
+        finally { CaptureAfterReloadDiagnostics(); }
         receipt.ExtensionContextReloaded = true;
-        receipt.ApiAfterPermission = ObserveApi();
         if (!receipt.ApiAfterPermission.MethodSucceeded) throw new ControlFailure("PUBLIC_USER_SCRIPTS_API_UNAVAILABLE");
 
         phase("save-canary-through-upstream-editor");
@@ -211,6 +216,24 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
         Navigate("chrome://extensions/?id=" + _extensionId);
         Wait(() => Unique(Shadow(Manager(), "extensions-detail-view"), "#id-section .section-content").Text.Trim() == _extensionId,
             "OWNED_EXTENSION_DETAILS_UNAVAILABLE");
+    }
+    private bool ReloadSuccessToastVisible()
+    {
+        // Exact Chrome 158 ordinary UI signal, with the existing --lang=en-US.
+        // The source shows this label only after the reload promise succeeds.
+        if (browser.Url != "chrome://extensions/?id=" + _extensionId)
+            throw new ControlFailure("RELOAD_DETAILS_CONTEXT_CHANGED");
+        var manager = Manager();
+        var details = Shadow(manager, "extensions-detail-view");
+        if (Unique(details, "#id-section .section-content").Text.Trim() != _extensionId)
+            throw new ControlFailure("RELOAD_DETAILS_CONTEXT_CHANGED");
+        var managers = manager.FindElements(By.CssSelector("cr-toast-manager"));
+        if (managers.Count > 1) throw new ControlFailure("RELOAD_TOAST_AMBIGUOUS");
+        if (managers.Count == 0) return false;
+        var toastRoot = managers[0].GetShadowRoot();
+        var toast = Unique(toastRoot, "#toast");
+        return toast.GetDomAttribute("open") is not null && toast.Displayed &&
+            toast.GetDomAttribute("role") == "alert" && Unique(toastRoot, "#content").Text.Trim() == "Reloaded";
     }
     private IWebElement PermissionSwitch() => WaitControl(() =>
         Unique(Shadow(Shadow(Manager(), "extensions-detail-view"), "#allow-user-scripts"), "#crToggle"));
@@ -343,14 +366,70 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
         } while (timer.Elapsed < TimeSpan.FromSeconds(12));
         throw new ControlFailure(code());
     }
-    private ApiObservation ObserveApi()
+    private void CaptureAfterReloadDiagnostics()
+    {
+        // A diagnostic cannot replace a failed navigation/UI readiness gate.
+        // No navigation or reload retry occurs here, including on a timeout.
+        if (token.IsCancellationRequested)
+        {
+            receipt.AfterReloadDocument.DiagnosticErrorCode = "POST_RELOAD_DIAGNOSTIC_CANCELLED";
+            return;
+        }
+        try
+        {
+            var raw = Js("""
+                const expectedId=arguments[0],expectedUrl=arguments[1];
+                const state=document.readyState;
+                return JSON.stringify({Sampled:true,
+                  ReadyState:['loading','interactive','complete'].includes(state)?state:'other',
+                  ExpectedUrlMatches:location.href===expectedUrl,
+                  OwnedRuntimeMatches:globalThis.chrome?.runtime?.id===expectedId,
+                  I18nAvailable:typeof globalThis.chrome?.i18n?.getMessage==='function',
+                  DashboardMarkerPresent:!!document.querySelector('.tab-installed')});
+                """, _extensionId, WindowsBrowserExtensions.DashboardUri(_extensionId).AbsoluteUri) as string;
+            if (raw is null || raw.Length > 1024) throw new ControlFailure("POST_RELOAD_DOCUMENT_INVALID");
+            var observation = JsonSerializer.Deserialize<AfterReloadDocumentObservation>(raw);
+            if (observation is null || !observation.Sampled || observation.DiagnosticErrorCode is not null ||
+                observation.ReadyState is not ("loading" or "interactive" or "complete" or "other"))
+                throw new ControlFailure("POST_RELOAD_DOCUMENT_INVALID");
+            receipt.AfterReloadDocument = observation;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            receipt.AfterReloadDocument.DiagnosticErrorCode = "POST_RELOAD_DOCUMENT_DIAGNOSTIC_FAILED";
+            return;
+        }
+        if (!receipt.AfterReloadDocument.ExpectedUrlMatches || !receipt.AfterReloadDocument.OwnedRuntimeMatches) return;
+        if (token.IsCancellationRequested)
+        {
+            receipt.AfterReloadDocument.DiagnosticErrorCode = "POST_RELOAD_DIAGNOSTIC_CANCELLED";
+            return;
+        }
+        try
+        {
+            // Recheck identity inside the same script that may call the public
+            // API, since the extension can retire between separate commands.
+            receipt.ApiAfterPermission = ObserveApi(verifyOwnedContext: true);
+            if (receipt.ApiAfterPermission.ErrorKind == "ContextUnverified")
+                receipt.AfterReloadDocument.DiagnosticErrorCode = "POST_RELOAD_CONTEXT_CHANGED";
+            else if (!receipt.ApiAfterPermission.Sampled)
+                receipt.AfterReloadDocument.DiagnosticErrorCode = "POST_RELOAD_API_DIAGNOSTIC_FAILED";
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        { receipt.AfterReloadDocument.DiagnosticErrorCode = "POST_RELOAD_API_DIAGNOSTIC_FAILED"; }
+    }
+    private ApiObservation ObserveApi(bool verifyOwnedContext = false)
     {
         var value = browser.ExecuteAsyncScript("""
             const done=arguments[arguments.length-1];
-            const d={Sampled:true,NamespaceType:'unobserved',MethodAvailable:false,
+            const d={Sampled:false,NamespaceType:'unobserved',MethodAvailable:false,
               MethodCompleted:false,MethodSucceeded:false,BootstrapRegistrationCount:null,ErrorKind:'none'};
             const kind=e=>['Error','TypeError','ReferenceError','DOMException','SecurityError','NotSupportedError'].includes(e?.name)?e.name:'Other';
             try {
+              if(arguments[2]===true&&(location.href!==arguments[1]||globalThis.chrome?.runtime?.id!==arguments[0])){
+                d.ErrorKind='ContextUnverified';done(JSON.stringify(d));return;
+              }
+              d.Sampled=true;
               const api=globalThis.chrome?.userScripts;
               d.NamespaceType=['undefined','object','function'].includes(typeof api)?typeof api:'other';
               d.MethodAvailable=typeof api?.getScripts==='function';
@@ -360,7 +439,7 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
                 else d.ErrorKind='InvalidResponse';
               },e=>d.ErrorKind=kind(e)).finally(()=>{d.MethodCompleted=true;done(JSON.stringify(d));});
             } catch(e){d.ErrorKind=kind(e);done(JSON.stringify(d));}
-            """) as string;
+            """, _extensionId, WindowsBrowserExtensions.DashboardUri(_extensionId).AbsoluteUri, verifyOwnedContext) as string;
         if (value is null || value.Length > 2048) throw new ControlFailure("PUBLIC_API_RECEIPT_INVALID");
         return JsonSerializer.Deserialize<ApiObservation>(value) ?? throw new ControlFailure("PUBLIC_API_RECEIPT_INVALID");
     }

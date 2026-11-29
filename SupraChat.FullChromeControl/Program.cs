@@ -205,6 +205,10 @@ internal static class Program
             catch (Exception error) when (error is not OutOfMemoryException) { receipt.Fail(FailureCode(error), cleanup: true); }
             receipt.CompletionObserved = true;
             receipt.Passed = lifecycleComplete && receipt.FailureCode is null && receipt.CleanupFailureCode is null &&
+                receipt.ReloadSuccessToastInitiallyAbsent && receipt.ReloadSuccessToastObserved &&
+                receipt.AfterReloadDocument.Sampled && receipt.AfterReloadDocument.ExpectedUrlMatches &&
+                receipt.AfterReloadDocument.OwnedRuntimeMatches && receipt.AfterReloadDocument.I18nAvailable &&
+                receipt.AfterReloadDocument.DashboardMarkerPresent && receipt.AfterReloadDocument.DiagnosticErrorCode is null &&
                 receipt.BrowserProcessObserved && receipt.ProcessOwnershipReliable && receipt.BrowserProcessesExited &&
                 receipt.DriverProcessExited && !receipt.ForcedProcessCleanupUsed && receipt.PackageUnchangedAfterRun && receipt.OwnedFilesRemoved &&
                 receipt.FirstMarkerSampled && receipt.FirstMarkerPresent && receipt.FirstMarkerDiagnosticCode is null &&

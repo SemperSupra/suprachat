@@ -15,9 +15,20 @@ internal sealed class ApiObservation
     public string ErrorKind { get; set; } = "none";
 }
 
+internal sealed class AfterReloadDocumentObservation
+{
+    public bool Sampled { get; set; }
+    public string ReadyState { get; set; } = "unobserved";
+    public bool ExpectedUrlMatches { get; set; }
+    public bool OwnedRuntimeMatches { get; set; }
+    public bool I18nAvailable { get; set; }
+    public bool DashboardMarkerPresent { get; set; }
+    public string? DiagnosticErrorCode { get; set; }
+}
+
 internal sealed class ControlReceipt
 {
-    public string Schema { get; } = "suprachat-full-chrome-userscript-control/v1";
+    public string Schema { get; } = "suprachat-full-chrome-userscript-control/v2";
     public string Evidence { get; } = "DISPOSABLE_FULL_CHROME_AND_LOOPBACK_ONLY";
     public string Browser { get; } = "GOOGLE_CHROME";
     public string Protocol { get; } = "W3C_WEBDRIVER_LOCAL_CHROMEDRIVER_PIPE_TO_CHROME";
@@ -50,9 +61,12 @@ internal sealed class ControlReceipt
     public bool? AllowUserScriptsInitiallyEnabled { get; set; }
     public bool AllowUserScriptsEnabled { get; set; }
     public bool ExtensionReloadControlObserved { get; set; }
+    public bool ReloadSuccessToastInitiallyAbsent { get; set; }
+    public bool ReloadSuccessToastObserved { get; set; }
     public bool ExtensionContextReloaded { get; set; }
     public ApiObservation ApiBeforePermission { get; set; } = new();
     public ApiObservation ApiAfterPermission { get; set; } = new();
+    public AfterReloadDocumentObservation AfterReloadDocument { get; set; } = new();
     public bool DashboardObserved { get; set; }
     public bool CanaryCreatedThroughUpstreamUi { get; set; }
     public bool FirstNavigationObserved { get; set; }
