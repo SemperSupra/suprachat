@@ -2,7 +2,17 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using OpenQA.Selenium;
+#if SUPRACHAT_EDGE158_EXPERIMENT
+using OpenQA.Selenium.Edge;
+using BrowserDriver = OpenQA.Selenium.Edge.EdgeDriver;
+using BrowserDriverService = OpenQA.Selenium.Edge.EdgeDriverService;
+using BrowserOptions = OpenQA.Selenium.Edge.EdgeOptions;
+#else
 using OpenQA.Selenium.Chrome;
+using BrowserDriver = OpenQA.Selenium.Chrome.ChromeDriver;
+using BrowserDriverService = OpenQA.Selenium.Chrome.ChromeDriverService;
+using BrowserOptions = OpenQA.Selenium.Chrome.ChromeOptions;
+#endif
 using SupraChat.Core;
 using SupraChat.WebViewIntegrationProbe;
 
@@ -10,6 +20,15 @@ namespace SupraChat.FullChromeControl;
 
 internal static class Program
 {
+#if SUPRACHAT_EDGE158_EXPERIMENT
+    private const string BrowserBinaryName = "msedge.exe";
+    private const string DriverBinaryName = "msedgedriver.exe";
+    private const string VersionPage = "edge://version/";
+#else
+    private const string BrowserBinaryName = "chrome.exe";
+    private const string DriverBinaryName = "chromedriver.exe";
+    private const string VersionPage = "chrome://version/";
+#endif
     private static readonly string[] SecurityDefaultsToExclude =
         ["disable-popup-blocking", "disable-client-side-phishing-detection", "password-store", "use-mock-keychain", "test-type"];
     private static readonly string[] ForbiddenSwitches =
@@ -27,8 +46,8 @@ internal static class Program
             args is not ["--archive", var archive, "--chrome", var chrome, "--driver", var driverPath, "--receipt", var receiptPath] ||
             new[] { archive, chrome, driverPath, receiptPath }.Any(value => !Path.IsPathFullyQualified(value)) ||
             !File.Exists(archive) || !File.Exists(chrome) || !File.Exists(driverPath) || File.Exists(receiptPath) ||
-            File.Exists(receiptPath + ".writing") || !Path.GetFileName(chrome).Equals("chrome.exe", StringComparison.OrdinalIgnoreCase) ||
-            !Path.GetFileName(driverPath).Equals("chromedriver.exe", StringComparison.OrdinalIgnoreCase)) return 64;
+            File.Exists(receiptPath + ".writing") || !Path.GetFileName(chrome).Equals(BrowserBinaryName, StringComparison.OrdinalIgnoreCase) ||
+            !Path.GetFileName(driverPath).Equals(DriverBinaryName, StringComparison.OrdinalIgnoreCase)) return 64;
         return RunAsync(archive, chrome, driverPath, receiptPath).GetAwaiter().GetResult();
     }
 
@@ -38,8 +57,8 @@ internal static class Program
         var root = Path.Combine(Path.GetTempPath(), "SupraChat-FullChrome-Control-" + Guid.NewGuid().ToString("N"));
         var profile = Path.Combine(root, "profile");
         var extensions = Path.Combine(root, "extensions");
-        ChromeDriverService? service = null;
-        ChromeDriver? browser = null;
+        BrowserDriverService? service = null;
+        BrowserDriver? browser = null;
         OwnedProcesses? processes = null;
         LoopbackFixture? fixture = null;
         PreparedBrowserExtension? prepared = null;
@@ -68,7 +87,7 @@ internal static class Program
             fixture = new LoopbackFixture();
 
             Phase("start-owned-chromedriver");
-            service = ChromeDriverService.CreateDefaultService(Path.GetDirectoryName(driverPath)!, Path.GetFileName(driverPath));
+            service = BrowserDriverService.CreateDefaultService(Path.GetDirectoryName(driverPath)!, Path.GetFileName(driverPath));
             service.HostName = "127.0.0.1";
             service.SuppressInitialDiagnosticInformation = true;
             service.HideCommandPromptWindow = true;
@@ -108,7 +127,7 @@ internal static class Program
             catch (Exception error) when (error is not OutOfMemoryException) { startupFailure ??= FailureCode(error); }
             if (startupFailure is not null) throw new ControlFailure(startupFailure);
             if (processes is null) throw new ControlFailure("DRIVER_PROCESS_UNOBSERVED");
-            var options = new ChromeOptions
+            var options = new BrowserOptions
             {
                 BinaryLocation = chrome,
                 AcceptInsecureCertificates = false,
@@ -118,8 +137,12 @@ internal static class Program
             options.AddExcludedArguments(SecurityDefaultsToExclude);
             // The driver target-filter capability is not Selenium's
             // enable-webextensions convenience switch or an install shortcut.
+#if SUPRACHAT_EDGE158_EXPERIMENT
+            options.AddAdditionalEdgeOption("enableExtensionTargets", true);
+#else
             options.AddAdditionalChromeOption("enableExtensionTargets", true);
-            browser = new ChromeDriver(service, options, TimeSpan.FromSeconds(20));
+#endif
+            browser = new BrowserDriver(service, options, TimeSpan.FromSeconds(20));
             browser.Manage().Timeouts().ImplicitWait = TimeSpan.Zero;
             browser.Manage().Timeouts().PageLoad = TimeSpan.FromSeconds(15);
             browser.Manage().Timeouts().AsynchronousJavaScript = TimeSpan.FromSeconds(3);
@@ -127,10 +150,17 @@ internal static class Program
 
             Phase("audit-actual-browser-launch");
             receipt.BrowserVersion = Version(browser.Capabilities.GetCapability("browserVersion"));
+#if SUPRACHAT_EDGE158_EXPERIMENT
+            if (browser.Capabilities.GetCapability("msedge") is not IReadOnlyDictionary<string, object> edgeCapabilities ||
+                !edgeCapabilities.TryGetValue("msedgedriverVersion", out var version)) throw new ControlFailure("DRIVER_VERSION_UNOBSERVED");
+#else
             if (browser.Capabilities.GetCapability("chrome") is not IReadOnlyDictionary<string, object> chromeCapabilities ||
                 !chromeCapabilities.TryGetValue("chromedriverVersion", out var version)) throw new ControlFailure("DRIVER_VERSION_UNOBSERVED");
+#endif
             receipt.DriverVersion = Version(version);
-#if SUPRACHAT_CFT157_EXPERIMENT
+#if SUPRACHAT_EDGE158_EXPERIMENT
+            if (!receipt.BrowserVersion.StartsWith("158.", StringComparison.Ordinal)) throw new ControlFailure("BROWSER_OUTSIDE_SELECTOR_BASELINE");
+#elif SUPRACHAT_CFT157_EXPERIMENT
             if (!receipt.BrowserVersion.StartsWith("157.", StringComparison.Ordinal)) throw new ControlFailure("BROWSER_OUTSIDE_SELECTOR_BASELINE");
 #else
             if (!receipt.BrowserVersion.StartsWith("158.", StringComparison.Ordinal)) throw new ControlFailure("BROWSER_OUTSIDE_SELECTOR_BASELINE");
@@ -220,7 +250,11 @@ internal static class Program
                 receipt.LoopbackFixture.ActiveClients == 0 && receipt.LoopbackFixture.PeakActiveClients <= LoopbackFixture.ClientLimit;
             if (receipt.Passed)
             {
+#if SUPRACHAT_EDGE158_EXPERIMENT
+                receipt.Classification = "QUALIFIED_DISPOSABLE_FULL_EDGE158_CANARY";
+#else
                 receipt.Classification = "QUALIFIED_DISPOSABLE_FULL_CHROME_CANARY";
+#endif
                 receipt.Phase = "verified";
             }
             else if (receipt.FailureCode is null && receipt.CleanupFailureCode is null) receipt.Fail("COMPLETION_GATE_UNCONFIRMED");
@@ -238,10 +272,10 @@ internal static class Program
         return match.Success ? match.Value : throw new ControlFailure("VERSION_UNOBSERVED");
     }
 
-    private static void AuditLaunch(ChromeDriver browser, string profile)
+    private static void AuditLaunch(BrowserDriver browser, string profile)
     {
-        browser.Navigate().GoToUrl("chrome://version/");
-        if (browser.Url != "chrome://version/") throw new ControlFailure("BROWSER_PROVENANCE_PAGE_UNAVAILABLE");
+        browser.Navigate().GoToUrl(VersionPage);
+        if (browser.Url != VersionPage) throw new ControlFailure("BROWSER_PROVENANCE_PAGE_UNAVAILABLE");
         var command = browser.ExecuteScript("return document.querySelector('#command_line')?.textContent;") as string;
         var actualProfile = browser.ExecuteScript("return document.querySelector('#profile_path')?.textContent;") as string;
         if (command is null || command.Length is < 1 or > 32768 || actualProfile is null || actualProfile.Length > 4096)

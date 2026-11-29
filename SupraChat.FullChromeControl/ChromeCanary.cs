@@ -3,23 +3,34 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using OpenQA.Selenium;
-using OpenQA.Selenium.Chrome;
+#if SUPRACHAT_EDGE158_EXPERIMENT
+using BrowserDriver = OpenQA.Selenium.Edge.EdgeDriver;
+#else
+using BrowserDriver = OpenQA.Selenium.Chrome.ChromeDriver;
+#endif
 using SupraChat.Core;
 using SupraChat.WebViewIntegrationProbe;
 
 namespace SupraChat.FullChromeControl;
 
 /// <summary>A finite owned fixture, not a general browser-control API.</summary>
-internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processes, LoopbackFixture fixture,
+internal sealed class ChromeCanary(BrowserDriver browser, OwnedProcesses processes, LoopbackFixture fixture,
     ControlReceipt receipt, Action<string> phase, CancellationToken token)
 {
     private string _extensionId = "";
+#if SUPRACHAT_EDGE158_EXPERIMENT
+    private const string ExtensionsRoot = "edge://extensions/";
+    private const string ExtensionDetailsPrefix = "edge://extensions/?id=";
+#else
+    private const string ExtensionsRoot = "chrome://extensions/";
+    private const string ExtensionDetailsPrefix = "chrome://extensions/?id=";
+#endif
     private readonly string _tab = browser.CurrentWindowHandle;
 
     internal async Task RunAsync(string preparedDirectory)
     {
         phase("observe-developer-mode-control");
-        Navigate("chrome://extensions/");
+        Navigate(ExtensionsRoot);
         var developer = WaitControl(() => Unique(Shadow(Manager(), "extensions-toolbar"), "#devMode"));
         receipt.DeveloperModeControlObserved = true;
         SetSwitch(developer, true);
@@ -195,8 +206,8 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
     {
         token.ThrowIfCancellationRequested();
         var uri = new Uri(destination);
-        if (!(destination == "chrome://extensions/" ||
-            _extensionId.Length == 32 && destination == "chrome://extensions/?id=" + _extensionId ||
+        if (!(destination == ExtensionsRoot ||
+            _extensionId.Length == 32 && destination == ExtensionDetailsPrefix + _extensionId ||
             _extensionId.Length == 32 && uri.Scheme == "chrome-extension" && uri.Host == _extensionId ||
             uri.Scheme == "http" && uri.Host == "127.0.0.1" && uri.Port == fixture.Port))
             throw new ControlFailure("NAVIGATION_SCOPE_REFUSED");
@@ -213,7 +224,7 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
     }
     private void Details()
     {
-        Navigate("chrome://extensions/?id=" + _extensionId);
+        Navigate(ExtensionDetailsPrefix + _extensionId);
         Wait(() => Unique(Shadow(Manager(), "extensions-detail-view"), "#id-section .section-content").Text.Trim() == _extensionId,
             "OWNED_EXTENSION_DETAILS_UNAVAILABLE");
     }
@@ -221,7 +232,7 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
     {
         // Exact Chrome 158 ordinary UI signal, with the existing --lang=en-US.
         // The source shows this label only after the reload promise succeeds.
-        if (browser.Url != "chrome://extensions/?id=" + _extensionId)
+        if (browser.Url != ExtensionDetailsPrefix + _extensionId)
             throw new ControlFailure("RELOAD_DETAILS_CONTEXT_CHANGED");
         var manager = Manager();
         var details = Shadow(manager, "extensions-detail-view");
