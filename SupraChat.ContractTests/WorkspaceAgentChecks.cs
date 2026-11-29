@@ -129,8 +129,27 @@ internal static class WorkspaceAgentChecks
         await session.SendAsync(session.BindingEpoch, "early");
         await Until(() => session.Snapshot.Phase == "completed", "Completion before start response was lost.");
         Check(session.Snapshot.Messages.Any(x => x.Text == "early completed"), "Early streamed message was lost.");
+        var boundedEventsBefore = session.Snapshot.ObservedEventCount;
         await session.SendAsync(session.BindingEpoch, "bounded");
-        await Until(() => session.Snapshot.Phase == "completed", "Bounded output fixture did not complete.");
+        try { await Until(() => session.Snapshot.Phase == "completed", "Bounded output fixture did not complete."); }
+        catch (InvalidOperationException error) when (error.Message == "Bounded output fixture did not complete.")
+        {
+            var snapshot = session.Snapshot;
+            throw new InvalidOperationException(error.Message + " " + JsonSerializer.Serialize(new
+            {
+                phase = snapshot.Phase, connected = snapshot.Connected, active_turn = snapshot.HasActiveTurn,
+                native_failure_code = snapshot.ProtocolHealth?.FailureCode, fault_codes = snapshot.ProtocolFaults,
+                pending_controls = snapshot.PendingRequests.Count,
+                native_pending_requests = snapshot.ProtocolHealth?.PendingRequests,
+                native_pending_server_requests = snapshot.ProtocolHealth?.PendingServerRequests,
+                native_event_capacity = snapshot.ProtocolHealth?.EventCapacity,
+                legacy_events_dropped = snapshot.ProtocolHealth?.LegacyEventsDropped,
+                observed_events_since_submit = snapshot.ObservedEventCount - boundedEventsBefore,
+                message_count = snapshot.Messages.Count,
+                transcript_characters = snapshot.Messages.Sum(value => value.Text.Length),
+                activity_count = snapshot.Activity.Count, trimmed_characters = snapshot.TrimmedMessageCharacters
+            }), error);
+        }
         Check(session.Snapshot.Messages.Sum(x => x.Text.Length) <= WorkspaceAgentSession.MaximumTranscriptCharacters &&
             session.Snapshot.Messages.All(x => x.Text.Length <= WorkspaceAgentSession.MaximumMessageCharacters) &&
             session.Snapshot.Activity.Count <= WorkspaceAgentSession.MaximumActivities && session.Snapshot.TrimmedMessageCharacters > 0,
@@ -139,14 +158,31 @@ internal static class WorkspaceAgentChecks
         Check(session.Snapshot.Phase == "closed" && !session.Snapshot.Connected, "Workspace close retained an owned app-server.");
         await Refused(() => session.SendAsync(session.BindingEpoch, "after close"), "Closed workspace accepted a turn.");
 
-        foreach (var failure in new[] { "malformed", "exit", "oversize" })
+        foreach (var (failure, expectedCode) in new[]
+        {
+            ("malformed", "CODEX_INVALID_JSON"),
+            ("exit", "CODEX_TRANSPORT_CLOSED"),
+            ("oversize", "CODEX_FRAME_TOO_LARGE")
+        })
         {
             await using var broken = CreateSession(cwd);
             await broken.ConnectAsync(broken.BindingEpoch);
-            try { await broken.SendAsync(broken.BindingEpoch, failure); } catch (IOException) { }
+            bool ExpectedFault(WorkspaceAgentSnapshot snapshot) => snapshot.Phase == "faulted" &&
+                snapshot.ProtocolHealth?.FailureCode == expectedCode && snapshot.ProtocolFaults.Contains(expectedCode);
+            // The valid turn acknowledgement precedes the deliberate stream failure. Its
+            // continuation may run after the event monitor has faulted and cancelled the
+            // session lifetime. Only that evidenced cancellation is an expected outcome.
+            try { await broken.SendAsync(broken.BindingEpoch, failure); }
+            catch (IOException) { }
+            catch (OperationCanceledException) when (ExpectedFault(broken.Snapshot)) { }
             await Until(() => broken.Snapshot.Phase == "faulted", "Transport failure was reported as active/completed: " + failure);
-            Check(!broken.Snapshot.HasActiveTurn && broken.Snapshot.ProtocolFaults.Count > 0,
-                "Failed transport retained live controls or omitted evidence.");
+            var failed = broken.Snapshot;
+            Check(ExpectedFault(failed),
+                $"Transport failure lost its exact native cause: input={failure}; expected={expectedCode}; " +
+                $"phase={failed.Phase}; actual={failed.ProtocolHealth?.FailureCode}; faults={string.Join(',', failed.ProtocolFaults)}");
+            Check(!failed.HasActiveTurn && failed.PendingRequests.Count == 0 && !failed.Connected &&
+                failed.ProtocolHealth is { Connected: false, PendingRequests: 0, PendingServerRequests: 0 },
+                "Failed transport retained live controls or pending native requests: " + failure);
         }
         await using (var overflow = new CodexAppServerClient(StartFixture()))
         {
