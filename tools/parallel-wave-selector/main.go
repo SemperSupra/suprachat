@@ -21,7 +21,7 @@ var sha=regexp.MustCompile(`^[0-9a-f]{40}$`)
 var sourceBranch=regexp.MustCompile(`^(agent|impl)/[A-Za-z0-9._/-]{3,128}$`)
 var safeFile=regexp.MustCompile(`^[A-Za-z0-9._/-]{1,160}$`)
 var issueRef=regexp.MustCompile(`^SemperSupra/[A-Za-z0-9._-]+#[1-9][0-9]*$`)
-var oracle=regexp.MustCompile(`^[A-Za-z0-9._ /:-]{12,220}$`)
+var oracle=regexp.MustCompile(`^[A-Za-z0-9._ /\\:-]{12,220}$`)
 
 type Authority struct {
  PublicRepo string `json:"public_repo"`

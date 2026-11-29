@@ -156,3 +156,13 @@ func TestDeterministicAcrossPermutation(t *testing.T){
   }
  }
 }
+
+func TestWindowsRelativeOracleAndInjectionDenied(t *testing.T){
+ m:=fixture()
+ m.Tasks[0].OracleCommand=pointer(`powershell -File .\\tools\\qualification\\Check.ps1`)
+ if err:=validate(m);err!=nil{t.Fatalf("valid Windows-relative source oracle rejected: %v",err)}
+ got,err:=selectWave(m,2,0);if err!=nil{t.Fatal(err)}
+ if got.Width!=2{t.Fatalf("lost independent safe wave: %#v",got)}
+ m.Tasks[0].OracleCommand=pointer(`powershell -File .\\tools\\qualification\\Check.ps1; Remove-Item`)
+ mustFail(t,m,"unsafe-ready-card")
+}
