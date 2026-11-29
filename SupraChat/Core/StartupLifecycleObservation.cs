@@ -48,6 +48,18 @@ public static class StartupLifecycleObservation
         }
     }
 
+    // Producer-derived category avoids parsing raw Exception.ToString shapes (e.g., COM HRESULTs).
+    // Only fixed allowlisted values are emitted, never exception messages or stack text.
+    public static string DescribeOuterExceptionKind(Exception exception)
+    {
+        try
+        {
+            var kind = Kind(exception);
+            return "fatal-exception-kind=" + (kind == "OTHER" ? "OTHER_OR_UNRECOGNIZED" : kind);
+        }
+        catch { return "fatal-exception-kind=UNAVAILABLE"; }
+    }
+
     private static string Component(Exception ex)
     {
         var assembly = new StackTrace(ex, false).GetFrame(0)?.GetMethod()?.DeclaringType?.Assembly.GetName().Name;

@@ -71,7 +71,17 @@ for ($i = 0; $i -lt $lines.Count; $i++) {
 $category = 'UNAVAILABLE'
 if ($fatalCount -gt 1) { $category = 'AMBIGUOUS_MARKERS' }
 elseif ($fatalCount -eq 1 -and ($fatalIndex + 1) -lt $lines.Count) {
-    if ($lines[$fatalIndex + 1] -cmatch ($stamp + '([A-Za-z0-9_.+]{1,200})(?::|$)')) {
+    $next = $lines[$fatalIndex + 1]
+    if ($next -cmatch ($stamp + 'fatal-exception-kind=([A-Z_]{1,40})$')) {
+        # Source-derived fixed enumeration; no arbitrary exception text is emitted.
+        $fixed = $Matches[1]
+        if ($fixed -cin @('INVALID_OPERATION','ARGUMENT','NULL_REFERENCE',
+            'OBJECT_DISPOSED','IO','ACCESS_DENIED','COM','TYPE_INITIALIZATION',
+            'NATIVE_LIBRARY','OTHER_OR_UNRECOGNIZED','UNAVAILABLE')) {
+            $category = $fixed
+        }
+    }
+    elseif ($next -cmatch ($stamp + '([A-Za-z0-9_.+]{1,200})(?::|$)')) {
         # Fixed literal categories, never a matched class name or namespace prefix.
         switch -CaseSensitive ($Matches[1]) {
             'System.InvalidOperationException' { $category = 'INVALID_OPERATION' }

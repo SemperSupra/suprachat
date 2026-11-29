@@ -47,6 +47,16 @@ catch (InvalidOperationException thrown)
         "startup diagnostic thrown component mismatch");
     Require(!observation.Contains("PRIVATE", StringComparison.Ordinal), "startup diagnostic raw message leak");
 }
+Require(StartupLifecycleObservation.DescribeOuterExceptionKind(
+        new System.Runtime.InteropServices.COMException("PRIVATE-COM", unchecked((int)0x80004005)))
+    == "fatal-exception-kind=COM", "fixed startup COM category missing");
+Require(StartupLifecycleObservation.DescribeOuterExceptionKind(
+        new InvalidOperationException("PRIVATE-TYPE")) == "fatal-exception-kind=INVALID_OPERATION",
+    "fixed startup invalid operation category missing");
+Require(StartupLifecycleObservation.DescribeOuterExceptionKind(
+        new NotSupportedException("PRIVATE-UNKNOWN")) == "fatal-exception-kind=OTHER_OR_UNRECOGNIZED",
+    "unallowlisted type incorrectly attributed");
+
 Console.WriteLine("Startup lifecycle diagnostic producer checks PASS (bounded categorical evidence only)");
 
 BrokerContractTests.Run();
