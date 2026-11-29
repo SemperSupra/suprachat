@@ -1,0 +1,34 @@
+name: Inspect signed Edge157 MSI archive without executing browser
+on:
+  pull_request:
+    paths:
+      - 'tools/edge157-control/Inspect-Msi7zip.ps1'
+      - '.github/workflows/qualify-edge157-archive-inspection.yml'
+permissions:
+  contents: read
+concurrency:
+  group: edge157-archive-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  inspect-signed-archive:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      AVALONIA_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inspect pinned Microsoft MSI with maintained archive tool; no Edge execution
+        shell: pwsh
+        run: ./tools/edge157-control/Inspect-Msi7zip.ps1
+      - name: Preserve bounded first-result receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-edge157-msi-archive-inspection
+          path: ${{ runner.temp }}/edge157-archive-analysis.json
+          if-no-files-found: warn
+          retention-days: 7
