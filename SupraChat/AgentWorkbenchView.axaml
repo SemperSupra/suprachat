@@ -17,6 +17,15 @@
         <Button x:Name="AgentRefreshModelsButton" Content="Refresh availability" Click="RefreshModels_Click" Margin="0,0,6,4"
                 AutomationProperties.AutomationId="Agent.RefreshModels" />
       </WrapPanel>
+      <CheckBox x:Name="AgentAvailabilityPolling"
+                IsChecked="False" Click="AvailabilityPolling_Click"
+                AutomationProperties.AutomationId="Agent.AvailabilityPolling"
+                AutomationProperties.Name="Periodic native model availability checks"
+                AutomationProperties.HelpText="Local metadata checks only while connected. Pause leaves the active agent turn running. Manual Refresh remains available.">
+        <TextBlock Text="Check model availability every two minutes" TextWrapping="Wrap" />
+      </CheckBox>
+      <TextBlock x:Name="AgentAvailabilityStatus" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
+                 AutomationProperties.AutomationId="Agent.AvailabilityStatus" />
       <TextBlock x:Name="AgentStatusText" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
                  AutomationProperties.AutomationId="Agent.Status" AutomationProperties.LiveSetting="Polite" />
       <TextBlock x:Name="AgentIdentityText" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
@@ -63,7 +72,7 @@
         <Button x:Name="AgentInterruptButton" Content="Interrupt turn" Click="Interrupt_Click" Margin="0,0,6,4"
                 AutomationProperties.AutomationId="Agent.Interrupt" />
       </WrapPanel>
-      <TextBlock Text="Local app-session view. Codex owns execution and history. While connected, model availability is checked every two minutes; behavior still needs qualification."
+      <TextBlock Text="Local app-session view. Codex owns execution and history. Availability checks read metadata; model behavior still needs qualification."
                  TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}" />
     </StackPanel>
   </Grid>

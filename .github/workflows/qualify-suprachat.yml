@@ -14,8 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: suprachat-qualification-${{ github.ref }}
-  cancel-in-progress: true
+  group: suprachat-qualification-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   build:
@@ -107,6 +107,44 @@ jobs:
           $assembly = Join-Path $PWD 'SupraChat.Automation/bin/Release/net10.0/SupraChat.Automation.dll'
           python tools/runtime-drift-machine.test.py -- dotnet $assembly
           if ($LASTEXITCODE -ne 0) { throw 'Runtime drift machine contracts failed.' }
+
+      - name: Qualify local Drift Watch control without network or models
+        shell: pwsh
+        run: |
+          $assembly = Join-Path $PWD 'SupraChat.Automation/bin/Release/net10.0/SupraChat.Automation.dll'
+          python tools/local-drift-watch-machine.test.py -- dotnet $assembly
+          if ($LASTEXITCODE -ne 0) { throw 'Local Drift Watch machine contracts failed.' }
+
+      - name: Observe actual public upstream metadata from a disposable local watch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assembly = Join-Path $PWD 'SupraChat.Automation/bin/Release/net10.0/SupraChat.Automation.dll'
+          $state = Join-Path $env:RUNNER_TEMP 'suprachat-drift-watch-live'
+          $result = (& dotnet $assembly drift-watch-check --state-dir $state | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'Local upstream observation could not produce a receipt.' }
+          $receipt = $result | ConvertFrom-Json
+          if (!$receipt.ok -or $receipt.value.settings.enabled -or !$receipt.value.latest_receipt) {
+            throw 'Local upstream observation enabled a schedule or omitted its receipt.'
+          }
+          if ($receipt.value.check_disposition -notin @('COMPLETED', 'UNKNOWN') -or
+              !$receipt.value.committed_check_id -or
+              $receipt.value.committed_check_id -ne $receipt.value.latest_receipt.check_id) {
+            throw 'This invocation did not commit the observed local watch receipt.'
+          }
+          # An HTTP failure is explicit UNKNOWN evidence, never model or runtime
+          # acceptance. Preserve the actual response classifications for review.
+          New-Item -ItemType Directory -Force artifacts/runtime | Out-Null
+          $result | Set-Content -Encoding utf8 artifacts/runtime/local-drift-watch.json
+
+      - name: Upload public upstream observation receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-local-drift-watch-${{ matrix.rid }}
+          path: artifacts/runtime/local-drift-watch.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Render and exercise owned UI layouts
         if: runner.os == 'Linux'

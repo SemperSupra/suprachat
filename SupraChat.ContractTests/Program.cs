@@ -5,6 +5,8 @@ using Avalonia.Automation.Provider;
 using SupraChat;
 using SupraChat.Core;
 
+if (await SupraChat.ContractTests.LocalDriftWatchTests.TryRunFixtureAsync(args)) return;
+
 if (args.Length == 1 && args[0] == "--synthetic-workspace-agent-fixture")
 {
     await WorkspaceAgentChecks.RunFixtureAsync();
@@ -746,6 +748,7 @@ await SupraChat.ContractTests.BrowserCapabilityContractTests.RunAsync();
 await SupraChat.ContractTests.BrowserDomObservationTests.RunAsync();
 await SupraChat.ContractTests.BrowserRuntimeDriftTests.RunAsync();
 SupraChat.ContractTests.RuntimeDriftTests.Run();
+await SupraChat.ContractTests.LocalDriftWatchTests.RunAsync();
 SupraChat.ContractTests.WorkspaceAgentDriftTests.Run();
 await WorkspaceAgentChecks.RunAsync();
 SupraChat.ContractTests.BrowserExperienceModePolicyTests.Run();

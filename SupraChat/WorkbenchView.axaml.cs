@@ -25,7 +25,10 @@ public partial class WorkbenchView : UserControl
     private readonly SessionTerminalHost _terminalHost = new();
     private InteractiveTerminalView? _interactiveTerminal;
     private AgentWorkbenchView? _agentWorkbench;
+    private DriftWatchView? _driftWatchView;
+    private LocalDriftWatchService? _driftWatchService;
     private bool _agentMode;
+    private bool _driftWatchMode;
     private bool _terminalWasInteractive;
     private PairedWorkspaceSettings? _terminalSettings;
     internal Func<string?, string?, string?>? SaveTerminalProfileSelection { get; set; }
@@ -117,7 +120,7 @@ public partial class WorkbenchView : UserControl
     {
         get
         {
-            var required = _agentMode ? 380 * _accessibilityPreferences.InterfaceScale : InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
+            var required = _agentMode || _driftWatchMode ? 380 * _accessibilityPreferences.InterfaceScale : InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
                 ? _interactiveTerminal.MinimumUsableWidth + 34
                 : Math.Max(320, TerminalRunButton.DesiredSize.Width + 180 * _accessibilityPreferences.InterfaceScale + 40);
             return _minimumTerminalWidth = Math.Max(_minimumTerminalWidth, required);
@@ -130,7 +133,7 @@ public partial class WorkbenchView : UserControl
         {
             var scale = _accessibilityPreferences.InterfaceScale;
             var header = Math.Max(TerminalHeader.Bounds.Height, 76 * scale) + 8;
-            var body = _agentMode ? 440 * scale : InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
+            var body = _driftWatchMode ? 280 * scale : _agentMode ? 440 * scale : InteractiveTerminalHost.IsVisible && _interactiveTerminal is not null
                 ? _interactiveTerminal.MinimumUsableHeight
                 : Math.Max(TerminalCommandRow.Bounds.Height, 36 * scale) +
                     Math.Max(TerminalTransferExpander.Bounds.Height, 36 * scale) +
@@ -162,7 +165,9 @@ public partial class WorkbenchView : UserControl
     }
     internal void FocusCommandInput()
     {
-        if (_agentMode)
+        if (_driftWatchMode)
+            _driftWatchView?.FocusPrimaryAction();
+        else if (_agentMode)
             _agentWorkbench?.FocusInput();
         else if (InteractiveTerminalHost.IsVisible)
             _interactiveTerminal?.FocusInput();
@@ -215,6 +220,8 @@ public partial class WorkbenchView : UserControl
         }
         _terminalHost.Dispose();
         _ = _agentWorkbench?.CloseAsync();
+        _driftWatchView?.Attach(null);
+        _driftWatchService = null;
         _drafts.Dispose();
         _discardedDrafts.Clear();
         _w2ReviewId = null;
@@ -234,13 +241,48 @@ public partial class WorkbenchView : UserControl
     internal event Action? DraftReviewRequested;
 
     private void TerminalMode_Click(object? sender, RoutedEventArgs e) =>
-        SetInteractiveMode(_agentMode ? _terminalWasInteractive : !InteractiveTerminalHost.IsVisible);
+        SetInteractiveMode(_agentMode || _driftWatchMode ? _terminalWasInteractive : !InteractiveTerminalHost.IsVisible);
+
+    /// <summary>Attach the one application-owned runner; views never create or dispose it.</summary>
+    internal void AttachDriftWatch(LocalDriftWatchService? service)
+    {
+        if (_closed) return;
+        _driftWatchService = service;
+        _driftWatchView?.Attach(service);
+    }
+
+    private void DriftWatchMode_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_closed) return;
+        if (_driftWatchMode) { SetInteractiveMode(_terminalWasInteractive); return; }
+        if (!_agentMode) _terminalWasInteractive = InteractiveTerminalHost.IsVisible;
+        _agentMode = false;
+        _driftWatchMode = true;
+        _minimumTerminalHeight = _minimumTerminalWidth = 0;
+        if (_driftWatchView is null)
+        {
+            _driftWatchView = new DriftWatchView();
+            _driftWatchView.Attach(_driftWatchService);
+            DriftWatchHost.Content = _driftWatchView;
+        }
+        TerminalHeadingText.Text = "Local Drift Watch";
+        AgentModeButton.Content = "Agent";
+        DriftWatchModeButton.Content = "Terminal";
+        TerminalStatusPill.IsVisible = TerminalWorkingDirectory.IsVisible = TerminalStopButton.IsVisible =
+            TerminalClearButton.IsVisible = TerminalConsoleOutput.IsVisible = TerminalCommandRow.IsVisible =
+            TerminalTransferControls.IsVisible = InteractiveTerminalHost.IsVisible = AgentWorkbenchHost.IsVisible = false;
+        DriftWatchHost.IsVisible = true;
+        _driftWatchView.FocusPrimaryAction();
+    }
 
     private void AgentMode_Click(object? sender, RoutedEventArgs e)
     {
         if (_closed) return;
         if (_agentMode) { SetInteractiveMode(_terminalWasInteractive); return; }
-        _terminalWasInteractive = InteractiveTerminalHost.IsVisible;
+        if (!_driftWatchMode) _terminalWasInteractive = InteractiveTerminalHost.IsVisible;
+        _driftWatchMode = false;
+        DriftWatchHost.IsVisible = false;
+        DriftWatchModeButton.Content = "Drift Watch";
         _agentMode = true;
         _minimumTerminalHeight = _minimumTerminalWidth = 0;
         if (_agentWorkbench is null)
@@ -268,6 +310,9 @@ public partial class WorkbenchView : UserControl
     private void SetInteractiveMode(bool interactive)
     {
         _agentMode = false;
+        _driftWatchMode = false;
+        DriftWatchHost.IsVisible = false;
+        DriftWatchModeButton.Content = "Drift Watch";
         AgentWorkbenchHost.IsVisible = false;
         AgentModeButton.Content = "Agent";
         TerminalHeadingText.Text = "Workspace terminal";

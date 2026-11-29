@@ -24,6 +24,9 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Drift Watch reads the source pins shipped with this build, not a second handwritten catalog. -->
+    <EmbeddedResource Include="$(MSBuildProjectFullPath)" LogicalName="SupraChat.LocalDriftWatch.Project.xml" />
+    <EmbeddedResource Include="../oracles/codex-capability-catalog-20261001.json" LogicalName="SupraChat.LocalDriftWatch.CodexCatalog.json" />
     <EmbeddedResource Include="TerminalAssets/*.js;TerminalAssets/*.css;TerminalAssets/*.html" />
     <EmbeddedResource Include="BrowserAssets/*.js" />
     <Content Include="TerminalAssets/*.LICENSE"

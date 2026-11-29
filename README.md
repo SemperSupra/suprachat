@@ -66,13 +66,36 @@ approval/input controls operate on the current native thread. Terminal/Agent
 switching preserves drafts and the current thread. Changing the selected
 workspace invalidates the old binding and closes its owned transport.
 
-While connected, Agent observes model availability every two minutes. The page
-inspector's existing **Follow** loop observes browser/runtime and DOM metadata.
+After connecting, enable **Check model availability every two minutes**.
+Pause it without interrupting the native turn, or use
+**Refresh availability** for one observation. The page inspector's existing
+**Follow** loop observes browser/runtime and DOM metadata.
 Both can prepare a bounded drift request for review. Missing or stale evidence
 remains unknown; metadata agreement grants no permission or model acceptance.
 Generated changes still require independent tests and the existing deployment
 authority. See [Runtime drift and Agent workbench](docs/RUNTIME_DRIFT_AND_AGENT_WORKBENCH.md)
 for sensors, machine interfaces, qualification limits and parallel/sequential work.
+
+**Drift Watch** in the same workbench pane controls public upstream checks on this
+computer. **Start**, **Pause**, **Check now**, and a saved cadence operate on one
+local settings/receipt store. It starts paused. An enabled watch runs while
+SupraChat or the foreground CLI is running; it does not create a hosted task or
+an OS background service. Checks compare supported source pins with fixed public
+package/release endpoints, with no account, model call or automatic installation.
+A newer upstream version is a review candidate, not proof of a runtime regression.
+
+```text
+suprachat-cli drift-watch-contract
+suprachat-cli drift-watch-status
+suprachat-cli drift-watch-check
+suprachat-cli drift-watch-configure --enabled true --cadence-minutes 60
+suprachat-cli drift-watch-run
+```
+
+Use `drift-watch-configure --enabled false` from another terminal to pause a
+foreground watcher. `Ctrl+C` stops the foreground process. Matching
+`drift/watch/*` JSON-RPC methods provide contract, status, configuration and a
+single check without depending on the GUI.
 
 ## Terminal profiles and browser control
 

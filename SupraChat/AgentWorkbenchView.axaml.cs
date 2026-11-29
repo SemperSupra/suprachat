@@ -18,6 +18,7 @@ public partial class AgentWorkbenchView : UserControl
     private bool _current;
     private bool _closed;
     private bool _connectPending;
+    private bool _availabilityPollingPreference;
     private int _refreshPosted;
     private long _promptRevision;
     private long _bindingRevision;
@@ -100,6 +101,9 @@ public partial class AgentWorkbenchView : UserControl
     {
         if (_binding is null || !_current || _closed) return;
         _session = CreateSession(_binding);
+        // This is a per-view preference, not persisted task authority. Setting it
+        // on a disconnected session does not start a process or a metadata read.
+        _ = _session.SetModelAvailabilityPollingAsync(_session.BindingEpoch, _availabilityPollingPreference);
         _session.Changed += QueueRefresh;
         _requestSignature = "";
     }
@@ -158,6 +162,20 @@ public partial class AgentWorkbenchView : UserControl
         AgentConnectButton.IsEnabled = usable && !_connectPending && (state is null || state.Phase is "disconnected" or "closed" or "faulted");
         AgentDisconnectButton.IsEnabled = usable && state is not null && state.Phase is not ("closed" or "disconnected");
         AgentRefreshModelsButton.IsEnabled = usable && state?.Connected == true && state.ThreadId is not null;
+        AgentAvailabilityPolling.IsChecked = _availabilityPollingPreference;
+        AgentAvailabilityPolling.IsEnabled = usable;
+        var availabilityNow = DateTimeOffset.UtcNow;
+        var availabilityFresh = state is { ModelInventoryCurrent: true, ModelInventoryObservedAt: { } observed } &&
+            observed <= availabilityNow && availabilityNow - observed <= TimeSpan.FromMinutes(3);
+        AgentAvailabilityStatus.Text = (_availabilityPollingPreference
+                ? state?.Connected != true ? "Availability watch enabled; waiting for a native connection."
+                    : state.ModelAvailabilityPollInFlight ? "Checking native model availability…" : "Availability watch enabled."
+                : "Availability watch paused. Manual Refresh is available while connected.") +
+            "\nLast observation: " + (state?.ModelInventoryObservedAt?.ToLocalTime().ToString("g") ?? "none") +
+            (state?.ModelAvailabilityNextCheckAt is { } next ? " · Next: " + next.ToLocalTime().ToString("g") : "") +
+            (state?.ModelInventoryObservedAt is not null && !availabilityFresh ? " · Observation incomplete or stale." : "") +
+            (!_availabilityPollingPreference && state?.ModelInventoryObservedAt is not null
+                ? "\nPaused observations are historical metadata; use Refresh to check again." : "");
         AgentModelInput.IsEnabled = AgentConnectButton.IsEnabled;
         AgentSendButton.IsEnabled = usable && state?.Connected == true && !active && state.Phase is "ready" or "completed" or "interrupted" or "failed";
         AgentSteerButton.IsEnabled = usable && active && state?.TurnId is not null && state.Phase != "starting";
@@ -307,6 +325,19 @@ public partial class AgentWorkbenchView : UserControl
     private async void RefreshModels_Click(object? sender, RoutedEventArgs e)
     {
         if (_session is { } session) await RunOperationAsync(session, () => session.RefreshModelInventoryAsync(session.BindingEpoch));
+    }
+    private async void AvailabilityPolling_Click(object? sender, RoutedEventArgs e)
+    {
+        if (!_current || _closed) return;
+        _availabilityPollingPreference = AgentAvailabilityPolling.IsChecked == true;
+        if (_session is { } session)
+        {
+            var accepted = await RunOperationAsync(session,
+                () => session.SetModelAvailabilityPollingAsync(session.BindingEpoch, _availabilityPollingPreference));
+            if (!accepted && ReferenceEquals(_session, session))
+                _availabilityPollingPreference = session.Snapshot.ModelAvailabilityPollingEnabled;
+        }
+        RefreshView();
     }
     private async void Send_Click(object? sender, RoutedEventArgs e) => await SendPromptAsync(false);
     private async void Steer_Click(object? sender, RoutedEventArgs e) => await SendPromptAsync(true);

@@ -1,0 +1,64 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="SupraChat.DriftWatchView"
+             AutomationProperties.AutomationId="DriftWatch.View"
+             AutomationProperties.Name="Local Drift Watch controls">
+  <ScrollViewer x:Name="WatchScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <StackPanel Spacing="10">
+      <TextBlock Text="Check public upstream releases from this app. Start enables periodic checks while a local runner is open; Check now performs one pass."
+                 TextWrapping="Wrap" FontSize="{DynamicResource TextSize12}" />
+      <WrapPanel>
+        <Button x:Name="WatchStartPauseButton" Content="Start watch" Click="StartPause_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="DriftWatch.StartPause" />
+        <Button x:Name="WatchCheckNowButton" Content="Check now" Click="CheckNow_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="DriftWatch.CheckNow"
+                AutomationProperties.HelpText="One bounded public metadata check. This does not enable recurring checks." />
+        <Button x:Name="WatchRefreshButton" Content="Refresh status" Click="Refresh_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="DriftWatch.RefreshStatus"
+                AutomationProperties.HelpText="Reads local settings and receipts without contacting upstream sources." />
+      </WrapPanel>
+      <WrapPanel>
+        <TextBlock Text="Check every (minutes)" VerticalAlignment="Center" Margin="0,0,6,4" />
+        <ComboBox x:Name="WatchCadenceInput" Width="130" Margin="0,0,6,4"
+                  AutomationProperties.AutomationId="DriftWatch.Cadence"
+                  AutomationProperties.Name="Local watch cadence in minutes" />
+        <Button x:Name="WatchApplyCadenceButton" Content="Apply cadence" Click="ApplyCadence_Click" Margin="0,0,6,4"
+                AutomationProperties.AutomationId="DriftWatch.ApplyCadence" />
+      </WrapPanel>
+      <TextBlock x:Name="WatchStatusText" Text="Local watch is unavailable in this preview." TextWrapping="Wrap"
+                 FontWeight="SemiBold" AutomationProperties.AutomationId="DriftWatch.Status"
+                 AutomationProperties.LiveSetting="Polite" />
+      <TextBlock x:Name="WatchTimingText" TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}"
+                 AutomationProperties.AutomationId="DriftWatch.Timing" />
+      <TextBlock x:Name="WatchNoticeText" IsVisible="False" TextWrapping="Wrap"
+                 AutomationProperties.AutomationId="DriftWatch.Notice" AutomationProperties.LiveSetting="Polite" />
+      <Expander Header="Public sources and current pins" IsExpanded="False">
+        <TextBox x:Name="WatchSourcesText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="220"
+                 AutomationProperties.AutomationId="DriftWatch.Sources"
+                 AutomationProperties.Name="Public release metadata sources and checked-in pins" />
+      </Expander>
+      <TextBlock Text="Latest findings" FontWeight="SemiBold" />
+      <TextBox x:Name="WatchFindingsText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+               MinHeight="100" MaxHeight="260" Text="No local check receipt yet."
+               AutomationProperties.AutomationId="DriftWatch.Findings"
+               AutomationProperties.Name="Latest bounded local drift findings" />
+      <Expander Header="Review an adaptation request" IsExpanded="False">
+        <StackPanel Spacing="6">
+          <TextBlock Text="A version difference is evidence to review. Reacquire the current DLE assignment and project acceptance gates before proposing an adaptation."
+                     TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}" />
+          <WrapPanel>
+            <Button x:Name="WatchPrepareReviewButton" Content="Prepare review packet" Click="PrepareReview_Click" Margin="0,0,6,4"
+                    AutomationProperties.AutomationId="DriftWatch.PrepareReview" />
+            <Button x:Name="WatchCopyReviewButton" Content="Copy reviewed packet" Click="CopyReview_Click" Margin="0,0,6,4"
+                    AutomationProperties.AutomationId="DriftWatch.CopyReview" />
+          </WrapPanel>
+          <TextBox x:Name="WatchReviewText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="240"
+                   AutomationProperties.AutomationId="DriftWatch.ReviewPacket"
+                   AutomationProperties.Name="Local drift metadata review packet" />
+        </StackPanel>
+      </Expander>
+      <TextBlock Text="Public release metadata only. Model availability is controlled separately in Agent."
+                 TextWrapping="Wrap" FontSize="{DynamicResource TextSize11}" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

@@ -226,7 +226,8 @@ public partial class MainWindow
             Stop("browser", StopBrowserSessionAsync),
             Stop("agent connection", StopCodexAsync),
             Stop("Responses connection", StopResponsesWebSocketAsync),
-            Stop("local response streams", StopOwnedStreamsForCloseAsync)
+            Stop("local response streams", StopOwnedStreamsForCloseAsync),
+            Stop("local drift watch", StopLocalDriftWatchAsync)
         };
         foreach (var session in _pairedChatSessions)
             stops.Add(Stop("workspace terminal", session.Workbench.StopForApplicationCloseAsync));
@@ -290,6 +291,7 @@ public partial class MainWindow
         _applicationCleanup = null;
         if (Content is Control content) content.IsEnabled = true;
         if (_titleBeforeClose is not null) Title = _titleBeforeClose;
+        ResumeLocalDriftWatchAfterIncompleteClose();
     }
 
     private void RestoreFocusAfterCancelledClose()
@@ -306,6 +308,7 @@ public partial class MainWindow
         _applicationShutdownRequested = true;
         try
         {
+            _ = StopLocalDriftWatchAsync();
             CloseBrowserExtensions();
             foreach (var session in _pairedChatSessions)
             {
