@@ -31,6 +31,8 @@ public static class LocalDriftWatchTests
         public readonly ConcurrentQueue<string> Requests = new();
         public string Mode = "match";
         public int Cancelled;
+        public int CancellationStarted;
+        public Task? CancellationCleanup;
         public int Churn;
         public int Calls => Requests.Count;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -42,7 +44,13 @@ public static class LocalDriftWatchTests
             if (Mode == "hold")
             {
                 try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
-                catch (OperationCanceledException) { Interlocked.Increment(ref Cancelled); throw; }
+                catch (OperationCanceledException)
+                {
+                    Interlocked.Increment(ref CancellationStarted);
+                    if (CancellationCleanup is { } cleanup) await cleanup;
+                    Interlocked.Increment(ref Cancelled);
+                    throw;
+                }
             }
             if (Mode == "failure") throw new HttpRequestException("PRIVATE_EXCEPTION_SENTINEL_MUST_NOT_EXPORT");
             if (Mode == "redirect")
@@ -112,12 +120,48 @@ public static class LocalDriftWatchTests
     public static async Task RunAsync()
     {
         _checks = 0;
+        await LeaseErrorClassificationAsync();
         await DefaultsAndSettingsAsync();
         await EvidenceAndBoundsAsync();
         await ReceiptIntegrityAsync();
         await LoopAndPauseAsync();
         await CrossProcessLeaseAsync();
         Console.WriteLine($"Local Drift Watch: {_checks} synthetic assertions passed; no public HTTP, model, account, upgrade, or hosted task invoked.");
+    }
+
+    private static async Task LeaseErrorClassificationAsync()
+    {
+        Check(LocalDriftWatchStore.IsLeaseContention(unchecked((int)0x80070020), windows: true, macOS: false) &&
+            LocalDriftWatchStore.IsLeaseContention(unchecked((int)0x80070021), windows: true, macOS: false),
+            "Windows sharing/lock violations must use their exact HRESULTs");
+        Check(LocalDriftWatchStore.IsLeaseContention(11, windows: false, macOS: false) &&
+            LocalDriftWatchStore.IsLeaseContention(35, windows: false, macOS: true),
+            "Linux and Darwin raw EWOULDBLOCK codes must both be classified for their own platform");
+        Check(!LocalDriftWatchStore.IsLeaseContention(35, windows: false, macOS: false) &&
+            !LocalDriftWatchStore.IsLeaseContention(11, windows: false, macOS: true) &&
+            !LocalDriftWatchStore.IsLeaseContention(32, windows: true, macOS: false),
+            "another platform's raw errors must not be mistaken for lease contention");
+        foreach (int code in new[] { 5, 13, 28, 95, unchecked((int)0x80070005), unchecked((int)0x80131620), unchecked((int)0x8007000B) })
+            Check(!LocalDriftWatchStore.IsLeaseContention(code, windows: true, macOS: false) &&
+                !LocalDriftWatchStore.IsLeaseContention(code, windows: false, macOS: false) &&
+                !LocalDriftWatchStore.IsLeaseContention(code, windows: false, macOS: true),
+                "access, storage, unsupported-lock and unrelated I/O faults must remain fail-closed");
+
+        using var directory = new StateDirectory();
+        Directory.CreateDirectory(directory.Path);
+        string path = System.IO.Path.Combine(directory.Path, "verification.lock");
+        await File.WriteAllTextAsync(path, "");
+        bool refused = false;
+        try { LocalDriftWatchStore.VerifyExclusiveLock(path); }
+        catch (InvalidOperationException error) { refused = error.Message == "DRIFT_WATCH_EXCLUSIVE_LEASE_UNVERIFIED"; }
+        Check(refused, "a successful second exclusive open must not be accepted as proof that a lease is enforced");
+        using (var held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            LocalDriftWatchStore.VerifyExclusiveLock(path);
+            Check(held.CanRead, "verification must preserve the actual held OS lease");
+        }
+        using var after = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Check(after.CanRead, "verification must not leak a probe handle after either path");
     }
 
     private static async Task DefaultsAndSettingsAsync()
@@ -317,6 +361,8 @@ public static class LocalDriftWatchTests
             "foreground cancellation must stop its loop without restoring saved enabled intent");
 
         responses.Mode = "hold";
+        var cleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        responses.CancellationCleanup = cleanup.Task;
         int prior = responses.Calls;
         var manual = service.CheckNowAsync();
         await Until(() => Task.FromResult(responses.Calls >= prior + expected), "manual check did not enter synthetic requests");
@@ -329,10 +375,29 @@ public static class LocalDriftWatchTests
         await other.UpdateSettingsAsync(enabled: false);
         // A fast subsequent explicit enable must not revive the in-flight operation from the old pause epoch.
         await other.UpdateSettingsAsync(enabled: true);
-        var fenced = await manual.WaitAsync(TimeSpan.FromSeconds(5));
-        Check(fenced.CheckDisposition == "PAUSED_DURING_CHECK" && fenced.CommittedCheckId is null &&
-            fenced.LatestReceipt?.CheckId == priorReceipt && responses.Cancelled == expected,
-            "Pause/Start must cancel the old request cohort and preserve historical evidence without a false completion acknowledgement");
+        LocalDriftWatchStatus fenced;
+        try
+        {
+            fenced = await manual.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(fenced.CheckDisposition == "PAUSED_DURING_CHECK" && fenced.CommittedCheckId is null &&
+                fenced.LatestReceipt?.CheckId == priorReceipt,
+                "Pause/Start must immediately fence the old request cohort and preserve historical evidence without a false completion acknowledgement; " +
+                $"disposition={fenced.CheckDisposition}; state={fenced.State}; committed={fenced.CommittedCheckId is not null}; " +
+                $"receiptSame={fenced.LatestReceipt?.CheckId == priorReceipt}; cancelled={Volatile.Read(ref responses.Cancelled)}; expected={expected}");
+            await Until(() => Task.FromResult(Volatile.Read(ref responses.CancellationStarted) == expected),
+                "all six held handlers must observe actual cancellation before their deliberately gated cleanup completes");
+            Check(Volatile.Read(ref responses.Cancelled) == 0,
+                "the receipt fence must not pretend that deliberately delayed transport cleanup already finished");
+        }
+        finally
+        {
+            cleanup.TrySetResult();
+            responses.CancellationCleanup = null;
+        }
+        await Until(() => Task.FromResult(Volatile.Read(ref responses.Cancelled) == expected),
+            "all six handlers must acknowledge cancellation within the bounded cleanup deadline");
+        Check(Volatile.Read(ref responses.Cancelled) == expected,
+            "bounded cancellation verification still requires every actual handler acknowledgement");
         await other.UpdateSettingsAsync(enabled: false);
 
         prior = responses.Calls;
@@ -341,6 +406,8 @@ public static class LocalDriftWatchTests
         await Task.WhenAll(service.DisposeAsync().AsTask(), service.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(5));
         Check(active.IsCompleted && (await active).CheckDisposition == "CANCELLED" && !(await other.ReadStatusAsync()).Settings.Enabled,
             "idempotent disposal must settle manual checks as well as the loop and preserve saved pause");
+        await Until(() => Task.FromResult(Volatile.Read(ref responses.Cancelled) == expected * 2),
+            "disposal must also cause actual cancellation acknowledgements for its held handlers");
     }
 
     public static async Task<bool> TryRunFixtureAsync(string[] args)
@@ -389,7 +456,13 @@ public static class LocalDriftWatchTests
             child.Kill();
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
         }
-        using var reclaimed = store.TryAcquireCheckLease();
-        Check(reclaimed is not null, "OS must release the lease after abrupt process death without a guessed expiry or lock deletion");
+        FileStream? reclaimed = null;
+        // Process exit acknowledgement and file-system handle cleanup need not be observed in the
+        // same scheduling instant. Retry the real exclusive acquisition within a bounded deadline;
+        // never infer release from elapsed time, delete the file, or bypass a still-held lock.
+        await Until(() => Task.FromResult((reclaimed = store.TryAcquireCheckLease()) is not null),
+            "OS lease did not become exclusively acquirable within the post-exit cleanup deadline");
+        using (reclaimed)
+            Check(reclaimed is not null, "OS must actually release the lease after abrupt process death without a guessed expiry or lock deletion");
     }
 }

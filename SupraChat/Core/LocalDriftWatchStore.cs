@@ -129,10 +129,37 @@ internal sealed class LocalDriftWatchStore
         try
         {
             var stream = new FileStream(path, mode, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
-            try { AppState.TryRestrict(path); return stream; }
+            try
+            {
+                // Unix FileStream treats unsupported advisory locks as best-effort success.
+                // Our single-owner contract requires evidence that another exclusive open is denied.
+                if (!OperatingSystem.IsWindows()) VerifyExclusiveLock(path);
+                AppState.TryRestrict(path);
+                return stream;
+            }
             catch { stream.Dispose(); throw; }
         }
-        catch (IOException error) when ((error.HResult & 0xffff) is 11 or 32 or 33) { return null; }
+        catch (IOException error) when (IsLeaseContention(error.HResult, OperatingSystem.IsWindows(), OperatingSystem.IsMacOS()))
+        { return null; }
+    }
+
+    // Windows uses full HRESULTs; Unix FileStream exposes raw EWOULDBLOCK errno.
+    // In particular Darwin's 35 is not Linux's 11. Other I/O faults are never "busy".
+    internal static bool IsLeaseContention(int hResult, bool windows, bool macOS) => windows
+        ? hResult is unchecked((int)0x80070020) or unchecked((int)0x80070021)
+        : hResult == (macOS ? 35 : 11);
+
+    internal static void VerifyExclusiveLock(string path)
+    {
+        try
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
+        }
+        catch (IOException error) when (IsLeaseContention(error.HResult, OperatingSystem.IsWindows(), OperatingSystem.IsMacOS()))
+        { return; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+        { throw new InvalidOperationException("DRIFT_WATCH_EXCLUSIVE_LEASE_UNVERIFIED"); }
+        throw new InvalidOperationException("DRIFT_WATCH_EXCLUSIVE_LEASE_UNVERIFIED");
     }
 
     private void EnsureDirectory()
