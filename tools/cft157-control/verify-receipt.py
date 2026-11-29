@@ -95,6 +95,22 @@ def validate(receipt, require_pass=False):
     require(all(type(fixture[key]) is int and 0 <= fixture[key] <= 1000 for key in COUNTERS), "FIXTURE_COUNTER_INVALID")
     require(all(type(fixture[key]) is bool for key in ["accept_loop_stopped", "owned_clients_drained"]), "FIXTURE_BOOLEAN_INVALID")
     if receipt["passed"]:
+        before = receipt["api_before_permission"]
+        after = receipt["api_after_permission"]
+        # This experimental lane claims a real ordinary permission transition,
+        # not merely that scripts worked at some point in an arbitrary profile.
+        require(receipt["allow_user_scripts_initially_enabled"] is False,
+                "FRESH_PERMISSION_BASELINE_INVALID")
+        require(before["sampled"] is True and before["namespace_type"] == "undefined" and
+                before["method_available"] is False and before["method_completed"] is False and
+                before["method_succeeded"] is False and before["bootstrap_registration_count"] is None and
+                before["error_kind"] == "none", "BEFORE_PERMISSION_API_NOT_ABSENT")
+        require(after["sampled"] is True and after["namespace_type"] == "object" and
+                after["method_available"] is True and after["method_completed"] is True and
+                after["method_succeeded"] is True and
+                after["bootstrap_registration_count"] is not None and
+                1 <= after["bootstrap_registration_count"] <= 16 and after["error_kind"] == "none",
+                "AFTER_PERMISSION_API_NOT_WORKING")
         require(receipt["phase"] == "verified" and receipt["classification"] == "QUALIFIED_DISPOSABLE_FULL_CHROME_CANARY", "PASS_STATE_INVALID")
         require(all(receipt[key] for key in REQUIRED) and all(receipt[key] is None for key in CODES) and receipt["failure_phase"] is None,
                 "PASS_WITH_MISSING_EVIDENCE")
@@ -109,6 +125,22 @@ def validate(receipt, require_pass=False):
         raise ValueError("FULL_CHROME_CONTROL_FAILED_OR_INCOMPLETE")
 
 
+def validate_host(host):
+    expected = {
+        "schema": "suprachat-cft157-experimental-host/v1",
+        "outcome": "CHILD_COMPLETED",
+        "child_exit_observed": True,
+        "child_exit_code": 0,
+        "forced_termination": False,
+        "child_receipt_present": True,
+        "cleanup_inferred_from_host_exit": False,
+        "production_admitted": False,
+    }
+    require(type(host) is dict and set(host) == set(expected), "HOST_FIELDS_INVALID")
+    for key, value in expected.items():
+        require(type(host[key]) is type(value) and host[key] == value, "HOST_EVIDENCE_INCOMPLETE")
+
+
 def self_test():
     api = {**dict.fromkeys(API_FLAGS, True), "namespace_type": "object", "bootstrap_registration_count": 1, "error_kind": "none"}
     good = {**CONSTANTS, **dict.fromkeys(REQUIRED, True), **dict.fromkeys(FALSE_SCOPE, False), **dict.fromkeys(CODES, None),
@@ -118,7 +150,21 @@ def self_test():
             "after_reload_document": {**dict.fromkeys(DOCUMENT_FLAGS, True), "ready_state": "complete", "diagnostic_error_code": None},
             "loopback_fixture": {**dict.fromkeys(COUNTERS, 0), "accepted_clients": 12, "completed_requests": 12,
                                   "fixture_documents_served": 6, "peak_active_clients": 2, "accept_loop_stopped": True, "owned_clients_drained": True}}
+    good["api_before_permission"] = {"sampled": True, "namespace_type": "undefined",
+                                      "method_available": False, "method_completed": False,
+                                      "method_succeeded": False, "bootstrap_registration_count": None, "error_kind": "none"}
     validate(good, True)
+    good_host = {
+        "schema": "suprachat-cft157-experimental-host/v1",
+        "outcome": "CHILD_COMPLETED",
+        "child_exit_observed": True,
+        "child_exit_code": 0,
+        "forced_termination": False,
+        "child_receipt_present": True,
+        "cleanup_inferred_from_host_exit": False,
+        "production_admitted": False,
+    }
+    validate_host(good_host)
     rejected = 0
     for key in REQUIRED + FALSE_SCOPE + ["passed"]:
         bad = copy.deepcopy(good)
@@ -153,7 +199,12 @@ def self_test():
                    lambda r: r.update(evidence="DISPOSABLE_FULL_CHROME_AND_LOOPBACK_ONLY"),
                    lambda r: r.update(selector_baseline="CHROME_158_PUBLIC_EXTENSION_CONTROLS"),
                    lambda r: r.update(browser_version="158.0.8127.89"),
-                   lambda r: r.update(driver_version="158.0.8127.88")]:
+                   lambda r: r.update(driver_version="158.0.8127.88"),
+                   lambda r: r.update(allow_user_scripts_initially_enabled=True),
+                   lambda r: r["api_before_permission"].update(namespace_type="object"),
+                   lambda r: r["api_before_permission"].update(method_available=True),
+                   lambda r: r["api_before_permission"].update(sampled=False),
+                   lambda r: r["api_after_permission"].update(bootstrap_registration_count=0)]:
         bad = copy.deepcopy(good)
         mutate(bad)
         try:
@@ -191,6 +242,19 @@ def self_test():
             rejected += 1
         else:
             raise ValueError("UNSAMPLED_API_EVIDENCE_ACCEPTED")
+    for key, invalid in [("schema", "suprachat-full-chrome-control-host/v1"),
+                         ("outcome", "CHILD_FAILED"), ("child_exit_observed", False),
+                         ("child_exit_code", 1), ("child_exit_code", False),
+                         ("forced_termination", True), ("child_receipt_present", False),
+                         ("cleanup_inferred_from_host_exit", True), ("production_admitted", True)]:
+        bad = copy.deepcopy(good_host)
+        bad[key] = invalid
+        try:
+            validate_host(bad)
+        except ValueError:
+            rejected += 1
+        else:
+            raise ValueError("HOST_EVIDENCE_ACCEPTED")
     print(json.dumps({"schema": "suprachat-cft157-experimental-validator-checks/v1", "passed": True, "rejected_counterexamples": rejected,
                       "native_browser_executed": False, "production_admitted": False}))
 
@@ -199,6 +263,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("receipt", nargs="?")
     parser.add_argument("--require-pass", action="store_true")
+    parser.add_argument("--host")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     try:
@@ -210,6 +275,11 @@ if __name__ == "__main__":
             require(len(payload) <= 16384, "RECEIPT_SIZE_LIMIT")
             document = json.loads(payload.decode("utf-8-sig"))
             validate(document, args.require_pass)
+            if args.require_pass:
+                require(args.host is not None, "HOST_RECEIPT_REQUIRED")
+                host_bytes = pathlib.Path(args.host).read_bytes()
+                require(len(host_bytes) <= 4096, "HOST_RECEIPT_SIZE_LIMIT")
+                validate_host(json.loads(host_bytes.decode("utf-8-sig")))
             print(json.dumps({"schema": "suprachat-cft157-experimental-validation/v1", "passed": document["passed"],
                               "phase": document["phase"], "failure_code": document["failure_code"], "production_admitted": False}))
     except (ValueError, OSError, TypeError, KeyError):

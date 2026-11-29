@@ -58,7 +58,7 @@ jobs:
       - name: Require strict experimental-only receipt
         if: always()
         shell: pwsh
-        run: python tools/cft157-control/verify-receipt.py (Join-Path $env:RUNNER_TEMP 'cft157-control.json') --require-pass
+        run: python tools/cft157-control/verify-receipt.py (Join-Path $env:RUNNER_TEMP 'cft157-control.json') --host (Join-Path $env:RUNNER_TEMP 'cft157-control.json.host.json') --require-pass
       - name: Retain bounded native and host evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
