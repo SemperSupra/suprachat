@@ -1,0 +1,56 @@
+name: Discover Chrome 157 immutable public asset hashes
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qualify-cft157-control.yml'
+      - 'tools/cft157-control/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cft157-assets-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    name: hash-only public Chrome 157 assets
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Hash official paired archives without executing either
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '157.0.8103.78'
+          $sourceCommit = 'be44d7fd2e34526ba0e3046663b7f9986b7946d5'
+          $prefix = 'https://storage.googleapis.com/chrome-for-testing-public/' + $version + '/win64/'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Public hosted CI required.' }
+          $folder = Join-Path $env:RUNNER_TEMP ('cft157-asset-hash-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $folder -Force | Out-Null
+          try {
+            $assets = @(
+              @{ Kind = 'chrome'; Name = 'chrome-win64.zip'; Inner = 'chrome-win64/chrome.exe'; Min = 20000000; Max = 400000000 },
+              @{ Kind = 'chromedriver'; Name = 'chromedriver-win64.zip'; Inner = 'chromedriver-win64/chromedriver.exe'; Min = 1000000; Max = 80000000 }
+            )
+            foreach ($asset in $assets) {
+              $path = Join-Path $folder $asset.Name
+              Invoke-WebRequest -Uri ($prefix + $asset.Name) -OutFile $path -TimeoutSec 180 -MaximumRetryCount 0
+              $file = Get-Item -LiteralPath $path
+              if ($file.Length -lt $asset.Min -or $file.Length -gt $asset.Max) { throw ('CfT157 archive outside limit: ' + $asset.Kind) }
+              $zip = [IO.Compression.ZipFile]::OpenRead($path)
+              try {
+                if ($zip.Entries.Count -gt 5000 -or @($zip.Entries | Where-Object FullName -CEQ $asset.Inner).Count -ne 1) {
+                  throw ('CfT157 official archive structure mismatch: ' + $asset.Kind)
+                }
+              } finally { $zip.Dispose() }
+              $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+              Write-Host ('CFT157_DISCOVERY source_commit=' + $sourceCommit + ' version=' + $version + ' kind=' + $asset.Kind + ' bytes=' + $file.Length + ' sha256=' + $hash + ' asset_executed=false owner_profile_used=false production_admitted=false')
+            }
+          }
+          finally { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
