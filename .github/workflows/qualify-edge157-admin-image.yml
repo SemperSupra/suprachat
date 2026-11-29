@@ -1,0 +1,33 @@
+name: Qualify isolated signed Microsoft Edge 157 administrative image
+on:
+  pull_request:
+    paths:
+      - 'tools/edge157-control/**'
+      - '.github/workflows/qualify-edge157-admin-image.yml'
+permissions:
+  contents: read
+concurrency:
+  group: edge157-admin-image-r63
+  cancel-in-progress: false
+jobs:
+  stage-exact-edge157:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      AVALONIA_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Qualify signed MSI administrative extraction without running Edge
+        shell: pwsh
+        run: ./tools/edge157-control/Stage-Edge157.ps1
+      - name: Preserve strict bounded staging receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-edge157-isolated-staging
+          path: ${{ runner.temp }}/edge157-staging.json
+          if-no-files-found: warn
+          retention-days: 7
