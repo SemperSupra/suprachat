@@ -121,6 +121,7 @@ public static class LocalDriftWatchTests
     {
         _checks = 0;
         await LeaseErrorClassificationAsync();
+        await StatusProbesAsync();
         await DefaultsAndSettingsAsync();
         await EvidenceAndBoundsAsync();
         await ReceiptIntegrityAsync();
@@ -162,6 +163,56 @@ public static class LocalDriftWatchTests
         }
         using var after = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         Check(after.CanRead, "verification must not leak a probe handle after either path");
+    }
+
+    private static async Task StatusProbesAsync()
+    {
+        using var directory = new StateDirectory();
+        var sources = LocalDriftWatchService.DescribeContract().Sources;
+        var store = new LocalDriftWatchStore(directory.Path, sources);
+        var otherStore = new LocalDriftWatchStore(directory.Path, sources);
+        var responses = new Responses();
+        await using var service = new LocalDriftWatchService(directory.Path, responses, new Clock());
+        Check(!store.CheckLeaseBusy() && !Directory.Exists(directory.Path),
+            "status probing absent state must not create a directory or a lock file");
+
+        using (var owner = store.TryAcquireCheckLease())
+        {
+            Check(owner is not null, "status positive control must acquire a real exclusive OS lease");
+            using var refused = otherStore.TryOpenStatusProbe();
+            Check(refused is null && otherStore.CheckLeaseBusy(),
+                "a real held exclusive checker must refuse a status probe and report busy");
+        }
+
+        // Hold real probe handles instead of hoping two short reads overlap. This proves
+        // that an observer cannot masquerade as a checker to another status observer.
+        using (var first = store.TryOpenStatusProbe())
+        using (var second = otherStore.TryOpenStatusProbe())
+        {
+            Check(first is not null && second is not null,
+                "independent held status probes must coexist without claiming exclusive checker ownership; " +
+                $"firstOpened={first is not null}; secondOpened={second is not null}");
+            Check(!store.CheckLeaseBusy() && !otherStore.CheckLeaseBusy(),
+                "held status probes with no checker must not report a busy check lease");
+            var reads = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() => service.ReadStatusAsync())));
+            Check(reads.All(status => !status.IsChecking && !status.IsRunningInThisProcess &&
+                status.RunnerPresence == "NOT_OBSERVED" && status.State == "PAUSED" && status.LatestReceipt is null),
+                "concurrent local status reads must not invent a checker or runner from other status probes");
+
+            using var blockedOwner = store.TryAcquireCheckLease();
+            Check(blockedOwner is null, "a held shared status probe must not relax actual exclusive ownership");
+            var skipped = await service.CheckNowAsync();
+            Check(skipped.CheckDisposition == "ACTIVE_ELSEWHERE" && skipped.CommittedCheckId is null &&
+                skipped.LatestReceipt is null && !skipped.IsChecking && !skipped.IsRunningInThisProcess &&
+                skipped.RunnerPresence == "NOT_OBSERVED" && responses.Calls == 0,
+                "manual contention with held status probes may skip but must not invent a runner, receipt, or HTTP request; " +
+                $"disposition={skipped.CheckDisposition}; checking={skipped.IsChecking}; runner={skipped.RunnerPresence}");
+        }
+
+        var completed = await service.CheckNowAsync();
+        Check(completed.CheckDisposition == "COMPLETED" && completed.CommittedCheckId == completed.LatestReceipt?.CheckId &&
+            completed.CommittedCheckId is not null && responses.Calls == sources.Count,
+            "released status probes must leave no handle leak and permit one actual bounded manual pass");
     }
 
     private static async Task DefaultsAndSettingsAsync()

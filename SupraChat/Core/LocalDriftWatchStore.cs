@@ -106,8 +106,21 @@ internal sealed class LocalDriftWatchStore
     {
         string path = Path.Combine(_directory, "check.lock");
         if (!File.Exists(path)) return false;
-        try { using var lease = TryLock(path, FileMode.Open); return lease is null; }
+        try { using var lease = TryOpenStatusProbe(); return lease is null; }
         catch (FileNotFoundException) { return false; }
+    }
+
+    internal FileStream? TryOpenStatusProbe()
+    {
+        try
+        {
+            // Observers share read access so they cannot report each other as an exclusive checker.
+            // Actual ownership still uses a separately verified FileShare.None handle.
+            return new FileStream(Path.Combine(_directory, "check.lock"), FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite, 1, FileOptions.None);
+        }
+        catch (IOException error) when (IsLeaseContention(error.HResult, OperatingSystem.IsWindows(), OperatingSystem.IsMacOS()))
+        { return null; }
     }
 
     private async Task<FileStream> AcquireSettingsLockAsync(CancellationToken cancellationToken)

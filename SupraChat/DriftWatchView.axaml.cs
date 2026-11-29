@@ -310,7 +310,7 @@ public partial class DriftWatchView : UserControl
                     "COMPLETED" when committed => "The requested local check completed and saved its receipt.",
                     "UNKNOWN" when committed => "The check saved an incomplete metadata receipt. Review the source findings below.",
                     "ALREADY_CHECKING" => "A check is already in progress in this application. Follow its current status below.",
-                    "ACTIVE_ELSEWHERE" => "Another local process owns the active check. Refresh status to observe its result.",
+                    "ACTIVE_ELSEWHERE" => "The local watch is busy with another operation. Refresh status before checking again.",
                     "PAUSED_DURING_CHECK" => "This check was stopped by a pause. Retained findings keep their original timestamps.",
                     "CANCELLED" => "This check was cancelled. Retained findings keep their original timestamps.",
                     "STATE_INVALID" => "The check was refused because local state is invalid. Refresh status before trying again.",

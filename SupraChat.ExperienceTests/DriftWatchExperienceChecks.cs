@@ -23,12 +23,13 @@ internal static class DriftWatchExperienceChecks
         var workbench = new WorkbenchView(enableNativeTerminal: false);
         var window = new Window { Content = workbench, Width = 1120, Height = 850 };
         void Flush() { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); }
-        void Until(Func<bool> condition, string failure)
+        void Until(Func<bool> condition, string failure, Func<string>? diagnostic = null)
         {
             var deadline = Stopwatch.StartNew();
             while (!condition())
             {
-                if (deadline.Elapsed > TimeSpan.FromSeconds(10)) throw new InvalidOperationException(failure);
+                if (deadline.Elapsed > TimeSpan.FromSeconds(10))
+                    throw new InvalidOperationException(failure + (diagnostic is null ? "" : " " + diagnostic()));
                 Flush();
                 Thread.Sleep(5);
             }
@@ -140,7 +141,11 @@ internal static class DriftWatchExperienceChecks
                 "local_watch_paused_manual_check_exposes_stop_control");
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Until(() => !view.Snapshot!.IsChecking && handler.Pending == 0 && Named<Button>("WatchCheckNowButton").IsEnabled,
-                "Stop check did not cancel the paused manual request.");
+                "Stop check did not cancel the paused manual request.",
+                () => $"state={view.Snapshot?.State}; checking={view.Snapshot?.IsChecking}; pending={handler.Pending}; " +
+                    $"checkButton={Named<Button>("WatchCheckNowButton").IsEnabled}; toggleEnabled={toggle.IsEnabled}; " +
+                    $"toggleLabel={toggle.Content}; savedEnabled={view.Snapshot?.Settings.Enabled}; " +
+                    $"pauseEpochChanged={view.Snapshot?.Settings.PauseEpoch != pauseEpoch}; notice={Named<TextBlock>("WatchNoticeText").Text}");
             check(!view.Snapshot!.Settings.Enabled && view.Snapshot.Settings.PauseEpoch != pauseEpoch &&
                 view.Snapshot.LatestReceipt!.CheckId == receipt.CheckId && Equals(toggle.Content, "Start watch"),
                 "local_watch_stop_check_advances_pause_epoch_without_enabling_or_replacing_receipt");
