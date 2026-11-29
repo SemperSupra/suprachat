@@ -114,8 +114,9 @@ if ($fatalCount -eq 1) {
             if ($candidate -cin $stages) { $lastStage = $candidate }
         }
     }
+    # WEBVIEW2 is a known literal token; digits are parsed, then the strict enum allowlists apply.
     if ($fatalIndex -gt 0 -and $lines[$fatalIndex - 1] -cmatch
-        ($stamp + 'fatal-components outer=([A-Z_]{1,32}) inner=([A-Z_]{1,32}) inner-kind=([A-Z_]{1,32}) truncated=(YES|NO)$')) {
+        ($stamp + 'fatal-components outer=([A-Z0-9_]{1,32}) inner=([A-Z0-9_]{1,32}) inner-kind=([A-Z0-9_]{1,32}) truncated=(YES|NO)$')) {
         $a = $Matches[1]; $b = $Matches[2]; $c = $Matches[3]; $d = $Matches[4]
         if ($a -cin $components -and ($b -eq 'NONE' -or $b -cin $components) -and
             $c -cin $kinds -and (($b -eq 'NONE') -eq ($c -eq 'NONE')) -and
