@@ -29,6 +29,8 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
         phase("load-unpacked-through-native-picker");
         var load = WaitControl(() => Unique(Shadow(Manager(), "extensions-toolbar"), "#loadUnpacked"));
         receipt.LoadUnpackedControlObserved = true;
+        phase("click-load-unpacked-control");
+        WaitForVisibleClick(load);
         using (var pickerLifetime = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
             // The native modal dialog may keep the WebDriver click pending.
@@ -37,7 +39,6 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
             Exception? first = null;
             try
             {
-                phase("click-load-unpacked-control");
                 load.Click();
                 phase("await-native-folder-selection");
                 await picker;
@@ -93,7 +94,7 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
         phase("reload-owned-extension-through-control");
         var reload = WaitControl(() => Unique(Shadow(Manager(), "extensions-detail-view"), "#dev-reload-button"));
         receipt.ExtensionReloadControlObserved = true;
-        reload.Click();
+        ClickVisible(reload);
         Dashboard();
         receipt.ExtensionContextReloaded = true;
         receipt.ApiAfterPermission = ObserveApi();
@@ -111,7 +112,7 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
         const string saves = "[...document.querySelectorAll('.edit-header button')].filter(b=>b.textContent.trim()===chrome.i18n.getMessage('buttonSave'))";
         Wait(() => Bool("const b=" + saves + "; return b.length===1&&!b[0].disabled;"), "UPSTREAM_SAVE_CONTROL_UNAVAILABLE");
         var save = Js("return (" + saves + ")[0];") as IWebElement ?? throw new ControlFailure("UPSTREAM_SAVE_CONTROL_UNAVAILABLE");
-        save.Click();
+        ClickVisible(save);
         Wait(() => Bool("const b=" + saves + "; return /^#scripts\\/[1-9][0-9]*$/.test(location.hash)&&b.length===1&&b[0].disabled&&!document.querySelector('.edit .fatal')&&document.querySelector('.edit .CodeMirror').CodeMirror.getValue()===arguments[0];", canary), "UPSTREAM_SAVE_UNCONFIRMED");
         var hash = Js("return location.hash;") as string ?? "";
         var scriptId = Regex.Match(hash, "[1-9][0-9]*$").Value;
@@ -233,11 +234,104 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
     {
         if (control.GetDomAttribute("role") != "switch" || control.GetDomAttribute("aria-disabled") == "true")
             throw new ControlFailure("REQUIRED_SWITCH_REFUSED");
-        if (Checked(control) != value) control.Click();
+        if (Checked(control) != value) ClickVisible(control);
+    }
+    private void ClickVisible(IWebElement control)
+    {
+        WaitForVisibleClick(control);
+        // One native WebDriver click only. An intercepted click is evidence,
+        // never an instruction to retry, force input, or remove an obstruction.
+        control.Click();
+    }
+    private sealed record ClickReadiness(string State, string? Position);
+    private void WaitForVisibleClick(IWebElement control)
+    {
+        token.ThrowIfCancellationRequested();
+        // Normal viewport scrolling only; no style, event, checked-state,
+        // permission, or overlay mutation. Centering avoids edge clipping.
+        if (!Bool("const e=arguments[0]; if(!e?.isConnected)return false; e.scrollIntoView({block:'center',inline:'center',behavior:'instant'}); return true;", control))
+            throw new ControlFailure("VISIBLE_CLICK_TARGET_RETIRED");
+        string? previousPosition = null;
+        var lastState = "UNOBSERVED";
+        Wait(() =>
+        {
+            var precedingReadyPosition = previousPosition;
+            previousPosition = null;
+            lastState = "UNOBSERVED";
+            if (!control.Displayed)
+            { lastState = "NOT_VISIBLE"; return false; }
+            if (!control.Enabled || control.GetDomAttribute("aria-disabled") == "true")
+            { lastState = "DISABLED"; return false; }
+            var raw = Js("""
+                const e=arguments[0], result=(State,Position=null)=>JSON.stringify({State,Position});
+                if(!e?.isConnected)return result('RETIRED');
+                if(getComputedStyle(e).pointerEvents==='none')return result('POINTER_EVENTS_DISABLED');
+                const rectangles=[...e.getClientRects()];
+                if(rectangles.length>128)return result('HIT_TEST_LIMIT');
+                const r=rectangles.find(r=>r.width>0&&r.height>0);
+                if(!r)return result('NOT_VISIBLE');
+                const left=Math.max(0,Math.min(r.x,r.x+r.width));
+                const right=Math.min(innerWidth,Math.max(r.x,r.x+r.width));
+                const top=Math.max(0,Math.min(r.y,r.y+r.height));
+                const bottom=Math.min(innerHeight,Math.max(r.y,r.y+r.height));
+                if(right<=left||bottom<=top)return result('OUTSIDE_VIEWPORT');
+                const x=Math.floor((left+right)/2),y=Math.floor((top+bottom)/2);
+                let hit=document.elementFromPoint(x,y);
+                const visited=new Set();
+                while(hit?.shadowRoot){
+                  if(visited.has(hit)||visited.size>=12)return result('HIT_TEST_LIMIT');
+                  visited.add(hit);
+                  const next=hit.shadowRoot.elementFromPoint(x,y);
+                  if(!next||next===hit)break;
+                  hit=next;
+                }
+                if(!hit)return result('NO_HIT_TARGET');
+                for(let node=hit,depth=0;node;depth++){
+                  if(depth>=64)return result('HIT_TEST_LIMIT');
+                  if(node===e){
+                    const position=[x,y,r.x,r.y,r.width,r.height];
+                    if(!position.every(v=>Number.isFinite(v)&&Math.abs(v)<=1000000))return result('HIT_TEST_LIMIT');
+                    return result('READY',position.map(v=>Math.round(v*100)/100).join(','));
+                  }
+                  node=node.assignedSlot||node.parentElement||node.getRootNode()?.host;
+                }
+                return result('OBSCURED');
+                """, control) as string;
+            if (raw is null || raw.Length > 512) throw new ControlFailure("VISIBLE_CLICK_SENSOR_INVALID");
+            var observation = JsonSerializer.Deserialize<ClickReadiness>(raw)
+                ?? throw new ControlFailure("VISIBLE_CLICK_SENSOR_INVALID");
+            lastState = observation.State;
+            if (lastState is "RETIRED" or "HIT_TEST_LIMIT") throw new ControlFailure("VISIBLE_CLICK_" + lastState);
+            if (lastState != "READY")
+            {
+                if (lastState is not ("POINTER_EVENTS_DISABLED" or "NOT_VISIBLE" or "OUTSIDE_VIEWPORT" or "NO_HIT_TARGET" or "OBSCURED"))
+                    throw new ControlFailure("VISIBLE_CLICK_SENSOR_INVALID");
+                previousPosition = null;
+                return false;
+            }
+            if (observation.Position is null || observation.Position.Length > 160 ||
+                !Regex.IsMatch(observation.Position, "\\A-?[0-9]+(?:\\.[0-9]+)?(?:,-?[0-9]+(?:\\.[0-9]+)?){5}\\z"))
+                throw new ControlFailure("VISIBLE_CLICK_SENSOR_INVALID");
+            var stable = observation.Position == precedingReadyPosition;
+            previousPosition = observation.Position;
+            return stable;
+        }, () => lastState switch
+        {
+            "OBSCURED" => "VISIBLE_CLICK_TARGET_OBSCURED",
+            "READY" => "VISIBLE_CLICK_TARGET_UNSTABLE",
+            "POINTER_EVENTS_DISABLED" => "VISIBLE_CLICK_POINTER_EVENTS_DISABLED",
+            "OUTSIDE_VIEWPORT" => "VISIBLE_CLICK_OUTSIDE_VIEWPORT",
+            "NOT_VISIBLE" => "VISIBLE_CLICK_TARGET_NOT_VISIBLE",
+            "DISABLED" => "VISIBLE_CLICK_TARGET_DISABLED",
+            "NO_HIT_TARGET" => "VISIBLE_CLICK_NO_HIT_TARGET",
+            "UNOBSERVED" => "VISIBLE_CLICK_READINESS_UNOBSERVED",
+            _ => "VISIBLE_CLICK_READINESS_UNCONFIRMED"
+        });
     }
     private object? Js(string script, params object[] args) => browser.ExecuteScript(script, args);
     private bool Bool(string script, params object[] args) => Js(script, args) is true;
-    private void Wait(Func<bool> predicate, string code)
+    private void Wait(Func<bool> predicate, string code) => Wait(predicate, () => code);
+    private void Wait(Func<bool> predicate, Func<string> code)
     {
         var timer = Stopwatch.StartNew();
         do
@@ -247,7 +341,7 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
             catch (Exception error) when (error is NoSuchElementException or NoSuchShadowRootException or StaleElementReferenceException) { }
             Thread.Sleep(100);
         } while (timer.Elapsed < TimeSpan.FromSeconds(12));
-        throw new ControlFailure(code);
+        throw new ControlFailure(code());
     }
     private ApiObservation ObserveApi()
     {
@@ -292,6 +386,6 @@ internal sealed class ChromeCanary(ChromeDriver browser, OwnedProcesses processe
     {
         var button = Js("const rows=" + Rows(id, route) + ";const controls=rows.length===1?rows[0].querySelectorAll('a[data-hotkey=\"" + key + "\"]'):[];return controls.length===1?controls[0]:null;") as IWebElement
             ?? throw new ControlFailure("OWNED_SCRIPT_ACTION_UNAVAILABLE");
-        button.Click();
+        ClickVisible(button);
     }
 }

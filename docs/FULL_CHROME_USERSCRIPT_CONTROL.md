@@ -46,6 +46,17 @@ The first candidate expects the standard English Folder/Select Folder controls.
 It has no coordinate fallback or arbitrary desktop typing. Missing, inaccessible,
 ambiguous, disabled, or refused controls are evidence of an unqualified path.
 
+Each existing click first uses normal viewport centering, then the existing
+12-second bounded wait to observe a stable in-view click point. A read-only
+sensor uses the first nonzero client rectangle clipped to the viewport, follows
+open shadow roots at that point, and requires the target or a composed descendant
+to own it in two consecutive samples. Only then does the fixture issue one
+ordinary WebDriver element click. The Load unpacked picker starts after this
+preparation, preserving its own deadline. A blocked or unstable target produces
+a fixed refusal code; a subsequent intercepted click still fails. The fixture
+does not retry clicks, synthesize JavaScript clicks, remove overlays, or change
+styles, permissions, wait limits or acceptance gates to make a click succeed.
+
 The client uses ChromeDriver's documented `enableExtensionTargets` target-filter
 capability so the owned extension page remains discoverable. It does not use
 Selenium's separate unsafe web-extension convenience option. ChromeDriver uses
@@ -112,8 +123,11 @@ production admission, or qualify MCP or authenticated provider behavior.
 - [Chrome ordinary unpacked installation](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
 - [Chrome userScripts permission and context reload](https://developer.chrome.com/docs/extensions/reference/api/userScripts)
 - [ChromeDriver capabilities](https://developer.chrome.com/docs/chromedriver/capabilities)
+- [WebDriver in-view center and click interception](https://www.w3.org/TR/webdriver2/#element-click)
+- [ChromeDriver 158 click geometry and hit-testing](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/test/chromedriver/element_util.cc)
 - [Chrome 158 toolbar controls](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/browser/resources/extensions/toolbar.html.ts)
 - [Chrome 158 extension details](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/browser/resources/extensions/detail_view.html.ts)
+- [Chrome 158 visible permission-row control](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/browser/resources/extensions/toggle_row.html.ts)
 - [Chrome 158 toggle semantics](https://github.com/chromium/chromium/blob/158.0.8127.89/ui/webui/resources/cr_elements/cr_toggle/cr_toggle.ts)
 - [ChromeDriver 158 defaults](https://github.com/chromium/chromium/blob/158.0.8127.89/chrome/test/chromedriver/chrome_launcher.cc)
 - [Inspected hosted Windows image](https://github.com/actions/runner-images/blob/win25-vs2026/20261123.321/images/windows/Windows2025-VS2026-Readme.md)
