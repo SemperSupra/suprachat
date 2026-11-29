@@ -77,8 +77,10 @@ internal static class Program
         var navigation = Named<ToggleButton>("NavigationRailToggle");
         Flush();
         WorkbenchExperienceChecks.Run(Check);
+        AgentWorkbenchExperienceChecks.Run(Check, output);
         LifetimeExperienceChecks.Run(Check);
         BrowserInspectorExperienceChecks.Run(Check, output);
+        BrowserPageInspectorDriftExperienceChecks.Run(Check);
         Check(root.ItemCount == 5 && root.Items.Cast<TabItem>().All(item => AutomationProperties.GetAutomationId(item) != "Tab.Sessions"), "session_review_belongs_to_workspace");
         Check(root.Items.Cast<TabItem>().Any(item => AutomationProperties.GetAutomationId(item) == "Tab.Settings"), "settings_is_a_primary_destination");
 

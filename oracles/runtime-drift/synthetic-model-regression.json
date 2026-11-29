@@ -1,0 +1,117 @@
+{
+  "requirements": {
+    "id": "public-model-fixture",
+    "revision": "1",
+    "surface": "Model",
+    "subject": {
+      "id": "workspace-synthetic",
+      "binding_id": "document-synthetic",
+      "generation": 1
+    },
+    "maximum_observation_age": "00:05:00",
+    "required_capabilities": [
+      "snapshot",
+      "composer"
+    ],
+    "allowed_scopes": [
+      "embedded-document"
+    ],
+    "maximum_baseline_age": "7.00:00:00",
+    "behavior": {
+      "scenario_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "cohort_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "validator_id": "public-validator",
+      "validator_version": "1",
+      "minimum_samples": 20,
+      "minimum_confirmed_regressions": 2,
+      "maximum_failure_rate_increase_basis_points": 500
+    }
+  },
+  "baseline": {
+    "requirements_digest": "7cf98d2240fdb60711b260b55f4570bb7eacf1bd33ddb7fa993d8acba497a363",
+    "observation": {
+      "surface": "Model",
+      "subject": {
+        "id": "workspace-synthetic",
+        "binding_id": "document-synthetic",
+        "generation": 1
+      },
+      "provenance": {
+        "kind": "Synthetic",
+        "collector_id": "public-fixture",
+        "collector_version": "1",
+        "observed_at_utc": "2026-11-28T23:59:30+00:00",
+        "complete": true,
+        "gap_count": 0,
+        "binding_verified": true
+      },
+      "runtime_version": "1.0.0",
+      "contract_version": "observer/v1",
+      "capabilities": [
+        "snapshot",
+        "composer"
+      ],
+      "scopes": [
+        "embedded-document"
+      ],
+      "model_identity": "synthetic-model-a",
+      "behavior": {
+        "scenario_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "cohort_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "validator_id": "public-validator",
+        "validator_version": "1",
+        "samples": 20,
+        "failures": 0,
+        "confirmed_regression_cases": 0,
+        "results_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "regression_evidence_digest": null,
+        "completed_at_utc": "2026-11-28T23:59:30+00:00",
+        "complete": true,
+        "independent_validator": true
+      },
+      "diagnostic_latency_milliseconds": null
+    }
+  },
+  "observation": {
+    "surface": "Model",
+    "subject": {
+      "id": "workspace-synthetic",
+      "binding_id": "document-synthetic",
+      "generation": 1
+    },
+    "provenance": {
+      "kind": "Synthetic",
+      "collector_id": "public-fixture",
+      "collector_version": "1",
+      "observed_at_utc": "2026-11-28T23:59:59+00:00",
+      "complete": true,
+      "gap_count": 0,
+      "binding_verified": true
+    },
+    "runtime_version": "1.0.0",
+    "contract_version": "observer/v1",
+    "capabilities": [
+      "snapshot",
+      "composer"
+    ],
+    "scopes": [
+      "embedded-document"
+    ],
+    "model_identity": "synthetic-model-a",
+    "behavior": {
+      "scenario_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "cohort_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "validator_id": "public-validator",
+      "validator_version": "1",
+      "samples": 20,
+      "failures": 2,
+      "confirmed_regression_cases": 2,
+      "results_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "regression_evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "completed_at_utc": "2026-11-28T23:59:59+00:00",
+      "complete": true,
+      "independent_validator": true
+    },
+    "diagnostic_latency_milliseconds": null
+  }
+}

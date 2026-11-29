@@ -101,6 +101,13 @@ jobs:
           python tools/audience-dx/verify.py -- dotnet $assembly
           if ($LASTEXITCODE -ne 0) { throw 'Audience DX contracts failed.' }
 
+      - name: Qualify bounded drift CLI and JSON-RPC
+        shell: pwsh
+        run: |
+          $assembly = Join-Path $PWD 'SupraChat.Automation/bin/Release/net10.0/SupraChat.Automation.dll'
+          python tools/runtime-drift-machine.test.py -- dotnet $assembly
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime drift machine contracts failed.' }
+
       - name: Render and exercise owned UI layouts
         if: runner.os == 'Linux'
         run: dotnet run --project SupraChat.ExperienceTests/SupraChat.ExperienceTests.csproj -c Release -- artifacts/experience
@@ -496,6 +503,23 @@ jobs:
 
           & $exe --version
           if ($LASTEXITCODE -ne 0) { throw "Bundled Codex --version failed with $LASTEXITCODE" }
+
+      - name: Qualify pinned native Codex protocol without credentials
+        shell: pwsh
+        run: |
+          $runtime = Join-Path $PWD 'out/${{ matrix.rid }}/runtime/codex'
+          $exe = if ($IsWindows) { Join-Path $runtime 'codex.exe' } else { Join-Path $runtime 'codex' }
+          python tools/qualify-codex-native.py --executable $exe --expected-version $env:CODEX_VERSION --output artifacts/runtime/codex-native-protocol.json
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned native app-server protocol qualification failed.' }
+
+      - name: Upload native Codex protocol evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-native-codex-protocol-${{ matrix.rid }}
+          path: artifacts/runtime/codex-native-protocol.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Smoke packaged automation and agent shells
         shell: pwsh

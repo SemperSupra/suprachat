@@ -22,7 +22,9 @@ internal sealed class BrowserPageInspector : Window
     private readonly Func<bool> _transferTargetCurrent;
     private readonly Func<string, Func<bool>, Task<bool>> _reviewPageText;
     private readonly Func<BrowserPromptDraft?> _promptDraft;
+    private readonly Func<bool, BrowserRuntimeReport> _runtimeProbe;
     private readonly BrowserDomObservation _observation;
+    private readonly BrowserDriftIntegration _driftIntegration;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _transferStatus = new() { TextWrapping = TextWrapping.Wrap };
@@ -33,6 +35,7 @@ internal sealed class BrowserPageInspector : Window
     private readonly TextBox _drift = Reader("Changes since previous observation");
     private readonly Button _stage = new() { Content = "Stage reviewed chat draft in page" };
     private readonly Button _review = new() { Content = "Review response for terminal" };
+    private readonly Button _adapt = new() { Content = "Review adaptation request" };
     private bool _busy;
     private bool _closed;
     private bool _refreshPending;
@@ -41,18 +44,21 @@ internal sealed class BrowserPageInspector : Window
         Func<bool> ownerAlive, Func<bool> transferTargetCurrent,
         Func<string, Func<bool>, Task<bool>> reviewPageText, Func<BrowserPromptDraft?> promptDraft)
         : this(workspace, name, owner, scale, () => view.Source, script => view.InvokeScript(script),
-            ownerAlive, transferTargetCurrent, reviewPageText, promptDraft) { }
+            ownerAlive, transferTargetCurrent, reviewPageText, promptDraft,
+            connected => BrowserRuntimeCapabilities.Observe(workspace, view, connected)) { }
 
     // The same per-view script/source delegates permit deterministic lifetime tests
     // without presenting a headless test double as a native browser observation.
     internal BrowserPageInspector(Guid workspace, string name, Window owner, double scale,
         Func<Uri?> source, Func<string, Task<string?>> invokeScript, Func<bool> ownerAlive,
         Func<bool> transferTargetCurrent, Func<string, Func<bool>, Task<bool>> reviewPageText,
-        Func<BrowserPromptDraft?> promptDraft)
+        Func<BrowserPromptDraft?> promptDraft, Func<bool, BrowserRuntimeReport>? runtimeProbe = null)
     {
         _source = source; _invokeScript = invokeScript; _ownerAlive = ownerAlive;
         _transferTargetCurrent = transferTargetCurrent; _reviewPageText = reviewPageText; _promptDraft = promptDraft;
         _observation = new BrowserDomObservation(workspace);
+        _runtimeProbe = runtimeProbe ?? (connected => BrowserRuntimeCapabilities.Unavailable(workspace, connected));
+        _driftIntegration = new BrowserDriftIntegration(workspace);
         Title = "Page inspector — " + name;
         Width = Math.Min(940 * scale, Math.Max(360, owner.Bounds.Width - 24));
         Height = Math.Min(700 * scale, Math.Max(420, owner.Bounds.Height - 24));
@@ -75,6 +81,7 @@ internal sealed class BrowserPageInspector : Window
             (_drift, "Browser.PageDrift", "Page changes"), (refresh, "Browser.PageRefresh", "Refresh page observation"),
             (_stage, "Browser.PageStagePrompt", "Stage reviewed chat draft in page, without sending"),
             (_review, "Browser.PageReviewResponse", "Review observed response for terminal"),
+            (_adapt, "Browser.PageReviewAdaptation", "Review metadata-only browser adaptation request"),
             (save, "Browser.PageSaveStructure", "Save structure snapshot without page text"), (close, "Browser.PageClose", "Close page inspector")
         };
         foreach (var (control, id, accessibleName) in controls)
@@ -84,7 +91,7 @@ internal sealed class BrowserPageInspector : Window
         var actions = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
         foreach (var control in new Control[] { refresh, _follow, _includeText, save, close }) actions.Children.Add(control);
         var transfers = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
-        transfers.Children.Add(_review); transfers.Children.Add(_stage);
+        transfers.Children.Add(_review); transfers.Children.Add(_stage); transfers.Children.Add(_adapt);
         var header = new StackPanel { Spacing = 8 };
         header.Children.Add(new TextBlock
         {
@@ -141,16 +148,26 @@ internal sealed class BrowserPageInspector : Window
             if (_includeText.IsChecked != true) _observation.RevokeTextCapture();
             ClearDisplayedContent(); RequestRefresh();
         };
-        _follow.IsCheckedChanged += (_, _) => { if (_follow.IsChecked == true) _timer.Start(); else _timer.Stop(); };
+        _follow.IsCheckedChanged += (_, _) =>
+        {
+            if (_follow.IsChecked == true) _timer.Start(); else _timer.Stop();
+            _driftIntegration.SetFollowing(_follow.IsChecked == true);
+            if (_observation.IsConnected) ShowDriftReport();
+        };
         _stage.Click += async (_, _) => await StageAsync();
         _review.Click += async (_, _) => await ReviewResponseAsync();
+        _adapt.Click += async (_, _) => await ReviewAdaptationAsync();
         save.Click += async (_, _) => await SaveStructureAsync();
         close.Click += (_, _) => Close();
         _timer.Tick += async (_, _) => { if (!_closed && _follow.IsChecked == true) await RefreshAsync(); };
         Opened += async (_, _) => { FitCommands(); if (_follow.IsChecked == true) _timer.Start(); await RefreshAsync(); };
         Closed += (_, _) => Stop();
-        _stage.IsEnabled = _review.IsEnabled = false;
+        _stage.IsEnabled = _review.IsEnabled = _adapt.IsEnabled = false;
     }
+
+    internal BrowserDriftReport DriftReport => _driftIntegration.ReadCurrent(DateTimeOffset.UtcNow);
+    internal bool HasCurrentObservation => _observation.IsConnected && DriftReport is
+        { DocumentToken: not null, State: "OBSERVED_METADATA" or "INCOMPLETE_OR_TRANSIENT_OBSERVATION" };
 
     private static TextBox Reader(string name)
     {
@@ -170,7 +187,11 @@ internal sealed class BrowserPageInspector : Window
     { if (!_closed && _follow.IsChecked == true) _ = RefreshAsync(); }
 
     private void ClearDisplayedContent()
-    { _page.Text = _dom.Text = _drift.Text = string.Empty; _stage.IsEnabled = _review.IsEnabled = false; }
+    {
+        _page.Text = _dom.Text = _drift.Text = string.Empty;
+        _driftIntegration.Reset(_follow.IsChecked == true);
+        _stage.IsEnabled = _review.IsEnabled = _adapt.IsEnabled = false;
+    }
 
     private void RequestRefresh()
     {
@@ -193,6 +214,7 @@ internal sealed class BrowserPageInspector : Window
         var current = !_busy && !_closed && _ownerAlive() && _observation.IsConnected ? _observation.Current : null;
         _stage.IsEnabled = current?.ComposerCount == 1 && current.Composer?.Disabled == false;
         _review.IsEnabled = current?.TextIncluded == true && current.Messages.Any(message => message.Role == "assistant" && message.Text.Length > 0);
+        _adapt.IsEnabled = current is not null && _driftIntegration.Current.Assessment is not null;
     }
 
     internal async Task RefreshAsync()
@@ -203,7 +225,7 @@ internal sealed class BrowserPageInspector : Window
         try
         {
             var source = _source();
-            if (source is null) { _status.Text = "The page is not ready."; return; }
+            if (source is null) { _observation.Detach(); ClearDisplayedContent(); _status.Text = "The page is not ready."; return; }
             if (_observation.DocumentToken is null)
             {
                 var install = _observation.BeginDocument(source);
@@ -220,15 +242,19 @@ internal sealed class BrowserPageInspector : Window
                 ClearDisplayedContent(); _status.Text = "Page observation unavailable: " + status + ". Refresh after the page finishes loading."; return;
             }
             var snapshot = _observation.Current!;
+            var runtime = _runtimeProbe(true);
+            var checkedDrift = _driftIntegration.Observe(_observation, runtime, _follow.IsChecked == true);
             _status.Text = $"Observed {snapshot.Nodes.Count} nodes; {snapshot.AccessibleFrameCount} accessible and {snapshot.InaccessibleFrameCount} inaccessible frames; " +
-                $"{snapshot.OpenShadowRootCount} open shadow roots. " + (snapshot.Truncation.Any ? "The snapshot reached a bound; it is incomplete." : "Observation is bounded to accessible DOM surfaces.");
+                $"{snapshot.OpenShadowRootCount} open shadow roots. " + (snapshot.Truncation.Any ? "The snapshot reached a bound; it is incomplete. " : "Observation is bounded to accessible DOM surfaces. ") +
+                runtime.HumanSummary + " Drift check: " + (checkedDrift.Assessment?.Status.ToString().ToUpperInvariant() ?? "UNKNOWN") + ". " +
+                "A match compares metadata with a local candidate reference; native acceptance remains separate.";
             _page.Text = snapshot.TextIncluded
                 ? string.Join("\n\n", snapshot.Messages.Select(message => $"{message.Role}:\n{message.Text}")) +
                   "\n\nComposer matches: " + snapshot.ComposerCount + "\nStreaming: " + snapshot.StreamingState
                 : "Enable Include page text to inspect observed messages. Text and input values are excluded by default.\n\n" +
                   "Composer matches: " + snapshot.ComposerCount + "\nStreaming: " + snapshot.StreamingState;
             _dom.Text = JsonSerializer.Serialize(snapshot, DisplayJson);
-            _drift.Text = JsonSerializer.Serialize(_observation.Drift, DisplayJson) + "\n\nLimits:\n" + string.Join("\n", snapshot.Limitations);
+            ShowDriftReport();
         }
         catch (TimeoutException)
         { if (!_closed) { _follow.IsChecked = false; ClearDisplayedContent(); _observation.Detach(); _status.Text = "The page did not respond in time. Following is paused; refresh to observe it again."; } }
@@ -236,6 +262,14 @@ internal sealed class BrowserPageInspector : Window
         { if (!_closed) { _observation.Detach(); ClearDisplayedContent(); _status.Text = "This page could not be observed. Open ChatGPT in this workspace and refresh the inspector."; } }
         finally { FinishBusyOperation(); }
     }
+
+    private void ShowDriftReport() => _drift.Text = JsonSerializer.Serialize(new
+    {
+        runtime_and_drift = DriftReport,
+        changes_since_previous_read = _observation.Drift,
+        limits = _observation.Current?.Limitations,
+        structural_change_is_not_automatically_a_contract_violation = true
+    }, DisplayJson);
 
     private bool RequireActiveTransferTarget()
     {
@@ -271,9 +305,9 @@ internal sealed class BrowserPageInspector : Window
             _refreshPending = true;
         }
         catch (TimeoutException)
-        { if (!_closed) { _follow.IsChecked = false; _observation.Detach(); _transferStatus.Text = "Staging timed out and its effect is unverified. Inspect the page draft before any further action. No retry was made."; } }
+        { if (!_closed) { _follow.IsChecked = false; _observation.Detach(); ClearDisplayedContent(); _transferStatus.Text = "Staging timed out and its effect is unverified. Inspect the page draft before any further action. No retry was made."; } }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
-        { if (!_closed) { _observation.Detach(); _transferStatus.Text = "Could not verify staging. Inspect the page draft, then refresh the observation. No retry was made."; } }
+        { if (!_closed) { _observation.Detach(); ClearDisplayedContent(); _transferStatus.Text = "Could not verify staging. Inspect the page draft, then refresh the observation. No retry was made."; } }
         finally { FinishBusyOperation(); }
     }
 
@@ -300,10 +334,41 @@ internal sealed class BrowserPageInspector : Window
         finally { FinishBusyOperation(); }
     }
 
+    internal async Task ReviewAdaptationAsync()
+    {
+        if (_busy || _closed || !_ownerAlive() || !RequireActiveTransferTarget()) return;
+        // Always acquire a new readback before preparing the metadata packet. The
+        // existing serialized read path validates document, origin, revision, and scope.
+        await RefreshAsync();
+        if (_busy || _closed || !_ownerAlive() || !_observation.IsConnected || !RequireActiveTransferTarget()) return;
+        if (!_driftIntegration.TryPrepareAdaptationRequest(DateTimeOffset.UtcNow, out var request))
+        { _transferStatus.Text = "A fresh observation of this document is required to prepare an adaptation request."; return; }
+        var evidence = request!.Evidence;
+        var source = _source(); // Retained only for equality; URLs are never included in the request.
+        bool StillCurrent() => !_closed && _ownerAlive() && _transferTargetCurrent() && _observation.IsConnected &&
+            evidence.Generation == _observation.Generation && evidence.DocumentToken == _observation.DocumentToken &&
+            evidence.Revision == _observation.Current?.Revision && evidence.RouteVersion == _observation.Current?.RouteVersion &&
+            string.Equals(source?.AbsoluteUri, _source()?.AbsoluteUri, StringComparison.Ordinal);
+        if (!StillCurrent()) return;
+        _busy = true; UpdateTransferControls();
+        try
+        {
+            var text = BrowserDriftIntegration.SerializeRequest(request);
+            if (await _reviewPageText(text, StillCurrent) && StillCurrent())
+                _transferStatus.Text = "Metadata-only adaptation request prepared in this workspace's Session drafts. Review its candidate changes and tests before any action. Nothing was submitted or activated.";
+            else if (!_closed)
+                _transferStatus.Text = "The document, workspace, or review changed, or the review editor already contains text. Check this workspace's Session drafts; no adaptation was activated.";
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException)
+        { if (!_closed) _transferStatus.Text = "The adaptation review could not be verified. Check this workspace's Session drafts before continuing."; }
+        finally { FinishBusyOperation(); }
+    }
+
     private async Task SaveStructureAsync()
     {
         if (_closed || !_ownerAlive() || !_observation.IsConnected || _observation.Current is not { } current || !StorageProvider.CanSave) return;
         var capturedDrift = _observation.Drift;
+        var capturedRuntimeAndDrift = DriftReport;
         var structure = current with
         {
             TextIncluded = false,
@@ -319,7 +384,7 @@ internal sealed class BrowserPageInspector : Window
             if (file is null || _closed || generation != _observation.Generation) return;
             await using var stream = await file.OpenWriteAsync();
             if (stream.CanSeek) stream.SetLength(0);
-            await JsonSerializer.SerializeAsync(stream, new { snapshot = structure, drift = capturedDrift,
+            await JsonSerializer.SerializeAsync(stream, new { snapshot = structure, drift = capturedDrift, runtime_and_drift = capturedRuntimeAndDrift,
                 observation = "NATIVE_PAGE_DOM_READBACK", page_text_exported = false, input_values_exported = false }, DisplayJson);
             if (!_closed) _status.Text = "Structure snapshot saved. Page text and input values were excluded.";
         }

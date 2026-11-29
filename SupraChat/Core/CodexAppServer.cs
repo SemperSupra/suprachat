@@ -5,6 +5,32 @@ namespace SupraChat.Core;
 
 public static class CodexAppServer
 {
+    // The workspace Agent uses Codex's own account/configuration. The older Lab
+    // adapter below remains separate; browser cookies and host tokens never enter
+    // this native launch path.
+    public static ProcessStartInfo BuildNativeStartInfo(string workspace, string? executable = null)
+    {
+        if (!Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace))
+            throw new ArgumentException("AGENT_WORKSPACE_UNAVAILABLE", nameof(workspace));
+        var start = new ProcessStartInfo(executable ?? ResolveExecutable())
+        {
+            WorkingDirectory = Path.GetFullPath(workspace),
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        start.ArgumentList.Add("app-server");
+        start.ArgumentList.Add("--listen");
+        start.ArgumentList.Add("stdio://");
+        return start;
+    }
+
+    public static Process StartNative(string workspace) =>
+        Process.Start(BuildNativeStartInfo(workspace))
+        ?? throw new InvalidOperationException("AGENT_PROCESS_START_FAILED");
+
     public static IReadOnlyList<string> Arguments { get; } = new[]
     {
         "app-server",

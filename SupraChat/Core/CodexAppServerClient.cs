@@ -34,6 +34,14 @@ public sealed class CodexRpcException : Exception
     public int? Code { get; }
 }
 
+public sealed class CodexProtocolException(string code) : IOException(code)
+{
+    public string Code { get; } = code;
+}
+
+public sealed record CodexProtocolHealth(bool Connected, string? FailureCode, long LegacyEventsDropped,
+    int PendingRequests, int PendingServerRequests, int EventCapacity, int MaximumFrameCharacters);
+
 public sealed class CodexAppServerClient : IAsyncDisposable
 {
     private readonly Process _process;
@@ -42,9 +50,19 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly ConcurrentDictionary<string, PendingRequest> _pending = new();
-    private readonly Channel<CodexProtocolEvent> _events = Channel.CreateUnbounded<CodexProtocolEvent>(
-        new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
+    internal const int EventCapacity = 256;
+    internal const int MaximumFrameCharacters = 1024 * 1024;
+    // The legacy observation queue is deliberately lossy. Subscriptions used for
+    // lifecycle/approvals fail closed on overflow instead of losing an action.
+    private readonly Channel<CodexProtocolEvent> _events;
     private readonly ConcurrentDictionary<Guid, Channel<CodexProtocolEvent>> _subscribers = new();
+    private readonly ConcurrentDictionary<string, JsonElement> _serverRequests = new();
+    private long _legacyEventsDropped;
+    private int _terminated;
+    private int _disposed;
+    private readonly object _disposeGate = new();
+    private Task? _disposeTask;
+    private string? _failureCode;
     private readonly StringBuilder _stderr = new();
     private readonly Task _readerTask;
     private readonly Task _stderrTask;
@@ -88,6 +106,9 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         _trace = trace;
         _controls = controls;
         _process = process;
+        _events = Channel.CreateBounded<CodexProtocolEvent>(new BoundedChannelOptions(EventCapacity)
+        { SingleReader = false, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest },
+            _ => Interlocked.Increment(ref _legacyEventsDropped));
         _stdin = process.StandardInput;
         _stdout = process.StandardOutput;
         _readerTask = Task.Run(ReadLoopAsync);
@@ -95,16 +116,25 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     }
 
     public int ProcessId => _process.Id;
-    public bool IsRunning => !_process.HasExited;
+    public string? ServerUserAgent { get; private set; }
+    public bool IsRunning => Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _terminated) == 0 && !_process.HasExited;
     public ChannelReader<CodexProtocolEvent> Events => _events.Reader;
+    public CodexProtocolHealth ProtocolHealth => new(IsRunning, _failureCode,
+        Interlocked.Read(ref _legacyEventsDropped), _pending.Count, _serverRequests.Count,
+        EventCapacity, MaximumFrameCharacters);
 
     public CodexEventSubscription SubscribeEvents()
     {
         var id = Guid.NewGuid();
-        var channel = Channel.CreateUnbounded<CodexProtocolEvent>(
-            new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        ThrowIfExited();
+        if (_subscribers.Count >= 16) throw new CodexProtocolException("CODEX_SUBSCRIBER_LIMIT");
+        var channel = Channel.CreateBounded<CodexProtocolEvent>(
+            new BoundedChannelOptions(EventCapacity)
+            { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
         if (!_subscribers.TryAdd(id, channel))
             throw new InvalidOperationException("Could not create Codex event subscription.");
+        if (Volatile.Read(ref _terminated) != 0)
+            channel.Writer.TryComplete(new CodexProtocolException(_failureCode ?? "CODEX_TRANSPORT_CLOSED"));
         return new CodexEventSubscription(this, id, channel.Reader);
     }
 
@@ -164,6 +194,19 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         LocalOwnedStreamControls? controls = null) =>
         StartAsync(accessToken, useNativeSubscription: false, cancellationToken, trace, controls);
 
+    public static async Task<CodexAppServerClient> StartNativeAsync(string workspace,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var client = new CodexAppServerClient(CodexAppServer.StartNative(workspace));
+        try
+        {
+            await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
+            return client;
+        }
+        catch { await client.DisposeAsync().ConfigureAwait(false); throw; }
+    }
+
     public static async Task<CodexAppServerClient> StartAsync(
         string accessToken,
         bool useNativeSubscription,
@@ -190,8 +233,9 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         if (_initialized)
             return;
 
-        await RequestAsync("initialize", BuildInitializeParams(experimentalApi: true), cancellationToken)
+        var initialized = await RequestAsync("initialize", BuildInitializeParams(experimentalApi: true), cancellationToken)
             .ConfigureAwait(false);
+        ServerUserAgent = TryString(initialized, "userAgent");
         await NotifyAsync("initialized", null, cancellationToken).ConfigureAwait(false);
         _initialized = true;
     }
@@ -202,6 +246,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ThrowIfExited();
+
+        if (_pending.Count >= 64) throw new CodexProtocolException("CODEX_PENDING_REQUEST_LIMIT");
 
         var id = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -254,10 +300,11 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         JsonElement result,
         CancellationToken cancellationToken = default)
     {
+        var wireId = TakeServerRequestId(requestId);
         await WriteAsync(
             new Dictionary<string, object?>
             {
-                ["id"] = requestId,
+                ["id"] = wireId,
                 ["result"] = result
             },
             cancellationToken).ConfigureAwait(false);
@@ -269,14 +316,19 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         string message,
         CancellationToken cancellationToken = default)
     {
+        var wireId = TakeServerRequestId(requestId);
         await WriteAsync(
             new Dictionary<string, object?>
             {
-                ["id"] = requestId,
+                ["id"] = wireId,
                 ["error"] = new { code, message }
             },
             cancellationToken).ConfigureAwait(false);
     }
+
+    private JsonElement TakeServerRequestId(string requestId) =>
+        _serverRequests.TryRemove(requestId, out var id) ? id
+        : throw new InvalidOperationException("CODEX_SERVER_REQUEST_STALE");
 
     public async Task<CodexInterviewResult> RunTextInterviewAsync(
         string model,
@@ -376,11 +428,12 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     private async Task ReadLoopAsync()
     {
         Exception? terminal = null;
+        var lines = new BoundedLineReader(_stdout, MaximumFrameCharacters);
         try
         {
             while (!_lifetime.IsCancellationRequested)
             {
-                var line = await _stdout.ReadLineAsync(_lifetime.Token).ConfigureAwait(false);
+                var line = await lines.ReadAsync(_lifetime.Token).ConfigureAwait(false);
                 if (line is not null)
                     _trace?.RecordJson(TraceSurface.CodexJsonRpc, TraceAdapter.Stdio, TraceDirection.Ingress, _traceId, line);
                 if (line is null)
@@ -390,6 +443,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
 
                 using var doc = JsonDocument.Parse(line);
                 var root = doc.RootElement.Clone();
+                if (root.ValueKind != JsonValueKind.Object)
+                    throw new CodexProtocolException("CODEX_INVALID_FRAME");
 
                 var id = TryId(root);
                 var method = TryString(root, "method");
@@ -400,6 +455,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
 
                 if (id is not null && method is not null)
                 {
+                    if (_serverRequests.Count >= 64 || !_serverRequests.TryAdd(id, root.GetProperty("id").Clone()))
+                        throw new CodexProtocolException("CODEX_SERVER_REQUEST_COLLISION_OR_LIMIT");
                     var payload = root.TryGetProperty("params", out var serverParams)
                         ? serverParams.Clone()
                         : JsonSerializer.SerializeToElement(new { });
@@ -414,6 +471,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
                     var payload = root.TryGetProperty("params", out var notificationParams)
                         ? notificationParams.Clone()
                         : JsonSerializer.SerializeToElement(new { });
+                    if (method == "serverRequest/resolved" && TryId(payload, "requestId") is { } resolved)
+                        _serverRequests.TryRemove(resolved, out _);
                     await PublishAsync(
                         new CodexProtocolEvent("notification", null, method, payload),
                         _lifetime.Token).ConfigureAwait(false);
@@ -454,6 +513,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         }
         finally
         {
+            Interlocked.Exchange(ref _terminated, 1);
             // stdout termination invalidates known-turn control targets even if the caller
             // has not disposed the transport yet. Never present abandoned turns as active.
             foreach (var key in _controlledTurns.Keys)
@@ -461,13 +521,23 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             _trace?.Record(TraceSurface.CodexJsonRpc, TraceAdapter.Stdio, TraceDirection.Local,
                 _lifetime.IsCancellationRequested ? TraceEventKind.Cancelled :
                     terminal is null ? TraceEventKind.CaptureGap : TraceEventKind.Error, _traceId);
-            var exception = terminal ?? new EndOfStreamException(
-                $"Codex app-server closed stdout. stderr={StderrTail()}");
+            _failureCode = _lifetime.IsCancellationRequested ? null : terminal switch
+            {
+                CodexProtocolException protocol => protocol.Code,
+                JsonException => "CODEX_INVALID_JSON",
+                null => "CODEX_TRANSPORT_CLOSED",
+                _ => "CODEX_TRANSPORT_FAILURE"
+            };
+            var exception = new CodexProtocolException(_failureCode ?? "CODEX_TRANSPORT_DISPOSED");
             foreach (var item in _pending.Values)
                 item.Completion.TrySetException(exception);
-            _events.Writer.TryComplete(terminal);
+            _serverRequests.Clear();
+            _events.Writer.TryComplete(exception);
             foreach (var subscriber in _subscribers.Values)
-                subscriber.Writer.TryComplete(terminal);
+                subscriber.Writer.TryComplete(exception);
+            // Once framing or delivery is lost, continuing execution would leave
+            // approvals/completion unknowable. Terminate this owned transport.
+            TryKillProcess();
         }
     }
 
@@ -515,20 +585,24 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         }
     }
 
-    private async Task PublishAsync(CodexProtocolEvent evt, CancellationToken cancellationToken)
+    private Task PublishAsync(CodexProtocolEvent evt, CancellationToken cancellationToken)
     {
-        await _events.Writer.WriteAsync(evt, cancellationToken).ConfigureAwait(false);
-        foreach (var subscriber in _subscribers.Values)
-            subscriber.Writer.TryWrite(evt);
+        cancellationToken.ThrowIfCancellationRequested();
+        _events.Writer.TryWrite(evt);
+        foreach (var (id, subscriber) in _subscribers)
+            if (!subscriber.Writer.TryWrite(evt) && _subscribers.ContainsKey(id))
+                throw new CodexProtocolException("CODEX_SUBSCRIBER_OVERFLOW");
+        return Task.CompletedTask;
     }
 
     private async Task DrainStderrAsync()
     {
+        var lines = new BoundedLineReader(_process.StandardError, 16384);
         try
         {
             while (!_lifetime.IsCancellationRequested)
             {
-                var line = await _process.StandardError.ReadLineAsync(_lifetime.Token).ConfigureAwait(false);
+                var line = await lines.ReadAsync(_lifetime.Token).ConfigureAwait(false);
                 if (line is null)
                     break;
 
@@ -543,11 +617,13 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
         {
         }
+        catch (Exception) { TryKillProcess(); }
     }
 
     private async Task WriteAsync(object payload, CancellationToken cancellationToken)
     {
         var json = JsonSerializer.Serialize(payload);
+        if (json.Length > MaximumFrameCharacters) throw new CodexProtocolException("CODEX_FRAME_TOO_LARGE");
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -570,6 +646,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
 
     private void ThrowIfExited()
     {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _terminated) != 0)
+            throw new CodexProtocolException(_failureCode ?? "CODEX_TRANSPORT_CLOSED");
         if (_process.HasExited)
             throw new InvalidOperationException(
                 $"Codex app-server exited with code {_process.ExitCode}. stderr={StderrTail()}");
@@ -600,25 +678,28 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             ? value.GetString()
             : null;
 
-    private static string? TryId(JsonElement element)
+    private static string? TryId(JsonElement element, string property = "id")
     {
         if (element.ValueKind != JsonValueKind.Object ||
-            !element.TryGetProperty("id", out var id))
+            !element.TryGetProperty(property, out var id))
             return null;
 
         return id.ValueKind switch
         {
             JsonValueKind.String => id.GetString(),
             JsonValueKind.Number => id.GetRawText(),
-            _ => id.GetRawText()
+            _ => null
         };
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_lifetime.IsCancellationRequested)
-            return;
+        lock (_disposeGate) return new(_disposeTask ??= DisposeCoreAsync());
+    }
 
+    private async Task DisposeCoreAsync()
+    {
+        Interlocked.Exchange(ref _disposed, 1);
         _lifetime.Cancel();
         foreach (var key in _controlledTurns.Keys) await CloseOwnedTurnAsync(key.Thread, key.Turn).ConfigureAwait(false);
         try
@@ -629,16 +710,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         {
         }
 
-        if (!_process.HasExited)
-        {
-            try
-            {
-                _process.Kill(entireProcessTree: true);
-            }
-            catch
-            {
-            }
-        }
+        TryKillProcess();
 
         try
         {
@@ -653,7 +725,44 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             RemoveSubscriber(id);
 
         _process.Dispose();
-        _writeGate.Dispose();
-        _lifetime.Dispose();
+        // Requests may be unwinding cancellation concurrently. These managed
+        // synchronization objects are left for GC rather than disposed underneath
+        // a writer's finally block or cancellation registration.
+    }
+
+    private void TryKillProcess()
+    {
+        try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+    }
+
+    private sealed class BoundedLineReader(TextReader reader, int maximum)
+    {
+        private readonly char[] _buffer = new char[4096];
+        private int _position;
+        private int _count;
+
+        internal async Task<string?> ReadAsync(CancellationToken cancellationToken)
+        {
+            var line = new StringBuilder();
+            while (true)
+            {
+                if (_position == _count)
+                {
+                    _count = await reader.ReadAsync(_buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+                    _position = 0;
+                    if (_count == 0) return line.Length == 0 ? null : line.ToString().TrimEnd('\r');
+                }
+                var end = Array.IndexOf(_buffer, '\n', _position, _count - _position);
+                var length = (end < 0 ? _count : end) - _position;
+                if (line.Length + length > maximum) throw new CodexProtocolException("CODEX_FRAME_TOO_LARGE");
+                line.Append(_buffer, _position, length);
+                _position += length;
+                if (end < 0) continue;
+                _position++;
+                return line.ToString().TrimEnd('\r');
+            }
+        }
     }
 }
