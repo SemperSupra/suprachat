@@ -1,0 +1,39 @@
+name: Discover official Microsoft Edge 157 asset hashes
+
+on:
+  pull_request:
+    paths:
+      - 'tools/edge157-control/**'
+      - '.github/workflows/qualify-edge157-scout.yml'
+      - '.github/workflows/qualify-edge157-native.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge157-r63-scout
+  cancel-in-progress: false
+
+jobs:
+  microsoft-official-hashes-only:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      AVALONIA_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inspect historical Microsoft signed MSI and EdgeDriver hashes; do not execute
+        shell: pwsh
+        run: ./tools/edge157-control/Scout-Edge157Assets.ps1
+      - name: Preserve bounded historical vendor scout receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: suprachat-edge157-official-hashes
+          path: ${{ runner.temp }}/edge157-scout.json
+          if-no-files-found: warn
+          retention-days: 7
