@@ -212,8 +212,34 @@ internal sealed class ChromeCanary(BrowserDriver browser, OwnedProcesses process
             uri.Scheme == "http" && uri.Host == "127.0.0.1" && uri.Port == fixture.Port))
             throw new ControlFailure("NAVIGATION_SCOPE_REFUSED");
         browser.Navigate().GoToUrl(destination);
-        if (!string.Equals(browser.Url, destination, StringComparison.Ordinal)) throw new ControlFailure("NAVIGATION_DESTINATION_DISAGREES");
+        var actualDestination = browser.Url;
+        if (!MatchesNavigationUrl(destination, actualDestination))
+        {
+#if SUPRACHAT_EDGE158_EXPERIMENT
+            var category = actualDestination.StartsWith("edge://", StringComparison.OrdinalIgnoreCase) ?
+                "EDGE_INTERNAL" : actualDestination.StartsWith("chrome://", StringComparison.OrdinalIgnoreCase) ?
+                "CHROME_INTERNAL" : "OUTSIDE_INTERNAL";
+            throw new ControlFailure("NAVIGATION_DESTINATION_DISAGREES_" + category);
+#else
+            throw new ControlFailure("NAVIGATION_DESTINATION_DISAGREES");
+#endif
+        }
         processes.Refresh();
+    }
+
+    private static bool MatchesNavigationUrl(string expected, string actual)
+    {
+        if (string.Equals(expected, actual, StringComparison.Ordinal)) return true;
+#if SUPRACHAT_EDGE158_EXPERIMENT
+        // Edge internal pages can drop the slash after the virtual host.
+        // Only the exact current manager URL aliases are allowed; an unrelated
+        // edge://, chrome://, data:, about:, or network destination is refused.
+        if (expected == "edge://extensions/" && actual == "edge://extensions") return true;
+        if (expected.StartsWith("edge://extensions/?id=", StringComparison.Ordinal) &&
+            actual == "edge://extensions?id=" + expected["edge://extensions/?id=".Length..])
+            return true;
+#endif
+        return false;
     }
 
     private void Dashboard()
@@ -232,7 +258,7 @@ internal sealed class ChromeCanary(BrowserDriver browser, OwnedProcesses process
     {
         // Exact Chrome 158 ordinary UI signal, with the existing --lang=en-US.
         // The source shows this label only after the reload promise succeeds.
-        if (browser.Url != ExtensionDetailsPrefix + _extensionId)
+        if (!MatchesNavigationUrl(ExtensionDetailsPrefix + _extensionId, browser.Url))
             throw new ControlFailure("RELOAD_DETAILS_CONTEXT_CHANGED");
         var manager = Manager();
         var details = Shadow(manager, "extensions-detail-view");
