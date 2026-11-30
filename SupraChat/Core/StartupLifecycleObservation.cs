@@ -60,9 +60,30 @@ public static class StartupLifecycleObservation
         catch { return "fatal-exception-kind=UNAVAILABLE"; }
     }
 
-    private static string Component(Exception ex)
+    // Producer-side COM HRESULT and bounded managed component categories,
+    // not the observer HRESULT, messages, method names or raw stack text.
+    public static string DescribeComFailure(Exception exception)
     {
-        var assembly = new StackTrace(ex, false).GetFrame(0)?.GetMethod()?.DeclaringType?.Assembly.GetName().Name;
+        try
+        {
+            Exception? current=exception;
+            for(int depth=0;depth<9 && current is not null;depth++,current=current.InnerException)
+            {
+                if(current.GetType()!=typeof(COMException)) continue;
+                var frames=new StackTrace(current,false).GetFrames() ?? Array.Empty<StackFrame>();
+                var components=frames.Take(16).Select(f=>ComponentOfAssembly(
+                    f.GetMethod()?.DeclaringType?.Assembly.GetName().Name)).ToArray();
+                return $"fatal-com-evidence depth={depth} hresult={unchecked((uint)current.HResult):X8} components={(components.Length==0?"NO_STACK":string.Join(',',components))}";
+            }
+            return "fatal-com-evidence unavailable";
+        }
+        catch { return "fatal-com-evidence unavailable"; }
+    }
+
+    private static string Component(Exception ex) => ComponentOfAssembly(
+        new StackTrace(ex,false).GetFrame(0)?.GetMethod()?.DeclaringType?.Assembly.GetName().Name);
+    private static string ComponentOfAssembly(string? assembly)
+    {
         return assembly switch
         {
             null => "NO_STACK",
