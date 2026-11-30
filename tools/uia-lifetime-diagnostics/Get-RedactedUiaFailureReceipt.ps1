@@ -108,6 +108,8 @@ elseif ($fatalCount -eq 1 -and ($fatalIndex + 1) -lt $lines.Count) {
 $lastStage = 'UNAVAILABLE'
 $lastChatWebViewStage = 'UNAVAILABLE'
 $lastChatWebViewMountEpoch = $null
+$chatWebViewSequence = 0
+$chatWebViewSequenceInvalid = $false
 $outerComponent = 'UNAVAILABLE'
 $innerComponent = 'UNAVAILABLE'
 $innerKind = 'UNAVAILABLE'
@@ -127,11 +129,16 @@ if ($fatalCount -eq 1) {
             $candidate = $Matches[1]
             if ($candidate -cin $stages) { $lastStage = $candidate }
         }
-        if ($lines[$i] -cmatch ($stamp + 'chat-webview-stage=([A-Za-z]{1,32}) mount-epoch=(0|[1-9][0-9]?)$')) {
-            $stage = $Matches[1]; $epoch = [int]$Matches[2]
-            if ($stage -cin $chatWebViewStages -and $epoch -le 64) {
+        if ($lines[$i] -cmatch ($stamp + 'chat-webview-stage\b')) {
+            if ($lines[$i] -cmatch ($stamp + 'chat-webview-stage=([A-Za-z]{1,32}) mount-epoch=(0|[1-9][0-9]?) seq=([1-9][0-9]?)$') -and
+                $Matches[1] -cin $chatWebViewStages -and [int]$Matches[2] -le 64 -and
+                [int]$Matches[3] -eq ($chatWebViewSequence + 1) -and [int]$Matches[3] -le 64) {
+                $stage = $Matches[1]; $epoch = [int]$Matches[2]
                 $lastChatWebViewStage = $stage
                 $lastChatWebViewMountEpoch = $epoch
+                $chatWebViewSequence = [int]$Matches[3]
+            } else {
+                $chatWebViewSequenceInvalid = $true
             }
         }
     }
@@ -146,6 +153,11 @@ if ($fatalCount -eq 1) {
             $chainTruncated = ($d -eq 'YES')
         }
     }
+}
+if ($chatWebViewSequenceInvalid) {
+    $lastChatWebViewStage = 'UNAVAILABLE'
+    $lastChatWebViewMountEpoch = $null
+    $chatWebViewSequence = 0
 }
 # Additive optional v3 fields, never equate the producer and observer errors.
 $producerComHResult = $null
@@ -174,6 +186,9 @@ $receipt = [ordered]@{
     last_pre_fatal_lifecycle_stage = $lastStage
     last_pre_fatal_chat_webview_stage = $lastChatWebViewStage
     last_pre_fatal_chat_webview_mount_epoch = $lastChatWebViewMountEpoch
+    pre_fatal_chat_webview_observation_count = $chatWebViewSequence
+    pre_fatal_chat_webview_sequence_invalid = $chatWebViewSequenceInvalid
+    pre_fatal_chat_webview_observation_limit_reached = ($chatWebViewSequence -eq 64)
     outer_throw_component_observed = $outerComponent
     inner_throw_component_observed = $innerComponent
     inner_exception_category_observed = $innerKind

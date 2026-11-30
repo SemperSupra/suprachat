@@ -57,6 +57,30 @@ Require(StartupLifecycleObservation.DescribeOuterExceptionKind(
         new NotSupportedException("PRIVATE-UNKNOWN")) == "fatal-exception-kind=OTHER_OR_UNRECOGNIZED",
     "unallowlisted type incorrectly attributed");
 
+var webViewLog = Path.Combine(Path.GetTempPath(), $"suprachat-webview-contract-{Guid.NewGuid():N}.log");
+const string startupLogVariable = "SUPRACHAT_STARTUP_LOG";
+var originalStartupLog = Environment.GetEnvironmentVariable(startupLogVariable);
+try
+{
+    Environment.SetEnvironmentVariable(startupLogVariable, webViewLog);
+    StartupLifecycleObservation.WriteChatWebViewStage((ChatWebViewStage)int.MaxValue, 1);
+    StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, 65);
+    Require(!File.Exists(webViewLog), "Invalid WebView marker opened the diagnostic sink");
+    StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.EnvironmentRequested, 0);
+    Parallel.For(0, 80, _ => StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, 1));
+    var markers = File.ReadAllLines(webViewLog);
+    Require(markers.Length == 64, "WebView marker limit changed");
+    Require(markers[0].EndsWith(" chat-webview-stage=EnvironmentRequested mount-epoch=0 seq=1", StringComparison.Ordinal),
+        "WebView pre-attach observation was lost");
+    for (var i = 1; i < markers.Length; i++)
+        Require(markers[i].EndsWith($" chat-webview-stage=Attached mount-epoch=1 seq={i + 1}", StringComparison.Ordinal),
+            "WebView observations are not contiguous in append order");
+}
+finally
+{
+    Environment.SetEnvironmentVariable(startupLogVariable, originalStartupLog);
+    File.Delete(webViewLog);
+}
 Console.WriteLine("Startup lifecycle diagnostic producer checks PASS (bounded categorical evidence only)");
 
 BrokerContractTests.Run();

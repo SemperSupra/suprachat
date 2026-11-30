@@ -13,13 +13,12 @@ try {
     @(
         ($ts + 'managed-main-entered framework=10 os=synthetic'),
         ($ts + 'lifecycle-stage=MainWindowAssigned'),
-        ($ts + 'chat-webview-stage=EnvironmentConfigured mount-epoch=2'),
-        ($ts + 'chat-webview-stage=NavigationFailed mount-epoch=99'),
-        ($ts + 'chat-webview-stage=PrivatePath mount-epoch=3'),
+        ($ts + 'chat-webview-stage=Attached mount-epoch=2 seq=1'),
+        ($ts + 'chat-webview-stage=EnvironmentConfigured mount-epoch=2 seq=2'),
         ($ts + 'fatal-components outer=AVALONIA_BASE inner=WEBVIEW2 inner-kind=COM truncated=NO'),
         ($ts + 'fatal-startup-exception'),
         ($ts + 'System.InvalidOperationException: TOKEN-SECRET-DO-NOT-EMIT'),
-        ($ts + 'chat-webview-stage=NavigationSucceeded mount-epoch=3'),
+        ($ts + 'chat-webview-stage=NavigationSucceeded mount-epoch=3 seq=3'),
         'at C:\SENSITIVE-USERNAME\private\source.cs'
     ) | Set-Content -LiteralPath $startup -Encoding UTF8
     'PRIVATE-USER-STDOUT-SECRET' | Set-Content -LiteralPath $stdout -Encoding UTF8
@@ -35,6 +34,7 @@ try {
         $d.last_pre_fatal_lifecycle_stage -cne 'MainWindowAssigned' -or
         $d.last_pre_fatal_chat_webview_stage -cne 'EnvironmentConfigured' -or
         $d.last_pre_fatal_chat_webview_mount_epoch -ne 2 -or
+        $d.pre_fatal_chat_webview_observation_count -ne 2 -or $d.pre_fatal_chat_webview_sequence_invalid -or
         $d.outer_throw_component_observed -cne 'AVALONIA_BASE' -or
         $d.inner_throw_component_observed -cne 'WEBVIEW2' -or
         $d.inner_exception_category_observed -cne 'COM' -or $d.inner_chain_truncated -ne $false -or
@@ -44,6 +44,38 @@ try {
     }
     foreach ($secret in @('TOKEN-SECRET','SENSITIVE-USERNAME','COOKIE-PRIVATE','PRIVATE-USER','SECRET-EVENT','source.cs','PrivatePath')) {
         if ($raw.Contains($secret)) { throw 'Raw secret leaked into receipt' }
+    }
+    foreach ($bad in @(
+        'chat-webview-stage=NavigationFailed mount-epoch=99 seq=2',
+        'chat-webview-stage=PrivatePath mount-epoch=2 seq=2',
+        'chat-webview-stage=NavigationFailed mount-epoch=2 seq=3',
+        'chat-webview-stage=NavigationFailed mount-epoch=2 seq=1',
+        'chat-webview-stage=NavigationFailed mount-epoch=2 seq=2 secret=PRIVATE'
+    )) {
+        @(
+            ($ts + 'chat-webview-stage=Attached mount-epoch=2 seq=1'),
+            ($ts + $bad),
+            ($ts + 'fatal-startup-exception'),
+            ($ts + 'fatal-exception-kind=COM')
+        ) | Set-Content -LiteralPath $startup -Encoding UTF8
+        $d = & $tool -StartupLog $startup | ConvertFrom-Json
+        if (-not $d.pre_fatal_chat_webview_sequence_invalid -or $d.pre_fatal_chat_webview_observation_count -ne 0 -or
+            $d.last_pre_fatal_chat_webview_stage -cne 'UNAVAILABLE' -or $null -ne $d.last_pre_fatal_chat_webview_mount_epoch) {
+            throw 'INVALID_WEBVIEW_SEQUENCE_ACCEPTED'
+        }
+    }
+    $boundedLines = @(1..64 | ForEach-Object { $ts + "chat-webview-stage=Attached mount-epoch=2 seq=$_" })
+    $fatalLines = @(($ts + 'fatal-startup-exception'), ($ts + 'fatal-exception-kind=COM'))
+    ($boundedLines + $fatalLines) | Set-Content -LiteralPath $startup -Encoding UTF8
+    $d = & $tool -StartupLog $startup | ConvertFrom-Json
+    if (-not $d.pre_fatal_chat_webview_observation_limit_reached -or $d.pre_fatal_chat_webview_observation_count -ne 64) {
+        throw 'WEBVIEW_SEQUENCE_LIMIT_NOT_REPORTED'
+    }
+    ($boundedLines + ($ts + 'chat-webview-stage=Attached mount-epoch=2 seq=65') + $fatalLines) |
+        Set-Content -LiteralPath $startup -Encoding UTF8
+    $d = & $tool -StartupLog $startup | ConvertFrom-Json
+    if (-not $d.pre_fatal_chat_webview_sequence_invalid -or $d.pre_fatal_chat_webview_observation_count -ne 0) {
+        throw 'OVER_LIMIT_WEBVIEW_SEQUENCE_ACCEPTED'
     }
     # Source-derived fixed exception kind is authoritative only when directly
     # adjacent to the fatal event, and must never leak the following raw text.

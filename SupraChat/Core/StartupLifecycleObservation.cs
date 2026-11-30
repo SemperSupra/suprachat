@@ -23,18 +23,25 @@ internal enum ChatWebViewStage
 /// </summary>
 public static class StartupLifecycleObservation
 {
-    private static int _chatWebViewMarkerCount;
+    private const int ChatWebViewMarkerLimit = 64;
+    private static readonly object ChatWebViewMarkerGate = new();
+    private static int _chatWebViewSequence;
 
     internal static void WriteChatWebViewStage(ChatWebViewStage stage, int mountEpoch)
     {
         try
         {
             var path = Environment.GetEnvironmentVariable("SUPRACHAT_STARTUP_LOG");
-            if (string.IsNullOrWhiteSpace(path) || mountEpoch is < 0 or > 64 ||
-                !Enum.IsDefined(stage) || Volatile.Read(ref _chatWebViewMarkerCount) >= 64 ||
-                Interlocked.Increment(ref _chatWebViewMarkerCount) > 64) return;
-            FormattableString marker = $"{DateTimeOffset.UtcNow:O} chat-webview-stage={stage} mount-epoch={mountEpoch}{Environment.NewLine}";
-            File.AppendAllText(path, FormattableString.Invariant(marker));
+            if (string.IsNullOrWhiteSpace(path) || mountEpoch is < 0 or > ChatWebViewMarkerLimit ||
+                !Enum.IsDefined(stage)) return;
+            lock (ChatWebViewMarkerGate)
+            {
+                if (_chatWebViewSequence >= ChatWebViewMarkerLimit) return;
+                var sequence = _chatWebViewSequence + 1;
+                FormattableString marker = $"{DateTimeOffset.UtcNow:O} chat-webview-stage={stage} mount-epoch={mountEpoch} seq={sequence}{Environment.NewLine}";
+                File.AppendAllText(path, FormattableString.Invariant(marker));
+                _chatWebViewSequence = sequence;
+            }
         }
         catch { /* Diagnostics cannot become an application dependency. */ }
     }
