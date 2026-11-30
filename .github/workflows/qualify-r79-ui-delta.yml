@@ -1,0 +1,34 @@
+name: R79 actual UI before-after review
+on:
+  pull_request:
+    paths:
+      - 'tools/r79/ui-delta/**'
+      - '.github/workflows/qualify-r79-ui-delta.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch exact public review and corrected render archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir r79-input
+          for id in 15371281258 15378372359; do
+            gh api --method GET "repos/SemperSupra/suprachat/actions/artifacts/$id/zip" > "r79-input/$id.zip"
+          done
+      - name: Independently decode captured PNGs and produce before-after review
+        run: python3 tools/r79/ui-delta/review.py r79-input r79-review
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r79-actual-ui-before-after
+          path: r79-review/
+          if-no-files-found: error
+          retention-days: 14
