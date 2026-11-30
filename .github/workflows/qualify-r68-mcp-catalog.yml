@@ -1,0 +1,23 @@
+name: Qualify R68 scoped MCP catalog
+on:
+  pull_request:
+    paths:
+      - 'tools/r68/mcp-catalog/**'
+      - '.github/workflows/qualify-r68-mcp-catalog.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exercise real disposable stdio fixtures and fail-closed catalog admission
+        run: python tools/r68/mcp-catalog/test_catalog.py -v
