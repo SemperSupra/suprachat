@@ -20,7 +20,7 @@ internal static class Program
     internal static string ArmPath = "";
     internal static string Mode = "";
     internal static string Phase = "startup";
-    internal static bool AdapterReady, RequestObserved, StopIssued, NavigationObserved;
+    internal static bool AdapterReady, RequestObserved, StopIssued, NavigationObserved, ResponseHeldAtStop;
     internal static bool? NavigationSucceeded;
     internal static string? NavigationStatus;
     internal static int Result = 1;
@@ -53,7 +53,8 @@ internal static class Program
     }
     internal static void Fail(Exception ex)
     {
-        Result=70;
+        // A failed fixture oracle must not imitate the product's fatal exit70.
+        Result=ex is ProbeAssertionException ? 71 : 70;
         ComEvidence=StartupLifecycleObservation.DescribeComFailure(ex);
         ExceptionKind=StartupLifecycleObservation.DescribeOuterExceptionKind(ex);
     }
@@ -61,13 +62,15 @@ internal static class Program
     {
         File.WriteAllText(Path.Combine(ArmPath,"producer.json"),JsonSerializer.Serialize(new {
             schema="suprachat-r83-native-webview-lifetime/v1",mode=Mode,phase=Phase,
-            adapter_ready=AdapterReady,request_observed=RequestObserved,stop_issued=StopIssued,
+            adapter_ready=AdapterReady,request_observed=RequestObserved,stop_issued=StopIssued,response_held_at_stop=ResponseHeldAtStop,
             navigation_observed=NavigationObserved,navigation_succeeded=NavigationSucceeded,navigation_status=NavigationStatus,
             result=Result,producer_com=ComEvidence,exception_kind=ExceptionKind,
             evidence="SYNTHETIC_LOOPBACK_ONLY",production_authority=false,root_cause="UNKNOWN"
         },new JsonSerializerOptions{WriteIndented=true}));
     }
 }
+
+internal sealed class ProbeAssertionException : Exception { }
 
 internal sealed class ProbeApp : Application
 {
@@ -105,7 +108,7 @@ internal sealed class ProbeApp : Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    private static void Require(bool ok) { if(!ok) throw new InvalidOperationException("FIXED_PROBE_ASSERTION"); }
+    private static void Require(bool ok) { if(!ok) throw new ProbeAssertionException(); }
     private static async Task RunAsync(IClassicDesktopStyleApplicationLifetime desktop,NativeWebView view,TaskCompletionSource created)
     {
         try
@@ -142,6 +145,8 @@ internal sealed class ProbeApp : Application
             Program.Phase="decision";
             if(Program.Mode=="cancel")
             {
+                Program.ResponseHeldAtStop=!server.Release.Task.IsCompleted;
+                Require(Program.ResponseHeldAtStop);
                 core.Stop();
                 Program.StopIssued=true;
             }
@@ -152,7 +157,13 @@ internal sealed class ProbeApp : Application
             Program.NavigationSucceeded=observation.ok;
             Program.NavigationStatus=observation.status;
             server.Release.TrySetResult();
-            Require(Program.Mode=="stable" ? observation.ok : !observation.ok && observation.status=="OperationCanceled");
+            // WebView2 reported ConnectionAborted in both first-run Stop arms.
+            // Retain the actual native status, distinguish it from a successful
+            // page and from a thrown fatal COM exception. The owned response
+            // must still have been held at Stop; do not accept unrelated errors.
+            Require(Program.Mode=="stable" ? observation.ok :
+                Program.StopIssued && Program.ResponseHeldAtStop && !observation.ok &&
+                observation.status is "OperationCanceled" or "ConnectionAborted");
             Program.Phase="matched_post_navigation_lifetime";
             await Task.Delay(1800);
             Program.Phase="complete";

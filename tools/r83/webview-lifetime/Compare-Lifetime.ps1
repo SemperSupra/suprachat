@@ -7,13 +7,43 @@ if(Test-Path -LiteralPath $Output){throw 'NEW_OUTPUT_REQUIRED'}
 New-Item -ItemType Directory -Path $Output | Out-Null
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+function Get-ObserverKind([Exception]$e) {
+  if($null -eq $e){return 'NONE'}
+  switch($e.GetType().FullName){
+    'System.Runtime.InteropServices.COMException' {'COM'}
+    'System.Windows.Automation.ElementNotAvailableException' {'ELEMENT_NOT_AVAILABLE'}
+    'System.Reflection.TargetInvocationException' {'TARGET_INVOCATION'}
+    'System.Management.Automation.MethodInvocationException' {'METHOD_INVOCATION'}
+    default {'OTHER'}
+  }
+}
+function Read-OwnedPeer($process,[string]$stage){
+  $operation='Handle'
+  try{
+    $process.Refresh()
+    if($process.MainWindowHandle -eq [IntPtr]::Zero){return [pscustomobject]@{attempted=$false;found=$false;fault=$null}}
+    $operation='FromHandle'
+    $root=[Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $operation='FindOwnedPeer'
+    $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'R83.OwnedButton')
+    $peer=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+    $operation='ReadOwnedName'
+    return [pscustomobject]@{attempted=$true;found=($null -ne $peer -and $peer.Current.Name -eq 'Owned fixture control');fault=$null}
+  }catch{
+    $ex=$_.Exception
+    return [pscustomobject]@{attempted=$true;found=$false;fault=[ordered]@{
+      stage=$stage;operation=$operation;hresult=$ex.HResult;kind=(Get-ObserverKind $ex);
+      inner_hresult=$(if($null -ne $ex.InnerException){$ex.InnerException.HResult}else{$null});
+      inner_kind=(Get-ObserverKind $ex.InnerException)}}
+  }
+}
 $arms=@()
 foreach($mode in @('stable','cancel')){
   foreach($observe in @($false,$true)){
     $name=$mode+'-'+$(if($observe){'uia'}else{'idle'})
     $dir=Join-Path $Output $name
     New-Item -ItemType Directory -Path $dir | Out-Null
-    $p=$null; $ready=$false; $timedOut=$false; $queries=0; $found=0; $observerError=$null; $exitCode=$null; $producer=$null
+    $p=$null; $ready=$false; $timedOut=$false; $queries=0; $found=0; $observerError=$null; $observerFault=$null; $preflight=$null; $preflightMs=0; $exitCode=$null; $producer=$null
     try {
       $p=Start-Process -FilePath $Executable -ArgumentList @(('"{0}"' -f $dir),$mode) -PassThru
       $deadline=[DateTime]::UtcNow.AddSeconds(25)
@@ -22,23 +52,23 @@ foreach($mode in @('stable','cancel')){
         Start-Sleep -Milliseconds 50
       }
       if($ready){
+        # Establish whether a real owned peer can be read before navigation;
+        # do not confuse lack of an exposed peer with an actual producer abort.
+        $preflightWatch=[Diagnostics.Stopwatch]::StartNew()
+        if($observe){
+          $preflight=Read-OwnedPeer $p 'pre_navigation'
+          if($preflight.fault){$observerFault=$preflight.fault;$observerError=$observerFault.hresult}
+        }
+        if($preflightWatch.ElapsedMilliseconds -lt 1000){Start-Sleep -Milliseconds (1000-[int]$preflightWatch.ElapsedMilliseconds)}
+        $preflightMs=$preflightWatch.ElapsedMilliseconds
         Set-Content -LiteralPath (Join-Path $dir 'go') -Value 'go'
         $deadline=[DateTime]::UtcNow.AddSeconds(24)
         while([DateTime]::UtcNow -lt $deadline -and -not $p.HasExited){
           if($observe -and $queries -lt 100){
-            try{
-              $p.Refresh()
-              if($p.MainWindowHandle -ne [IntPtr]::Zero){
-                $queries++
-                $root=[Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-                $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'R83.OwnedButton')
-                $peer=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
-                if($null -ne $peer -and $peer.Current.Name -eq 'Owned fixture control'){$found++}
-              }
-            }catch{
-              # Only fixed HRESULT; observer evidence is not producer evidence.
-              if($null -eq $observerError){$observerError=$_.Exception.HResult}
-            }
+            $read=Read-OwnedPeer $p 'navigation_or_lifetime'
+            if($read.attempted){$queries++}
+            if($read.found){$found++}
+            if($read.fault -and $null -eq $observerFault){$observerFault=$read.fault;$observerError=$observerFault.hresult}
           }
           Start-Sleep -Milliseconds 100
         }
@@ -62,9 +92,9 @@ foreach($mode in @('stable','cancel')){
       $producer.phase -eq 'complete' -and $producer.adapter_ready -eq $true -and $producer.request_observed -eq $true -and
       $producer.navigation_observed -eq $true -and $producer.production_authority -eq $false -and
       (($mode -eq 'stable' -and $producer.navigation_succeeded -eq $true -and $producer.stop_issued -eq $false) -or
-       ($mode -eq 'cancel' -and $producer.navigation_succeeded -eq $false -and $producer.stop_issued -eq $true -and $producer.navigation_status -eq 'OperationCanceled')) -and
-      (($observe -and $found -gt 0 -and $null -eq $observerError) -or (-not $observe -and $queries -eq 0))
-    $arms+= [ordered]@{arm=$name;observe=$observe;ready=$ready;timed_out=$timedOut;process_exit=$exitCode;observer_queries=$queries;owned_peer_reads=$found;observer_hresult=$observerError;passed=[bool]$passed;producer=$producer}
+       ($mode -eq 'cancel' -and $producer.navigation_succeeded -eq $false -and $producer.stop_issued -eq $true -and $producer.response_held_at_stop -eq $true -and $producer.navigation_status -in @('OperationCanceled','ConnectionAborted'))) -and
+      (($observe -and $null -ne $preflight -and $preflight.found -and $found -gt 0 -and $null -eq $observerError) -or (-not $observe -and $queries -eq 0))
+    $arms+= [ordered]@{arm=$name;observe=$observe;ready=$ready;timed_out=$timedOut;process_exit=$exitCode;observer_queries=$queries;owned_peer_reads=$found;observer_hresult=$observerError;first_observer_fault=$observerFault;preflight=$preflight;preflight_ms=$preflightMs;passed=[bool]$passed;producer=$producer}
     Write-Host ('R83_ARM '+$name+' passed='+[bool]$passed+' exit='+$exitCode+' owned_reads='+$found)
   }
 }
