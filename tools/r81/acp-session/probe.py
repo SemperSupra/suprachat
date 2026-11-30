@@ -1,5 +1,6 @@
 """Actual signed-out ACP session lifecycle scout, isolated from external networking."""
 import hashlib, json, os, queue, re, signal, subprocess, sys, tempfile, threading, time, uuid
+from socket import if_nameindex
 from pathlib import Path
 ADAPTER="2.12.1"
 CODEX="0.172.0"
@@ -81,7 +82,8 @@ def safe_receipt(out,stage,result,**extra):
 def main():
     out=Path(sys.argv[1]).resolve();out.mkdir(parents=True,exist_ok=True)
     require(os.geteuid()!=0,"ROOT_REFUSED")
-    require({p.name for p in Path("/sys/class/net").iterdir()}=={"lo"},"EXTERNAL_NETWORK_INTERFACE")
+    # sysfs can still reflect the namespace in which it was mounted.
+    require({name for _, name in if_nameindex()}=={"lo"},"EXTERNAL_NETWORK_INTERFACE")
     root=Path.cwd()
     adapter=root/"node_modules/@agentclientprotocol/codex-acp"
     codex=root/"node_modules/@openai/codex"
