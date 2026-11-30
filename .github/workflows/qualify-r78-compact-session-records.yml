@@ -1,0 +1,47 @@
+name: R78 compact session record visual and focus qualification
+on:
+  pull_request:
+    paths:
+      - 'SupraChat/WorkbenchView.axaml'
+      - 'SupraChat/WorkbenchView.axaml.cs'
+      - 'SupraChat.ExperienceTests/Program.cs'
+      - '.github/workflows/qualify-r78-compact-session-records.yml'
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Render actual adaptive record form and exercise keyboard focus
+        run: dotnet run --project SupraChat.ExperienceTests/SupraChat.ExperienceTests.csproj -c Release -- r78-rendered
+      - name: Check output frame set and exact new focus oracles
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, struct
+          p = pathlib.Path("r78-rendered")
+          r = json.loads((p/"receipt.json").read_text())
+          expected = {"compact_session_record_fields_one_column","compact_session_record_fields_fill_width","compact_session_title_focus_visible","compact_session_conversation_tab_visible","compact_session_workspace_tab_visible","compact_session_reverse_tab_visible","wide_session_record_fields_three_columns","record_field_reflow_preserves_editor_text","record_fields_return_to_compact"}
+          assert r["status"] == "PASS" and not r["failures"]
+          assert expected <= {x["name"] for x in r["checks"] if x["status"] == "PASS"}
+          assert r["native_assistive_technology_verified"] is False and r["provider_requests"] is False
+          for n,w,h in [("session-records-900x480-text200-focused.png",900,480),("session-records-1920x1080-text100.png",1920,1080)]:
+              b=(p/n).read_bytes()
+              assert b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(w,h)
+          assert len(list(p.glob("*.png"))) == 29
+          print("R78_ADAPTIVE_RECORD_FORM_PASS frames=29 checks="+str(len(r["checks"])))
+          PY
+      - name: Upload actual owned UI evidence including first failures
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r78-compact-session-record-render
+          path: r78-rendered/
+          if-no-files-found: warn
+          retention-days: 14
