@@ -1169,6 +1169,10 @@ jobs:
           $p = $null
           $uiaPhase = 'Launch'
           $script:uiaFirstObserverFault = $null
+          # Fixed operation labels only; no UI content, HWNDs or identifiers exported.
+          $script:uiaOperation = 'NONE'
+          $script:uiaProbeOrdinal = 0
+          $script:uiaCompletedProbes = 0
           . ./tools/uia-lifetime-diagnostics/Assert-UiaHostAlive.ps1
           try {
             # Record the actual published managed assembly as well as the apphost.
@@ -1285,6 +1289,7 @@ jobs:
                   $visited = 0
                   while ($queue.Count -gt 0) {
                     $node = $queue.Dequeue()
+                    $script:uiaOperation = 'WALK_FIRST_CHILD'
                     $child = $walker.GetFirstChild($node)
                     while ($child) {
                       # The queue guard alone is insufficient: a single node
@@ -1294,19 +1299,24 @@ jobs:
                         throw 'UIA_OWNED_TRAVERSAL_BUDGET_EXHAUSTED'
                       }
                       $visited++
+                      $script:uiaOperation = 'WALK_READ_ID'
                       $id = $child.Current.AutomationId
                       if ($automationId) {
                         if ($id -eq $automationId) { $found.Add($child); return ,$found }
                       } elseif (-not [string]::IsNullOrWhiteSpace($id)) {
                         $found.Add($child)
                       }
+                      $script:uiaOperation = 'WALK_READ_FRAMEWORK'
                       if ($child.Current.FrameworkId -ne 'Chrome') { $queue.Enqueue($child) }
+                      $script:uiaOperation = 'WALK_NEXT_SIBLING'
                       $child = $walker.GetNextSibling($child)
                     }
                   }
                   return ,$found
                 }
                 function Require-SemanticControl([string]$automationId, [int]$timeoutSeconds = 15) {
+                $script:uiaProbeOrdinal++
+                $script:uiaOperation = 'PROBE_INIT'
                 $idCondition = New-Object System.Windows.Automation.PropertyCondition(
                   [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
                   $automationId)
@@ -1318,11 +1328,14 @@ jobs:
                     # tab selection. Reacquire the current, declared main HWND
                     # on every attempt; fall back to root process search if HWND is zero.
                     # Preserve the historical semantic-phase failure marker.
+                    $script:uiaOperation = 'HOST_LIFETIME_CHECK'
                     Assert-UiaHostAlive -Process $p -Phase SemanticPeers
                     $window = $null
                     if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
                       try {
+                        $script:uiaOperation = 'ROOT_FROM_HANDLE'
                         $candidate = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+                        $script:uiaOperation = 'ROOT_VALIDATE_HANDLE'
                         if ($candidate.Current.ProcessId -eq $p.Id -and
                             $candidate.Current.AutomationId -eq 'SupraChat.MainWindow') {
                           $window = $candidate
@@ -1334,21 +1347,26 @@ jobs:
                       $procCondition = New-Object System.Windows.Automation.PropertyCondition(
                         [System.Windows.Automation.AutomationElement]::ProcessIdProperty,
                         $p.Id)
+                      $script:uiaOperation = 'ROOT_FIND_CHILDREN'
                       $candidate = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
                         [System.Windows.Automation.TreeScope]::Children,
                         $procCondition)
                       if (-not $candidate) {
+                        $script:uiaOperation = 'ROOT_FIND_DESCENDANTS'
                         $candidate = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
                           [System.Windows.Automation.TreeScope]::Descendants,
                           $procCondition)
                       }
+                      $script:uiaOperation = 'ROOT_VALIDATE_SEARCH'
                       if ($candidate -and $candidate.Current.ProcessId -eq $p.Id -and
                           $candidate.Current.AutomationId -eq 'SupraChat.MainWindow') {
                         $window = $candidate
                       }
                     }
                     if ($window) {
+                      $script:uiaOperation = 'WALK_OWNED_TREE'
                       $element = (Find-OwnedUiaElements $window $automationId) | Select-Object -First 1
+                      $script:uiaOperation = 'WALK_RETURNED'
                     }
                   }
                   catch [System.Windows.Automation.ElementNotAvailableException] {
@@ -1383,6 +1401,7 @@ jobs:
                   if (-not $element) { Start-Sleep -Milliseconds 100 }
                 } while (-not $element -and (Get-Date) -lt $deadline)
                 if (-not $element) {
+                  $script:uiaOperation = 'PROBE_TIMEOUT_DIAGNOSTICS'
                   # Fixed declarative IDs only; do not export names, document text or web content.
                   $knownIds = @('RootTabs', 'Tab.ChatGPT', 'Tab.AgentLab', 'Tab.AutomationAgents',
                     'Tab.Sessions', 'Auth.SignIn', 'AgentLab.Prompt', 'Auth.Status', 'Trace.Start', 'Trace.Output',
@@ -1462,10 +1481,13 @@ jobs:
                   Write-Host ('UIA known declarative IDs at failure: ' + ($visibleIds -join ','))
                   throw "UI Automation element missing despite semantic peers being exposed: $automationId"
                 }
+                $script:uiaOperation = 'PROBE_READ_NAME'
                 $name = $element.Current.Name
                 if ([string]::IsNullOrWhiteSpace($name)) {
                   throw "UI Automation accessible name missing: $automationId"
                 }
+                $script:uiaCompletedProbes++
+                $script:uiaOperation = 'PROBE_COMPLETED'
                 return $element
                 }
 
@@ -1828,6 +1850,15 @@ jobs:
           catch {
             $uiaFirstFailure = $_
             Write-Host ('UIA_FAILURE_PHASE=' + $uiaPhase)
+            Write-Host ([ordered]@{
+              schema = 'suprachat-uia-operation-boundary/v1'
+              phase = $uiaPhase
+              last_attempted_operation = $script:uiaOperation
+              semantic_probe_ordinal = $script:uiaProbeOrdinal
+              completed_semantic_probes = $script:uiaCompletedProbes
+              evidence_class = 'OBSERVER_BREADCRUMB_ONLY'
+              root_cause = 'UNKNOWN'
+            } | ConvertTo-Json -Compress)
             # Preserve observer and app lifetime observations separately.
             # Do not emit exception strings, paths, or provider content.
             $failureHResult = $null
