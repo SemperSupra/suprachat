@@ -25,6 +25,8 @@ public sealed class W9DurableSessionStore : IDisposable
     private RecoveryMetadataSnapshot? _typedMetadata;
     private Func<SessionLedgerCheckpoint,RecoveryMetadataSnapshot?,RecoveryMetadataSnapshot>? _typedProposal;
     private Func<SessionLedgerCheckpoint,IReadOnlyList<RecoveryOwnerAnchor>>? _typedAnchors;
+    private Func<TypedValidationCommitAuthorization?>? _typedValidationAuthorization;
+    internal sealed record TypedValidationCommitAuthorization(OperationValidationAdmission Admission, long Sequence, string EvidenceSha256);
     internal const string TypedStoreSchema = "suprachat-w9-w6-typed-recovery-envelope/v3";
     private long _recoveryRevision;
     private string? _recoveryDigest;
@@ -271,7 +273,8 @@ public sealed class W9DurableSessionStore : IDisposable
     // Propose a new snapshot only inside the existing ledger commit hook.
     internal SharedSessionLedger CreateTypedRecoveryFixtureLedger(
         Func<SessionLedgerCheckpoint,RecoveryMetadataSnapshot?,RecoveryMetadataSnapshot> proposal,
-        Func<SessionLedgerCheckpoint,IReadOnlyList<RecoveryOwnerAnchor>> anchors)
+        Func<SessionLedgerCheckpoint,IReadOnlyList<RecoveryOwnerAnchor>> anchors,
+        Func<TypedValidationCommitAuthorization?>? validationAuthorization = null)
     {
         ArgumentNullException.ThrowIfNull(proposal);
         ArgumentNullException.ThrowIfNull(anchors);
@@ -282,6 +285,7 @@ public sealed class W9DurableSessionStore : IDisposable
         if (_typedMetadata is not null)
             _=RecoveryMetadataBinding.ValidateAndProject(cp,_typedMetadata,anchors(cp));
         _typedProposal=proposal; _typedAnchors=anchors;
+        _typedValidationAuthorization=validationAuthorization;
         _recoveredCheckpoint=null;
         return new SharedSessionLedger(cp,SaveRecoveryCheckpoint);
     }
@@ -361,7 +365,7 @@ public sealed class W9DurableSessionStore : IDisposable
             {
                 next=_typedProposal!(checkpoint,ReadTypedFixtureSnapshot());
                 _=RecoveryMetadataBinding.ValidateAndProject(checkpoint,next,_typedAnchors!(checkpoint));
-                ValidateTypedFixtureTransition(_typedMetadata,next);
+                ValidateTypedFixtureTransition(_typedMetadata,next,_typedValidationAuthorization);
                 // Freeze arrays before retaining the checkpoint in this host.
                 next=JsonSerializer.Deserialize<RecoveryMetadataSnapshot>(JsonSerializer.Serialize(next))!;
                 envelope=JsonSerializer.Serialize(new {schema=nextSchema,legacy_schema=StoreSchema,
@@ -401,7 +405,8 @@ public sealed class W9DurableSessionStore : IDisposable
     // Conservative first disposable tranche: no removal, ownership/epoch
     // reassignment, or history rewrite. One reducer transition per attempt
     // per durable commit. No new attempt may be introduced as already run.
-    private static void ValidateTypedFixtureTransition(RecoveryMetadataSnapshot? prior,RecoveryMetadataSnapshot next)
+    private static void ValidateTypedFixtureTransition(RecoveryMetadataSnapshot? prior,RecoveryMetadataSnapshot next,
+        Func<TypedValidationCommitAuthorization?>? validationAuthorization)
     {
         var old=prior?.Attempts.ToDictionary(x=>x.Operation.Binding.AttemptId) ?? new();
         var fresh=next.Attempts.ToDictionary(x=>x.Operation.Binding.AttemptId);
@@ -414,8 +419,16 @@ public sealed class W9DurableSessionStore : IDisposable
             if (p.Operation==n.Operation) continue;
             OperationTransition result;
             if (n.Operation.LastValidation is { } validation)
-                result=OperationLifecycle.ValidateResult(p.Operation,validation,
-                    new(p.Operation.Binding,p.Operation.Binding.ExecutorActorId,validation.ValidatorActorId,validation.ResultSha256,true));
+            {
+                // Restored/proposed evidence is not an authorization source.
+                // Ask the owning host inside the persistence gate for its
+                // separately issued, current decision. No implicit grant.
+                var authorization=validationAuthorization?.Invoke();
+                if (authorization is null || authorization.Sequence!=validation.Sequence ||
+                    authorization.EvidenceSha256!=validation.EvidenceSha256)
+                    throw new InvalidDataException("TYPED_VALIDATION_COMMIT_AUTHORIZATION_REQUIRED");
+                result=OperationLifecycle.ValidateResult(p.Operation,validation,authorization.Admission);
+            }
             else if (n.Operation.LastObservation is { } observation)
                 result=OperationLifecycle.Apply(p.Operation,observation,p.Operation.Binding);
             else throw new InvalidDataException("TYPED_ATTEMPT_TRANSITION_REFUSED");
