@@ -9,7 +9,7 @@
 
       <!-- ================= LEFT PANE: SESSIONS & DRAFT STAGING ================= -->
       <ScrollViewer Grid.Column="0" Margin="0,0,8,0" x:Name="SessionRecordsScroll" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Spacing="12">
+        <StackPanel Spacing="12" MaxWidth="1120" HorizontalAlignment="Stretch" x:Name="SessionRecordsContent">
     <!-- Header / Overview -->
     <StackPanel Spacing="4" Margin="0,0,0,12">
       <TextBlock x:Name="DraftWorkspaceName" FontWeight="SemiBold"
@@ -64,16 +64,16 @@
               </Grid>
 
               <WrapPanel Orientation="Horizontal">
-                <Button Content="Create session" Click="W0Create_Click" Margin="0,0,6,6"
+                <Button x:Name="W0CreateAction" Content="Create session" Click="W0Create_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.Create"
                         AutomationProperties.HelpText="Creates only a local nonexecuting ledger record." />
-                <Button Content="Rename" Click="W0Rename_Click" Margin="0,0,6,6"
+                <Button x:Name="W0RenameAction" Content="Rename" Click="W0Rename_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.Rename"
                         AutomationProperties.HelpText="Compare-and-swap title change through the same ledger." />
-                <Button Content="Archive selected" Click="W0Close_Click" Margin="0,0,6,6"
+                <Button x:Name="W0ArchiveAction" Content="Archive selected" Click="W0Close_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.CloseSession"
                         AutomationProperties.HelpText="Archives the selected local record. Drafts are retained for restoration during this app session. Running terminals are unaffected." />
-                <Button Content="Refresh sessions" Click="W0Refresh_Click" Margin="0,0,6,6"
+                <Button x:Name="W0RefreshAction" Content="Refresh sessions" Click="W0Refresh_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.Refresh"
                         AutomationProperties.HelpText="Read current session records without creating, archiving or restoring anything." />
               </WrapPanel>

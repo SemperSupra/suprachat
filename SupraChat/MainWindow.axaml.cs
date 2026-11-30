@@ -307,7 +307,11 @@ public partial class MainWindow : Window
 
     private void ChatDraftReview_Click(object? sender, RoutedEventArgs e)
     {
-        if (_draftReviewVisible) ShowWorkspaceContent();
+        if (_draftReviewVisible)
+        {
+            ShowWorkspaceContent();
+            SessionReviewButton.Focus();
+        }
         else OpenDraftReview();
     }
 
@@ -319,7 +323,10 @@ public partial class MainWindow : Window
         RootTabs.SelectedItem = WorkspaceTab;
         SessionWorkbenchHost.IsVisible = true;
         ChatTerminalGrid.IsVisible = false;
-        SessionReviewButton.Content = "Back to chat & terminal";
+        // Layout is irrelevant while reviewing records; retain explicit Chat
+        // and Terminal destinations and the same accessible return control.
+        PaneSizeMenu.IsVisible = false;
+        SessionReviewButton.Content = "Back to workspace";
         AutomationProperties.SetName(SessionReviewButton, "Back to chat and terminal");
         UpdateChatTerminalDock(captureBeforeChanging: false);
         var request = ++_paneFocusRequest;
@@ -338,6 +345,7 @@ public partial class MainWindow : Window
         RootTabs.SelectedItem = WorkspaceTab;
         SessionWorkbenchHost.IsVisible = false;
         ChatTerminalGrid.IsVisible = true;
+        PaneSizeMenu.IsVisible = true;
         SessionReviewButton.Content = "Session drafts";
         AutomationProperties.SetName(SessionReviewButton, "Session drafts");
         UpdateChatTerminalDock(captureBeforeChanging: false);
