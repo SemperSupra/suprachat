@@ -106,6 +106,8 @@ elseif ($fatalCount -eq 1 -and ($fatalIndex + 1) -lt $lines.Count) {
 # Only the bounded pre-fatal producer marker is accepted. Never infer a
 # throw frame from arbitrary stack text or trust arbitrary enum-like tokens.
 $lastStage = 'UNAVAILABLE'
+$lastChatWebViewStage = 'UNAVAILABLE'
+$lastChatWebViewMountEpoch = $null
 $outerComponent = 'UNAVAILABLE'
 $innerComponent = 'UNAVAILABLE'
 $innerKind = 'UNAVAILABLE'
@@ -113,6 +115,8 @@ $chainTruncated = $null
 $stages = @('DesktopLifetimeEntering','XamlLoading','XamlLoaded','FrameworkInitialization',
     'MainWindowCreating','MainWindowAssigned','FrameworkInitialized',
     'StartupArgumentsEntering','StartupArgumentsReturned')
+$chatWebViewStages = @('Attached','Detached','EnvironmentRequested','EnvironmentConfigured',
+    'NavigationSucceeded','NavigationFailed','WindowClosed')
 $components = @('NO_STACK','APP','AVALONIA_BASE','AVALONIA_CONTROLS','AVALONIA_WIN32',
     'AVALONIA_WEBVIEW','WEBVIEW2','DOTNET_RUNTIME','OTHER_MANAGED','UNAVAILABLE')
 $kinds = @('NONE','UNAVAILABLE','COM','INVALID_OPERATION','OBJECT_DISPOSED','NULL_REFERENCE',
@@ -122,6 +126,13 @@ if ($fatalCount -eq 1) {
         if ($lines[$i] -cmatch ($stamp + 'lifecycle-stage=([A-Za-z]{1,64})$')) {
             $candidate = $Matches[1]
             if ($candidate -cin $stages) { $lastStage = $candidate }
+        }
+        if ($lines[$i] -cmatch ($stamp + 'chat-webview-stage=([A-Za-z]{1,32}) mount-epoch=(0|[1-9][0-9]?)$')) {
+            $stage = $Matches[1]; $epoch = [int]$Matches[2]
+            if ($stage -cin $chatWebViewStages -and $epoch -le 64) {
+                $lastChatWebViewStage = $stage
+                $lastChatWebViewMountEpoch = $epoch
+            }
         }
     }
     # WEBVIEW2 is a known literal token; digits are parsed, then the strict enum allowlists apply.
@@ -161,6 +172,8 @@ $receipt = [ordered]@{
     fatal_startup_exception_marker_observed = [bool]($fatalCount -gt 0)
     exception_category_observed = $category
     last_pre_fatal_lifecycle_stage = $lastStage
+    last_pre_fatal_chat_webview_stage = $lastChatWebViewStage
+    last_pre_fatal_chat_webview_mount_epoch = $lastChatWebViewMountEpoch
     outer_throw_component_observed = $outerComponent
     inner_throw_component_observed = $innerComponent
     inner_exception_category_observed = $innerKind

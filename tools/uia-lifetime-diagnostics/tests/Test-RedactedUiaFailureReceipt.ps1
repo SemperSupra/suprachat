@@ -13,9 +13,13 @@ try {
     @(
         ($ts + 'managed-main-entered framework=10 os=synthetic'),
         ($ts + 'lifecycle-stage=MainWindowAssigned'),
+        ($ts + 'chat-webview-stage=EnvironmentConfigured mount-epoch=2'),
+        ($ts + 'chat-webview-stage=NavigationFailed mount-epoch=99'),
+        ($ts + 'chat-webview-stage=PrivatePath mount-epoch=3'),
         ($ts + 'fatal-components outer=AVALONIA_BASE inner=WEBVIEW2 inner-kind=COM truncated=NO'),
         ($ts + 'fatal-startup-exception'),
         ($ts + 'System.InvalidOperationException: TOKEN-SECRET-DO-NOT-EMIT'),
+        ($ts + 'chat-webview-stage=NavigationSucceeded mount-epoch=3'),
         'at C:\SENSITIVE-USERNAME\private\source.cs'
     ) | Set-Content -LiteralPath $startup -Encoding UTF8
     'PRIVATE-USER-STDOUT-SECRET' | Set-Content -LiteralPath $stdout -Encoding UTF8
@@ -29,6 +33,8 @@ try {
         -not $d.fatal_startup_exception_marker_observed -or
         $d.desktop_lifetime_returned_observed -or $d.exception_category_observed -cne 'INVALID_OPERATION' -or
         $d.last_pre_fatal_lifecycle_stage -cne 'MainWindowAssigned' -or
+        $d.last_pre_fatal_chat_webview_stage -cne 'EnvironmentConfigured' -or
+        $d.last_pre_fatal_chat_webview_mount_epoch -ne 2 -or
         $d.outer_throw_component_observed -cne 'AVALONIA_BASE' -or
         $d.inner_throw_component_observed -cne 'WEBVIEW2' -or
         $d.inner_exception_category_observed -cne 'COM' -or $d.inner_chain_truncated -ne $false -or
@@ -36,7 +42,7 @@ try {
         $d.ui_automation_passed -or $d.failed_qualification_gate_waived -or $d.credential_or_raw_log_exported) {
         throw 'Redacted startup receipt contract failed'
     }
-    foreach ($secret in @('TOKEN-SECRET','SENSITIVE-USERNAME','COOKIE-PRIVATE','PRIVATE-USER','SECRET-EVENT','source.cs')) {
+    foreach ($secret in @('TOKEN-SECRET','SENSITIVE-USERNAME','COOKIE-PRIVATE','PRIVATE-USER','SECRET-EVENT','source.cs','PrivatePath')) {
         if ($raw.Contains($secret)) { throw 'Raw secret leaked into receipt' }
     }
     # Source-derived fixed exception kind is authoritative only when directly

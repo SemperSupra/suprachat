@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     private Window? _nativeMetadataWindow;
     private NativeReviewOwnerLifetime? _nativeMetadataOwnerLifetime;
     private SharedSessionLedger? _nativeMetadataLedger;
+    private int _chatWebViewMountEpoch;
     private string _nativeMetadataOutputDirectory = Path.Combine(AppState.DirectoryPath, "metadata-experiments");
 
     public MainWindow()
@@ -42,6 +43,10 @@ public partial class MainWindow : Window
         _responses = new ResponsesClient(_trace.Binding, _trace.Controls);
         _core = new SupraChatCore(responses: _responses);
         InitializeComponent();
+        ChatView.AttachedToVisualTree += (_, _) =>
+            StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, ++_chatWebViewMountEpoch);
+        ChatView.DetachedFromVisualTree += (_, _) =>
+            StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Detached, _chatWebViewMountEpoch);
         if (OperatingSystem.IsWindows())
             _nativeMetadataOwnerLifetime = NativeReviewOwnerLifetime.Attach(this, () => _nativeMetadataWindow as NativeMetadataReviewWindow);
         ShowTrace("status");
@@ -393,6 +398,7 @@ public partial class MainWindow : Window
 
     private void ChatView_EnvironmentRequested(object? sender, WebViewEnvironmentRequestedEventArgs e)
     {
+        StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.EnvironmentRequested, _chatWebViewMountEpoch);
         var webRoot = Path.Combine(AppState.DirectoryPath, "webview");
         Directory.CreateDirectory(webRoot);
 
@@ -415,10 +421,13 @@ public partial class MainWindow : Window
             gtk.BaseDataDirectory = Path.Combine(webRoot, "linux", "data");
             gtk.BaseCacheDirectory = Path.Combine(webRoot, "linux", "cache");
         }
+        StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.EnvironmentConfigured, _chatWebViewMountEpoch);
     }
 
     private void ChatView_NavigationCompleted(object? sender, WebViewNavigationCompletedEventArgs e)
     {
+        StartupLifecycleObservation.WriteChatWebViewStage(
+            e.IsSuccess ? ChatWebViewStage.NavigationSucceeded : ChatWebViewStage.NavigationFailed, _chatWebViewMountEpoch);
         UpdatePlanIndicatorFromUri(ChatView.Source);
     }
 
@@ -1945,6 +1954,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.WindowClosed, _chatWebViewMountEpoch);
         _nativeMetadataWindow?.Close();
         _trace.Dispose();
         try
