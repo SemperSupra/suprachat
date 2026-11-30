@@ -1,0 +1,33 @@
+name: Qualify R71 native Windows ConPTY reattachment
+on:
+  pull_request:
+    paths:
+      - 'tools/r69/windows-conpty-reattach/**'
+      - '.github/workflows/qualify-r71-windows-conpty-reattach.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build exact actor-owned source
+        shell: pwsh
+        run: |
+          dotnet build tools/r69/windows-conpty-reattach/WindowsConPtyReattach.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'FIXTURE_BUILD_FAILED' }
+      - name: Run actual native apphost, child, and two client processes
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'tools/r69/windows-conpty-reattach/bin/Release/net10.0/WindowsConPtyReattach.exe'
+          $output = @(& $exe)
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) { throw ('NATIVE_CONPTY_FIXTURE_EXIT_' + $exit) }
+          if ($output -notcontains 'PASS distinct_client_processes same_child wrong_attempt_refused duplicate_refused exit_and_pipe_cleanup') { throw 'NATIVE_CONPTY_RECEIPT_MISSING' }
+          Write-Output 'R71_WINDOWS_CONPTY_REATTACH_PASS'
