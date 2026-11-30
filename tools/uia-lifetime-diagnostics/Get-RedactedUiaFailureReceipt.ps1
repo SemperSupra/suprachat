@@ -151,6 +151,33 @@ if ($fatalCount -eq 1 -and $fatalIndex -ge 2 -and $outerComponent -ne 'UNAVAILAB
         $producerComComponents = $frames
     }
 }
+# Accept only contiguous bounded stamped pre-fatal fixed markers.
+$webViewStages = @('HookInstalled','EnvironmentRequested','EnvironmentReturned','AdapterCreated',
+    'VisualAttached','VisualDetached','ChatTabSelected','OtherTabSelected',
+    'BackRequested','ForwardRequested','ReloadRequested','HomeRequested',
+    'NavigationCompletedEntered','NavigationCompletedReturned','WindowClosed')
+$webViewEvents = @()
+$webViewEvidence = 'UNAVAILABLE'
+if ($fatalCount -eq 1 -and -not $startup.oversized) {
+    $expectedSequence = 1
+    $invalidSequence = $false
+    for ($i=0; $i -lt $fatalIndex; $i++) {
+        if ($lines[$i] -cnotmatch ($stamp + 'webview-stage(?: |$)')) { continue }
+        if ($lines[$i] -cnotmatch ($stamp + 'webview-stage seq=([1-9][0-9]?) stage=([A-Za-z]{1,48})$')) {
+            $invalidSequence=$true; break
+        }
+        $ordinal=[int]$Matches[1]; $stage=$Matches[2]
+        if ($ordinal -ne $expectedSequence -or $ordinal -gt 64 -or $stage -cnotin $webViewStages) {
+            $invalidSequence=$true; break
+        }
+        $webViewEvents+= [ordered]@{sequence=$ordinal;stage=$stage}
+        $expectedSequence++
+    }
+    if ($invalidSequence) { $webViewEvidence='INVALID_SEQUENCE'; $webViewEvents=@() }
+    elseif ($webViewEvents.Count -gt 0) { $webViewEvidence='OBSERVED' }
+}
+$lastWebViewStage='UNAVAILABLE'
+if ($webViewEvents.Count -gt 0) { $lastWebViewStage=$webViewEvents[-1].stage }
 $receipt = [ordered]@{
     schema = 'suprachat-redacted-uia-startup-observation/v3'
     evidence_class = 'PUBLIC_RUNNER_SYMPTOM_ONLY'
@@ -168,6 +195,10 @@ $receipt = [ordered]@{
     producer_com_hresult_hex = $producerComHResult
     producer_com_inner_depth = $producerComDepth
     producer_com_frame_components = $producerComComponents
+    producer_webview_lifetime_evidence = $webViewEvidence
+    producer_webview_lifetime_events = @($webViewEvents)
+    producer_webview_last_stage = $lastWebViewStage
+    producer_webview_event_limit_reached = ($webViewEvents.Count -eq 64)
     stdout_present = [bool]$stdout.present
     stdout_nonempty = [bool]$stdout.nonempty
     stdout_oversized = [bool]$stdout.oversized

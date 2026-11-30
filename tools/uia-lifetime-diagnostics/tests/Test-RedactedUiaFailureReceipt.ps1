@@ -139,6 +139,47 @@ try {
         if ($d.producer_com_hresult_hex -cne $case.expected -or $raw -match 'PRIVATE' -or
             $d.root_cause -ne 'UNKNOWN' -or $d.failed_qualification_gate_waived) { throw 'PRODUCER_COM_EVIDENCE_CONTRACT' }
     }
+    @(
+        ($ts + 'webview-stage seq=1 stage=EnvironmentRequested'),
+        ($ts + 'webview-stage seq=2 stage=EnvironmentReturned'),
+        'webview-stage seq=99 stage=PRIVATE_UNSTAMPED',
+        ($ts + 'webview-stage seq=3 stage=AdapterCreated'),
+        ($ts + 'fatal-startup-exception'),
+        ($ts + 'fatal-exception-kind=COM'),
+        ($ts + 'webview-stage seq=4 stage=PRIVATE_AFTER')
+    ) | Set-Content -LiteralPath $startup -Encoding UTF8
+    $raw=& $tool -StartupLog $startup
+    $d=$raw|ConvertFrom-Json
+    if($d.producer_webview_lifetime_evidence -cne 'OBSERVED' -or
+       @($d.producer_webview_lifetime_events).Count -ne 3 -or
+       $d.producer_webview_last_stage -cne 'AdapterCreated' -or
+       $raw -match 'PRIVATE' -or $d.failed_qualification_gate_waived) {throw 'WEBVIEW_OBSERVATION_BINDING'}
+    foreach($bad in @(
+        'webview-stage seq=2 stage=PRIVATE_STAGE',
+        'webview-stage seq=3 stage=AdapterCreated',
+        'webview-stage seq=1 stage=AdapterCreated',
+        'webview-stage seq=2 stage=AdapterCreated private=SECRET'
+    )){
+        @(
+            ($ts + 'webview-stage seq=1 stage=HookInstalled'),
+            ($ts + $bad),
+            ($ts + 'fatal-startup-exception'),
+            ($ts + 'fatal-exception-kind=COM')
+        )|Set-Content -LiteralPath $startup -Encoding UTF8
+        $raw=& $tool -StartupLog $startup
+        $d=$raw|ConvertFrom-Json
+        if($d.producer_webview_lifetime_evidence -cne 'INVALID_SEQUENCE' -or
+           @($d.producer_webview_lifetime_events).Count -ne 0 -or
+           $d.producer_webview_last_stage -cne 'UNAVAILABLE' -or $raw -match 'PRIVATE|SECRET'){throw 'WEBVIEW_INVALID_SEQUENCE_ACCEPTED'}
+    }
+    $boundedLines=@(1..64|ForEach-Object{$ts+'webview-stage seq='+$_+' stage=VisualAttached'})
+    @($boundedLines+@(($ts+'fatal-startup-exception'),($ts+'fatal-exception-kind=COM')))|Set-Content -LiteralPath $startup -Encoding UTF8
+    $d=(& $tool -StartupLog $startup|ConvertFrom-Json)
+    if(-not $d.producer_webview_event_limit_reached -or @($d.producer_webview_lifetime_events).Count -ne 64){throw 'WEBVIEW_LIMIT_NOT_OBSERVED'}
+    @($boundedLines+@(($ts+'webview-stage seq=65 stage=VisualAttached'),($ts+'fatal-startup-exception'),($ts+'fatal-exception-kind=COM')))|Set-Content -LiteralPath $startup -Encoding UTF8
+    $d=(& $tool -StartupLog $startup|ConvertFrom-Json)
+    if($d.producer_webview_lifetime_evidence -cne 'INVALID_SEQUENCE' -or @($d.producer_webview_lifetime_events).Count -ne 0){throw 'WEBVIEW_LIMIT_EXCEEDED'}
+    Write-Output 'R84_WEBVIEW_LIFETIME_REDACTION_PASS'
     Write-Output '{"schema":"suprachat-r55-uia-privacy-test/v3","result":"PASS","synthetic_only":true,"ui_automation_passed":false,"root_cause":"UNKNOWN"}'
 }
 finally {
