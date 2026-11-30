@@ -182,11 +182,13 @@ internal static class Program
         window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
         Flush();
         Check(EditorVisible(createAction), "compact_session_create_action_tab_visible");
-        using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "session-records-900x480-text200-create.png"), PngBitmapEncoderOptions.Default);
+        var actionEvidence = Path.Combine(output, "r82-actions");
+        Directory.CreateDirectory(actionEvidence);
+        using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(actionEvidence, "session-records-900x480-text200-create.png"), PngBitmapEncoderOptions.Default);
         window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
         Flush();
         Check(EditorVisible(renameAction), "compact_session_rename_action_tab_visible");
-        using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "session-records-900x480-text200-rename.png"), PngBitmapEncoderOptions.Default);
+        using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(actionEvidence, "session-records-900x480-text200-rename.png"), PngBitmapEncoderOptions.Default);
         window.KeyPress(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
         Flush();
         Check(EditorVisible(createAction), "compact_session_reverse_to_create_visible");

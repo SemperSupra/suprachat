@@ -33,9 +33,9 @@ jobs:
           assert r["status"]=="PASS" and not r["failures"] and expected<=checks
           assert r["native_assistive_technology_verified"] is False and r["provider_requests"] is False
           for n in ("create","rename"):
-              b=(p/f"session-records-900x480-text200-{n}.png").read_bytes()
+              b=(p/"r82-actions"/f"session-records-900x480-text200-{n}.png").read_bytes()
               assert b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(900,480)
-          assert len(list(p.glob("*.png")))==31
+          assert len(list(p.glob("*.png")))==29 and len(list((p/"r82-actions").glob("*.png")))==2 and len(list(p.rglob("*.png")))==31
           print("R82_RECORD_ACTION_REACHABILITY_PASS frames=31 checks="+str(len(r["checks"])))
           PY
       - name: Preserve actual rendered images and first failure evidence
