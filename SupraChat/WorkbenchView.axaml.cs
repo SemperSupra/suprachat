@@ -46,6 +46,7 @@ public partial class WorkbenchView : UserControl
     private AccessibilityPreferences _accessibilityPreferences = AccessibilityPreferences.Default;
     private double _minimumTerminalHeight;
     private double _minimumTerminalWidth;
+    private bool _recordFieldsWide;
     private readonly Dictionary<string, LedgerDiscardedDrafts> _discardedDrafts = new(StringComparer.Ordinal);
     private IReadOnlyList<CodeSnippet> _extractedSnippets = Array.Empty<CodeSnippet>();
 
@@ -75,6 +76,11 @@ public partial class WorkbenchView : UserControl
         _sessionRestore = new WorkbenchSessionRestore(_authority);
         _drafts = new LedgerLocalDrafts(_authority);
         InitializeComponent();
+        W0RecordFields.SizeChanged += (_, _) => UpdateRecordFieldLayout();
+        // Keep the focused editor visible in the owning scroll viewport;
+        // reflow retains the same controls, names, input and tab order.
+        foreach (var editor in new[] { W0NewTitle, W0Conversation, W0Workspace })
+            editor.GotFocus += (_, _) => editor.BringIntoView();
         var runShortcut = OperatingSystem.IsMacOS() ? "Command+Enter" : "Ctrl+Enter";
         ToolTip.SetTip(TerminalRunButton, "Run command (" + runShortcut + ")");
         Avalonia.Automation.AutomationProperties.SetAcceleratorKey(TerminalRunButton, runShortcut);
@@ -153,7 +159,27 @@ public partial class WorkbenchView : UserControl
         if (_accessibilityPreferences.InterfaceScale != preferences.InterfaceScale)
             _minimumTerminalHeight = _minimumTerminalWidth = 0;
         _accessibilityPreferences = preferences;
+        UpdateRecordFieldLayout();
         _interactiveTerminal?.ApplyAccessibilityPreferences(preferences);
+    }
+
+    private void UpdateRecordFieldLayout()
+    {
+        var width = W0RecordFields.Bounds.Width;
+        if (width <= 0 || !double.IsFinite(width)) return;
+        // Use the actual form width, not the window width; reserve usable
+        // editor width proportional to the selected application text scale.
+        var wide = width >= 3 * 220 * _accessibilityPreferences.InterfaceScale + 16;
+        if (wide == _recordFieldsWide) return;
+        _recordFieldsWide = wide;
+        W0RecordFields.ColumnDefinitions = new ColumnDefinitions(wide ? "*,*,*" : "*");
+        W0RecordFields.RowDefinitions = new RowDefinitions(wide ? "Auto" : "Auto,Auto,Auto");
+        var fields = new[] { W0TitleField, W0ConversationField, W0WorkspaceField };
+        for (var i = 0; i < fields.Length; i++)
+        {
+            Grid.SetColumn(fields[i], wide ? i : 0);
+            Grid.SetRow(fields[i], wide ? 0 : i);
+        }
     }
     internal void FocusCommandInput()
     {

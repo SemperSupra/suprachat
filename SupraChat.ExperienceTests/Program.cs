@@ -147,6 +147,49 @@ internal static class Program
         var reviewView = Named<ContentControl>("SessionWorkbenchHost").Content as WorkbenchView;
         Check(reviewView is not null && reviewView.Bounds.Width > 700, "draft_review_uses_full_compact_workspace_width");
         using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "session-drafts-900x480-text200.png"), PngBitmapEncoderOptions.Default);
+        var form = reviewView!.FindControl<Grid>("W0RecordFields")!;
+        var fields = new[] { reviewView.FindControl<StackPanel>("W0TitleField")!, reviewView.FindControl<StackPanel>("W0ConversationField")!, reviewView.FindControl<StackPanel>("W0WorkspaceField")! };
+        var editors = new[] { reviewView.FindControl<TextBox>("W0NewTitle")!, reviewView.FindControl<TextBox>("W0Conversation")!, reviewView.FindControl<TextBox>("W0Workspace")! };
+        var recordsScroll = reviewView.FindControl<ScrollViewer>("SessionRecordsScroll")!;
+        Check(form.ColumnDefinitions.Count == 1 && form.RowDefinitions.Count == 3 &&
+              fields.Select((field, index) => Grid.GetColumn(field) == 0 && Grid.GetRow(field) == index).All(x => x),
+              "compact_session_record_fields_one_column");
+        Check(fields.All(field => field.Bounds.Width > 0 && Math.Abs(field.Bounds.Width - form.Bounds.Width) <= 1),
+              "compact_session_record_fields_fill_width");
+        editors[0].Focus();
+        Flush();
+        bool EditorVisible(TextBox editor)
+        {
+            var pos = editor.TranslatePoint(default, recordsScroll);
+            return ReferenceEquals(window.FocusManager?.GetFocusedElement(), editor) &&
+                   pos is { } p && p.Y >= -1 && p.Y + editor.Bounds.Height <= recordsScroll.Viewport.Height + 1;
+        }
+        Check(EditorVisible(editors[0]), "compact_session_title_focus_visible");
+        window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+        Flush();
+        Check(EditorVisible(editors[1]), "compact_session_conversation_tab_visible");
+        window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+        Flush();
+        Check(EditorVisible(editors[2]), "compact_session_workspace_tab_visible");
+        using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "session-records-900x480-text200-focused.png"), PngBitmapEncoderOptions.Default);
+        window.KeyPress(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
+        Flush();
+        Check(EditorVisible(editors[1]), "compact_session_reverse_tab_visible");
+        // Reflow the very same form at a wide effective width, retaining data.
+        editors[0].Text = "R78 synthetic record title";
+        window.Width = 1920; window.Height = 1080;
+        window.ApplyPreviewPreferences(AccessibilityPreferences.Default);
+        Flush();
+        Check(form.ColumnDefinitions.Count == 3 && form.RowDefinitions.Count == 1 &&
+              fields.Select((field, index) => Grid.GetRow(field) == 0 && Grid.GetColumn(field) == index).All(x => x),
+              "wide_session_record_fields_three_columns");
+        Check(editors[0].Text == "R78 synthetic record title", "record_field_reflow_preserves_editor_text");
+        using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "session-records-1920x1080-text100.png"), PngBitmapEncoderOptions.Default);
+        editors[0].Text = "";
+        window.Width = 900; window.Height = 480;
+        window.ApplyPreviewPreferences(new AccessibilityPreferences(AccessibilityPreferencesStore.Schema, 2, true, "Dark"));
+        Flush();
+        Check(form.ColumnDefinitions.Count == 1 && form.RowDefinitions.Count == 3, "record_fields_return_to_compact");
         review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Flush();
 

@@ -8,7 +8,7 @@
     <Grid Grid.Row="0" ColumnDefinitions="1*,1*" x:Name="SplitPaneGrid">
 
       <!-- ================= LEFT PANE: SESSIONS & DRAFT STAGING ================= -->
-      <ScrollViewer Grid.Column="0" Margin="0,0,8,0">
+      <ScrollViewer Grid.Column="0" Margin="0,0,8,0" x:Name="SessionRecordsScroll" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Spacing="12">
     <!-- Header / Overview -->
     <StackPanel Spacing="4" Margin="0,0,0,12">
@@ -41,26 +41,27 @@
                   BorderThickness="1" CornerRadius="8" Padding="12">
             <StackPanel Spacing="8">
               <TextBlock Text="Session records" FontSize="{DynamicResource TextSize16}" FontWeight="SemiBold" />
-              <WrapPanel Orientation="Horizontal">
-                <StackPanel Width="180" Margin="0,0,6,6" Spacing="4">
+              <Grid x:Name="W0RecordFields" ColumnDefinitions="*" RowDefinitions="Auto,Auto,Auto"
+                    ColumnSpacing="8" RowSpacing="8">
+                <StackPanel x:Name="W0TitleField" Grid.Row="0" Spacing="4">
                   <TextBlock Text="Title for create or rename" TextWrapping="Wrap" />
                   <TextBox x:Name="W0NewTitle" MaxLength="80"
                            AutomationProperties.AutomationId="Sessions.NewTitle"
                            AutomationProperties.Name="Title for creating or renaming a local session" />
                 </StackPanel>
-                <StackPanel Width="220" Margin="0,0,6,6" Spacing="4">
+                <StackPanel x:Name="W0ConversationField" Grid.Row="1" Spacing="4">
                   <TextBlock Text="Conversation URL (optional)" TextWrapping="Wrap" />
                   <TextBox x:Name="W0Conversation"
                            AutomationProperties.AutomationId="Sessions.NewConversation"
                            AutomationProperties.Name="Conversation reference for a new local session" />
                 </StackPanel>
-                <StackPanel Width="220" Margin="0,0,6,6" Spacing="4">
+                <StackPanel x:Name="W0WorkspaceField" Grid.Row="2" Spacing="4">
                   <TextBlock Text="Workspace reference (optional)" TextWrapping="Wrap" />
                   <TextBox x:Name="W0Workspace"
                            AutomationProperties.AutomationId="Sessions.NewWorkspace"
                            AutomationProperties.Name="Workspace collision reference for a new local session" />
                 </StackPanel>
-              </WrapPanel>
+              </Grid>
 
               <WrapPanel Orientation="Horizontal">
                 <Button Content="Create session" Click="W0Create_Click" Margin="0,0,6,6"
