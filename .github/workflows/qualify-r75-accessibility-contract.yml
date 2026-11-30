@@ -1,0 +1,41 @@
+name: Qualify R75 accessibility descriptor comparison
+on:
+  pull_request:
+    paths:
+      - 'tools/r75/accessibility-contract/compare.py'
+      - '.github/workflows/qualify-r75-accessibility-contract.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 850da09593bccf14d43975f863e723b87efa68e8
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7bf5864e592b31d2ca60355070be1c5ac34e4d0c
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build pinned baseline and candidate automation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C baseline rev-parse HEAD)" = 850da09593bccf14d43975f863e723b87efa68e8
+          test "$(git -C candidate rev-parse HEAD)" = 7bf5864e592b31d2ca60355070be1c5ac34e4d0c
+          dotnet build baseline/SupraChat.Automation/SupraChat.Automation.csproj -c Release
+          dotnet build candidate/SupraChat.Automation/SupraChat.Automation.csproj -c Release
+      - name: Compare actual read-only CLI and JSON-RPC descriptors
+        shell: bash
+        run: |
+          python3 tools/r75/accessibility-contract/compare.py baseline/SupraChat.Automation/bin/Release/net10.0/SupraChat.Automation.dll candidate/SupraChat.Automation/bin/Release/net10.0/SupraChat.Automation.dll
