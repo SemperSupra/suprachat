@@ -79,8 +79,9 @@ public partial class WorkbenchView : UserControl
         W0RecordFields.SizeChanged += (_, _) => UpdateRecordFieldLayout();
         // Keep the focused editor visible in the owning scroll viewport;
         // reflow retains the same controls, names, input and tab order.
-        foreach (var editor in new[] { W0NewTitle, W0Conversation, W0Workspace })
-            editor.GotFocus += (_, _) => editor.BringIntoView();
+        foreach (var target in new Control[] { W0NewTitle, W0Conversation, W0Workspace,
+            W0CreateAction, W0RenameAction, W0ArchiveAction, W0RefreshAction })
+            target.GotFocus += (_, _) => target.BringIntoView();
         var runShortcut = OperatingSystem.IsMacOS() ? "Command+Enter" : "Ctrl+Enter";
         ToolTip.SetTip(TerminalRunButton, "Run command (" + runShortcut + ")");
         Avalonia.Automation.AutomationProperties.SetAcceleratorKey(TerminalRunButton, runShortcut);

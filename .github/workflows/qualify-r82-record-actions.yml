@@ -1,0 +1,48 @@
+name: R82 actual session record action reachability
+on:
+  pull_request:
+    paths:
+      - 'SupraChat/WorkbenchView.axaml'
+      - 'SupraChat/WorkbenchView.axaml.cs'
+      - 'SupraChat/MainWindow.axaml.cs'
+      - 'SupraChat.ExperienceTests/Program.cs'
+      - '.github/workflows/qualify-r82-record-actions.yml'
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Render actual compact record actions and focus
+        run: dotnet run --project SupraChat.ExperienceTests/SupraChat.ExperienceTests.csproj -c Release -- r82-rendered
+      - name: Verify actual action reachability and captures
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, struct
+          p=pathlib.Path("r82-rendered")
+          r=json.loads((p/"receipt.json").read_text())
+          checks={x["name"] for x in r["checks"] if x["status"]=="PASS"}
+          expected={"review_hides_irrelevant_layout_and_keeps_return","record_action_semantic_ids_retained","compact_session_create_action_tab_visible","compact_session_rename_action_tab_visible","compact_session_reverse_to_create_visible","compact_session_reverse_to_workspace_visible","wide_record_form_has_readable_width","return_from_records_restores_workspace_layout_and_focus"}
+          assert r["status"]=="PASS" and not r["failures"] and expected<=checks
+          assert r["native_assistive_technology_verified"] is False and r["provider_requests"] is False
+          for n in ("create","rename"):
+              b=(p/"r82-actions"/f"session-records-900x480-text200-{n}.png").read_bytes()
+              assert b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(900,480)
+          assert len(list(p.glob("*.png")))==29 and len(list((p/"r82-actions").glob("*.png")))==2 and len(list(p.rglob("*.png")))==31
+          print("R82_RECORD_ACTION_REACHABILITY_PASS frames=31 checks="+str(len(r["checks"])))
+          PY
+      - name: Preserve actual rendered images and first failure evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r82-session-record-actions
+          path: r82-rendered/
+          if-no-files-found: warn
+          retention-days: 14

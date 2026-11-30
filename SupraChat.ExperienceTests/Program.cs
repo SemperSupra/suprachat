@@ -158,12 +158,21 @@ internal static class Program
               "compact_session_record_fields_fill_width");
         editors[0].Focus();
         Flush();
-        bool EditorVisible(TextBox editor)
+        bool EditorVisible(Control editor)
         {
             var pos = editor.TranslatePoint(default, recordsScroll);
             return ReferenceEquals(window.FocusManager?.GetFocusedElement(), editor) &&
                    pos is { } p && p.Y >= -1 && p.Y + editor.Bounds.Height <= recordsScroll.Viewport.Height + 1;
         }
+        var createAction = reviewView.FindControl<Button>("W0CreateAction")!;
+        var renameAction = reviewView.FindControl<Button>("W0RenameAction")!;
+        Check(!Named<Button>("PaneSizeMenu").IsVisible &&
+              review.Content?.ToString() == "Back to workspace" &&
+              AutomationProperties.GetName(review) == review.Content?.ToString(),
+              "review_hides_irrelevant_layout_and_keeps_return");
+        Check(AutomationProperties.GetAutomationId(createAction) == "Sessions.Create" &&
+              AutomationProperties.GetAutomationId(renameAction) == "Sessions.Rename",
+              "record_action_semantic_ids_retained");
         Check(EditorVisible(editors[0]), "compact_session_title_focus_visible");
         window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
         Flush();
@@ -172,6 +181,22 @@ internal static class Program
         Flush();
         Check(EditorVisible(editors[2]), "compact_session_workspace_tab_visible");
         using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "session-records-900x480-text200-focused.png"), PngBitmapEncoderOptions.Default);
+        window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+        Flush();
+        Check(EditorVisible(createAction), "compact_session_create_action_tab_visible");
+        var actionEvidence = Path.Combine(output, "r82-actions");
+        Directory.CreateDirectory(actionEvidence);
+        using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(actionEvidence, "session-records-900x480-text200-create.png"), PngBitmapEncoderOptions.Default);
+        window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+        Flush();
+        Check(EditorVisible(renameAction), "compact_session_rename_action_tab_visible");
+        using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(actionEvidence, "session-records-900x480-text200-rename.png"), PngBitmapEncoderOptions.Default);
+        window.KeyPress(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
+        Flush();
+        Check(EditorVisible(createAction), "compact_session_reverse_to_create_visible");
+        window.KeyPress(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
+        Flush();
+        Check(EditorVisible(editors[2]), "compact_session_reverse_to_workspace_visible");
         window.KeyPress(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
         Flush();
         Check(EditorVisible(editors[1]), "compact_session_reverse_tab_visible");
@@ -184,6 +209,8 @@ internal static class Program
               fields.Select((field, index) => Grid.GetRow(field) == 0 && Grid.GetColumn(field) == index).All(x => x),
               "wide_session_record_fields_three_columns");
         Check(editors[0].Text == "R78 synthetic record title", "record_field_reflow_preserves_editor_text");
+        Check(form.Bounds.Width <= 1120 && form.Bounds.Width >= 676,
+              "wide_record_form_has_readable_width");
         using (var frame = window.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "session-records-1920x1080-text100.png"), PngBitmapEncoderOptions.Default);
         editors[0].Text = "";
         window.Width = 900; window.Height = 480;
@@ -192,6 +219,10 @@ internal static class Program
         Check(form.ColumnDefinitions.Count == 1 && form.RowDefinitions.Count == 3, "record_fields_return_to_compact");
         review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Flush();
+        Check(Named<Button>("PaneSizeMenu").IsVisible &&
+              ReferenceEquals(window.FocusManager?.GetFocusedElement(), review) &&
+              !Named<ContentControl>("SessionWorkbenchHost").IsVisible,
+              "return_from_records_restores_workspace_layout_and_focus");
 
         // Exercise the actual modal error/focus/Escape behavior without a filesystem mutation.
         var menu = (MenuFlyout)Named<Button>("WorkspaceMoreButton").Flyout!;
