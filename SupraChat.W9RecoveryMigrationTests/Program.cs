@@ -44,12 +44,12 @@ static void VerifyMigrated(string path,(string Schema,long Revision,string Diges
         Require(cp.CancellationJournal!.Length==1,"cancellation retained");
 }
 Environment.SetEnvironmentVariable("SUPRACHAT_W9_DISPOSABLE_ONLY","yes");
-if(args is ["child",var path,var fault,var revision,var digest])
+if(args is ["child",var childPath,var childFault,var childRevision,var childDigest])
 {
     Environment.SetEnvironmentVariable("SUPRACHAT_W9_RDTE_FAULTS","1");
-    Environment.SetEnvironmentVariable("SUPRACHAT_W9_FAULT",fault);
-    using var store=new W9DurableSessionStore(path);
-    store.MigrateRecoveryEnvelope(long.Parse(revision),digest);
+    Environment.SetEnvironmentVariable("SUPRACHAT_W9_FAULT",childFault);
+    using var store=new W9DurableSessionStore(childPath);
+    store.MigrateRecoveryEnvelope(long.Parse(childRevision),childDigest);
     return 0;
 }
 Environment.SetEnvironmentVariable("SUPRACHAT_W9_RDTE_FAULTS",null);
