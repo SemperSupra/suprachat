@@ -19,7 +19,15 @@ public sealed record OperationObservation(OperationBinding Binding, long Sequenc
 public sealed record OperationLifecycleState(OperationBinding Binding, OperationPhase Phase,
     long Sequence, bool CancellationRequested, string? CheckpointSha256,
     string? ResultSha256, OperationAcceptance Acceptance, string? ValidationSha256,
-    DateTimeOffset? LastHeartbeatUtc, OperationObservation? LastObservation);
+    DateTimeOffset? LastHeartbeatUtc, OperationObservation? LastObservation, OperationValidationObservation? LastValidation = null);
+
+// Trusted host supplies the independently verified producer and validator
+// identities. Matching values are not themselves identity proof.
+public sealed record OperationValidationAdmission(OperationBinding Binding,
+    Guid ExecutorActorId, Guid ValidatorActorId, string ResultSha256, bool Allowed);
+public sealed record OperationValidationObservation(OperationBinding Binding, long Sequence,
+    DateTimeOffset ObservedAtUtc, Guid ValidatorActorId, string ResultSha256,
+    string EvidenceSha256, bool Passed);
 
 public sealed record OperationTransition(bool Applied, bool Replay, string Status,
     OperationLifecycleState State);
@@ -51,9 +59,9 @@ public static class OperationLifecycle
         if (observation.Sequence <= 0 || observation.ObservedAtUtc.Offset != TimeSpan.Zero ||
             !Enum.IsDefined(observation.Kind))
             return Refuse("INVALID_OBSERVATION");
-        bool requiresEvidence = observation.Kind is OperationEventKind.Checkpoint or
-            OperationEventKind.Completed or OperationEventKind.ValidationPassed or
-            OperationEventKind.ValidationFailed;
+        if (observation.Kind is OperationEventKind.ValidationPassed or OperationEventKind.ValidationFailed)
+            return Refuse("SEPARATE_VALIDATOR_ADMISSION_REQUIRED");
+        bool requiresEvidence = observation.Kind is OperationEventKind.Checkpoint or OperationEventKind.Completed;
         if (requiresEvidence ? !IsDigest(observation.EvidenceSha256) : observation.EvidenceSha256 is not null)
             return Refuse("INVALID_EVIDENCE_REFERENCE");
         if (observation.Sequence == state.Sequence)
@@ -65,18 +73,7 @@ public static class OperationLifecycle
         if (state.LastObservation is { } prior && observation.ObservedAtUtc < prior.ObservedAtUtc)
             return Refuse("OBSERVER_TIME_REGRESSION");
         var next = state with { Sequence = observation.Sequence, LastObservation = observation };
-        if (Terminal(state.Phase))
-        {
-            if (state.Phase != OperationPhase.Completed ||
-                state.Acceptance != OperationAcceptance.NotEvaluated ||
-                observation.Kind is not (OperationEventKind.ValidationPassed or OperationEventKind.ValidationFailed))
-                return Refuse("TERMINAL_OUTCOME_IMMUTABLE");
-            next = next with {
-                Acceptance = observation.Kind == OperationEventKind.ValidationPassed
-                    ? OperationAcceptance.Accepted : OperationAcceptance.Rejected,
-                ValidationSha256 = observation.EvidenceSha256 };
-            return new(true, false, "VALIDATION_RECORDED", next);
-        }
+        if (Terminal(state.Phase)) return Refuse("TERMINAL_OUTCOME_IMMUTABLE");
         switch (observation.Kind)
         {
             case OperationEventKind.Started when state.Phase == OperationPhase.Admitted:
@@ -111,6 +108,39 @@ public static class OperationLifecycle
                 return Refuse("INVALID_PHASE_TRANSITION");
         }
         return new(true, false, "OBSERVATION_RECORDED", next);
+    }
+
+    // Acceptance is bound to the exact completed result, an independent
+    // validator admitted by the host, and the current attempt/epoch.
+    public static OperationTransition ValidateResult(OperationLifecycleState state,
+        OperationValidationObservation observation, OperationValidationAdmission admission)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(observation);
+        ArgumentNullException.ThrowIfNull(admission);
+        OperationTransition Refuse(string reason) => new(false, false, reason, state);
+        if (!admission.Allowed || admission.Binding != state.Binding ||
+            observation.Binding != state.Binding || admission.ExecutorActorId == Guid.Empty ||
+            admission.ValidatorActorId == Guid.Empty || admission.ExecutorActorId == admission.ValidatorActorId ||
+            observation.ValidatorActorId != admission.ValidatorActorId)
+            return Refuse("INDEPENDENT_VALIDATOR_ADMISSION_REQUIRED");
+        if (state.Phase != OperationPhase.Completed || state.ResultSha256 is null ||
+            !IsDigest(observation.ResultSha256) || !IsDigest(observation.EvidenceSha256) ||
+            state.ResultSha256 != observation.ResultSha256 || admission.ResultSha256 != observation.ResultSha256)
+            return Refuse("VALIDATOR_TARGET_MISMATCH");
+        if (observation.ObservedAtUtc.Offset != TimeSpan.Zero ||
+            observation.ObservedAtUtc < state.LastObservation!.ObservedAtUtc)
+            return Refuse("INVALID_VALIDATION_TIME");
+        if (state.LastValidation == observation && observation.Sequence == state.Sequence)
+            return new(false, true, "EXACT_VALIDATION_REPLAY", state);
+        if (state.Acceptance != OperationAcceptance.NotEvaluated)
+            return Refuse("VALIDATOR_DISPOSITION_IMMUTABLE");
+        if (state.Sequence == long.MaxValue || observation.Sequence != state.Sequence + 1)
+            return Refuse("SEQUENCE_GAP_OR_STALE");
+        return new(true, false, "VALIDATION_RECORDED", state with {
+            Sequence = observation.Sequence,
+            Acceptance = observation.Passed ? OperationAcceptance.Accepted : OperationAcceptance.Rejected,
+            ValidationSha256 = observation.EvidenceSha256, LastValidation = observation });
     }
 
     // Freshness is a derived observation, not progress or proof of success.

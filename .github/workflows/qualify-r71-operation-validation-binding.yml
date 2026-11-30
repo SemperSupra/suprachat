@@ -1,0 +1,27 @@
+name: Qualify R71 operation validation binding
+on:
+  pull_request:
+    paths:
+      - 'SupraChat/Core/OperationLifecycle.cs'
+      - 'SupraChat.OperationLifecycleTests/**'
+      - '.github/workflows/qualify-r71-operation-validation-binding.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Execute exact source contract
+        run: dotnet run --project SupraChat.OperationLifecycleTests/SupraChat.OperationLifecycleTests.csproj -c Release
