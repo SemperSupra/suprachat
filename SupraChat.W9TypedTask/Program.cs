@@ -109,9 +109,11 @@ if(args is ["produce",var dir])
     Require(store.ReadTypedFixtureSnapshot()!.Attempts.Single().Operation.Acceptance==OperationAcceptance.NotEvaluated,"completion not acceptance");
     return 0;
 }
-if((args.Length==2 && args[0]=="accept") || (args.Length==3 && args[0]=="accept-fault"))
+if((args.Length==2 && args[0]=="accept") || (args.Length==3 && args[0] is "accept-fault" or "accept-deny"))
 {
     var folder=args[^1];
+    if(args[0]=="accept-deny")
+        Require(args[1] is "missing" or "revoked" or "stale" or "self" or "digest" or "sequence","EXACT_NEGATIVE_REQUIRED");
     if(args[0]=="accept-fault")
     {
         Require(args[1] is "RECOVERY_BEFORE_COMMIT" or "RECOVERY_AFTER_COMMIT","EXACT_FAULT_REQUIRED");
@@ -124,14 +126,36 @@ if((args.Length==2 && args[0]=="accept") || (args.Length==3 && args[0]=="accept-
     var snap=store.ReadTypedFixtureSnapshot()!;
     var workspace=snap.Workspaces.Single().Workspace.WorkspaceId;
     var entry=snap.Attempts.Single();var runtime=entry.RuntimeBindingId!.Value;var op=entry.Operation;
-    var ledger=store.CreateTypedRecoveryFixtureLedger((cp,prior)=>Snapshot(cp,prior,op,workspace,runtime),Anchors);
+    W9DurableSessionStore.TypedValidationCommitAuthorization? hostDecision=null;
+    var ledger=store.CreateTypedRecoveryFixtureLedger((cp,prior)=>Snapshot(cp,prior,op,workspace,runtime),Anchors,()=>hostDecision);
     Require(op.Phase==OperationPhase.Completed && op.Acceptance==OperationAcceptance.NotEvaluated && op.ResultSha256==Digest(output),"exact recovered result");
     Require(Spawn("validator",output,proof)==0,"validator exit");
     var validator=Guid.NewGuid();
-    var v=OperationLifecycle.ValidateResult(op,new(op.Binding,op.Sequence+1,DateTimeOffset.UtcNow,validator,op.ResultSha256!,Digest(proof),true),
-        new(op.Binding,op.Binding.ExecutorActorId,validator,op.ResultSha256!,true));
+    // Independent fixture host observes the exact producer result and validator
+    // output, then issues an in-memory decision. A real authenticated host is
+    // a separate prerequisite; no restored checkpoint is itself authority.
+    var observedResult=Digest(output);
+    var observedProof=Digest(proof);
+    var observation=new OperationValidationObservation(op.Binding,op.Sequence+1,DateTimeOffset.UtcNow,validator,observedResult,observedProof,true);
+    var decision=new OperationValidationAdmission(op.Binding,op.Binding.ExecutorActorId,validator,observedResult,true);
+    var v=OperationLifecycle.ValidateResult(op,observation,decision);
     Require(v.Applied,"validator admission");op=v.State;
+    hostDecision=new(decision,observation.Sequence,observedProof);
+    if(args[0]=="accept-deny")
+    {
+        hostDecision=args[1] switch
+        {
+            "missing"=>null,
+            "revoked"=>hostDecision with { Admission=decision with { Allowed=false } },
+            "stale"=>hostDecision with { Admission=decision with { Binding=decision.Binding with { ControlEpoch=decision.Binding.ControlEpoch+1 } } },
+            "self"=>hostDecision with { Admission=decision with { ValidatorActorId=decision.ExecutorActorId } },
+            "digest"=>hostDecision with { EvidenceSha256=new string('0',64) },
+            "sequence"=>hostDecision with { Sequence=observation.Sequence+1 },
+            _=>throw new InvalidOperationException("UNKNOWN_NEGATIVE")
+        };
+    }
     Change(ledger,Session(ledger),"r75-task-accepted","accepted");
+    hostDecision=null;
     return 0;
 }
 if(args is ["inspect",var root])
@@ -217,6 +241,39 @@ if(args is ["crash-run",var crashTarget])
         schema="suprachat-r78-w9-crash-acceptance/v1",arms=outcomes,production_authority=false,automatic_replay=false,
         result="PASS",host_reboot="NOT_RUN"},new JsonSerializerOptions{WriteIndented=true}));
     Console.WriteLine("R78_W9_ACTUAL_CRASH_ACCEPTANCE_PASS");
+    return 0;
+}
+if(args is ["admission-run",var admissionTarget])
+{
+    var dest=Path.GetFullPath(admissionTarget);
+    Require(!Directory.Exists(dest),"OWNED_OUTPUT_MUST_BE_NEW");Directory.CreateDirectory(dest);
+    Require(Spawn("produce",dest)==0,"ACTUAL_PRODUCER_EXIT");
+    var db=Path.Combine(dest,"work.sqlite");
+    var productPath=Path.Combine(dest,"result.csv");
+    var originalRow=Row(db);var original=ObserveAcceptedState(dest);
+    var productHash=Digest(productPath);var productTime=File.GetLastWriteTimeUtc(productPath);
+    var negatives=new List<object>();
+    foreach(var testCase in new[]{"missing","revoked","stale","self","digest","sequence"})
+    {
+        var exit=Spawn("accept-deny",testCase,dest);
+        Require(exit==78,"EXPECTED_FAIL_STOP_"+testCase);
+        var recovered=ObserveAcceptedState(dest);
+        Require(Row(db)==originalRow && recovered==original,"DENIED_WRITE_MUTATED_"+testCase);
+        Require(Digest(productPath)==productHash && File.GetLastWriteTimeUtc(productPath)==productTime,"PRODUCER_REPLAY_"+testCase);
+        negatives.Add(new {test=testCase,exit_code=exit,unchanged=true,acceptance=recovered.Acceptance.ToString()});
+    }
+    Require(Spawn("accept",dest)==0,"FRESH_EXPLICIT_ACCEPTANCE");
+    var finalRow=Row(db);var accepted=ObserveAcceptedState(dest);
+    Require(finalRow.Revision==originalRow.Revision+1 && accepted.Binding==original.Binding &&
+            accepted.Acceptance==OperationAcceptance.Accepted && accepted.ValidationSha256==Digest(Path.Combine(dest,"validation.json")),"EXACT_ACCEPTANCE");
+    Require(Digest(productPath)==productHash && File.GetLastWriteTimeUtc(productPath)==productTime,"PRODUCER_OUTPUT_UNCHANGED");
+    Require(Spawn("inspect",dest)==0 && Row(db)==finalRow,"INERT_RESTORE");
+    File.WriteAllText(Path.Combine(dest,"admission-receipt.json"),JsonSerializer.Serialize(new {
+        schema="suprachat-r79-explicit-validation-admission/v1",result="PASS",negatives,
+        revision_before=originalRow.Revision,revision_final=finalRow.Revision,
+        result_sha256=productHash,validator_sha256=accepted.ValidationSha256,attempt_id=accepted.Binding.AttemptId,
+        fixture_host_decision=true,production_authority=false,automatic_replay=false},new JsonSerializerOptions{WriteIndented=true}));
+    Console.WriteLine("R79_EXPLICIT_VALIDATION_ADMISSION_PASS");
     return 0;
 }
 return 64;
