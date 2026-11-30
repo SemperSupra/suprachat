@@ -136,6 +136,21 @@ if ($fatalCount -eq 1) {
         }
     }
 }
+# Additive optional v3 fields, never equate the producer and observer errors.
+$producerComHResult = $null
+$producerComDepth = $null
+$producerComComponents = @()
+if ($fatalCount -eq 1 -and $fatalIndex -ge 2 -and $outerComponent -ne 'UNAVAILABLE' -and
+    $lines[$fatalIndex - 2] -cmatch ($stamp + 'fatal-com-evidence depth=([0-8]) hresult=([0-9A-F]{8}) components=([A-Z0-9_,]{1,512})$')) {
+    $depth = [int]$Matches[1]; $code = $Matches[2]; $frames = @($Matches[3] -split ',')
+    $isCom = ($depth -eq 0 -and $category -eq 'COM') -or
+             ($depth -gt 0 -and $innerKind -eq 'COM')
+    if ($isCom -and $frames.Count -le 16 -and @($frames | Where-Object { $_ -cnotin $components }).Count -eq 0) {
+        $producerComHResult = $code
+        $producerComDepth = $depth
+        $producerComComponents = $frames
+    }
+}
 $receipt = [ordered]@{
     schema = 'suprachat-redacted-uia-startup-observation/v3'
     evidence_class = 'PUBLIC_RUNNER_SYMPTOM_ONLY'
@@ -150,6 +165,9 @@ $receipt = [ordered]@{
     inner_throw_component_observed = $innerComponent
     inner_exception_category_observed = $innerKind
     inner_chain_truncated = $chainTruncated
+    producer_com_hresult_hex = $producerComHResult
+    producer_com_inner_depth = $producerComDepth
+    producer_com_frame_components = $producerComComponents
     stdout_present = [bool]$stdout.present
     stdout_nonempty = [bool]$stdout.nonempty
     stdout_oversized = [bool]$stdout.oversized

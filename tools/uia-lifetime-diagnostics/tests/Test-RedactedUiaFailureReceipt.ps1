@@ -121,6 +121,24 @@ try {
     $d = (& $tool -StartupLog $startup | ConvertFrom-Json)
     if ($d.outer_throw_component_observed -ne 'UNAVAILABLE' -or
         $d.last_pre_fatal_lifecycle_stage -ne 'UNAVAILABLE') { throw 'UNBOUND_COMPONENT_MARKER' }
+    foreach ($case in @(
+        @{ marker='fatal-com-evidence depth=0 hresult=8001010E components=DOTNET_RUNTIME,AVALONIA_WIN32,APP'; expected='8001010E' },
+        @{ marker='fatal-com-evidence depth=0 hresult=8001010E components=PRIVATE_FRAME'; expected=$null },
+        @{ marker='fatal-com-evidence depth=0 hresult=PRIVATE0 components=APP'; expected=$null },
+        @{ marker='fatal-com-evidence depth=1 hresult=8001010E components=APP'; expected=$null }
+    )) {
+        @(
+            ($ts + $case.marker),
+            ($ts + 'fatal-components outer=DOTNET_RUNTIME inner=NONE inner-kind=NONE truncated=NO'),
+            ($ts + 'fatal-startup-exception'),
+            ($ts + 'fatal-exception-kind=COM'),
+            ($ts + 'PRIVATE-RAW-TRACE')
+        ) | Set-Content -LiteralPath $startup -Encoding UTF8
+        $raw = & $tool -StartupLog $startup
+        $d = $raw | ConvertFrom-Json
+        if ($d.producer_com_hresult_hex -cne $case.expected -or $raw -match 'PRIVATE' -or
+            $d.root_cause -ne 'UNKNOWN' -or $d.failed_qualification_gate_waived) { throw 'PRODUCER_COM_EVIDENCE_CONTRACT' }
+    }
     Write-Output '{"schema":"suprachat-r55-uia-privacy-test/v3","result":"PASS","synthetic_only":true,"ui_automation_passed":false,"root_cause":"UNKNOWN"}'
 }
 finally {
