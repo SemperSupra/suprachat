@@ -70,6 +70,13 @@ def main():
         env = {"PATH":os.environ["PATH"], "HOME":home, "CODEX_HOME":str(Path(home)/"codex"),
                "XDG_CONFIG_HOME":str(Path(home)/"config"),"XDG_CACHE_HOME":str(Path(home)/"cache"),
                "NO_BROWSER":"1", "LANG":"C.UTF-8"}
+        # Codex v0.172.0 utils/home-dir/src/lib.rs explicitly rejects a
+        # configured CODEX_HOME if the directory does not already exist.
+        # The first two public trials used a missing path. Create only owned
+        # disposable directories; do not import any existing profile.
+        for variable in ("CODEX_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME"):
+            Path(env[variable]).mkdir(mode=0o700)
+        require(Path(env["CODEX_HOME"]).is_dir(), "OWNED_HOME_MISSING")
         # Separate native binary provenance from the ACP negotiation outcome.
         version = subprocess.run(["node",str(codex/"bin/codex.js"),"--version"],cwd=home,env=env,
                                  capture_output=True,timeout=15)
