@@ -33,6 +33,9 @@ public static class LocalDriftWatchTests
         public int Cancelled;
         public int CancellationStarted;
         public Task? CancellationCleanup;
+        public int BodyReads;
+        public int BodyCancelled;
+        public TaskCompletionSource BodyRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Churn;
         public int Calls => Requests.Count;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -41,6 +44,7 @@ public static class LocalDriftWatchTests
             if (request.Method != HttpMethod.Get || request.Content is not null || request.Headers.Authorization is not null || request.Headers.Contains("Cookie"))
                 throw new InvalidOperationException("Synthetic transport received credentials, a body, or a non-GET request.");
             Requests.Enqueue(source.SourceUri);
+            if (Mode == "hold-body") return new(HttpStatusCode.OK) { Content = new StreamContent(new GatedCancellationStream(this)) };
             if (Mode == "hold")
             {
                 try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
@@ -85,6 +89,26 @@ public static class LocalDriftWatchTests
         }
     }
 
+    // Hold the *body read*, not SendAsync: the production sensor's WaitAsync can
+    // settle a cancelled header request before the underlying handler cleanup.
+    private sealed class GatedCancellationStream(Responses owner) : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref owner.BodyReads);
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Increment(ref owner.BodyCancelled);
+                await owner.BodyRelease.Task;
+                throw;
+            }
+            return 0;
+        }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    }
+
     private sealed class UnmeasuredContent(byte[] bytes) : HttpContent
     {
         protected override bool TryComputeLength(out long length) { length = 0; return false; }
@@ -126,6 +150,7 @@ public static class LocalDriftWatchTests
         await EvidenceAndBoundsAsync();
         await ReceiptIntegrityAsync();
         CheckCommitCancellationFence();
+        await RecoveredSettingsCannotReviveCancelledCohortAsync();
         await LoopAndPauseAsync();
         await CrossProcessLeaseAsync();
         Console.WriteLine($"Local Drift Watch: {_checks} synthetic assertions passed; no public HTTP, model, account, upgrade, or hosted task invoked.");
@@ -398,6 +423,55 @@ public static class LocalDriftWatchTests
             "a valid noncancelled check may still commit bounded evidence");
         Check(LocalDriftWatchService.CommitBlockReason(true, false, false, false, true) is null,
             "a prior storage fault must not prevent explicit noncancelled recovery");
+    }
+
+    private static async Task RecoveredSettingsCannotReviveCancelledCohortAsync()
+    {
+        using var directory = new StateDirectory();
+        var responses = new Responses();
+        await using var service = new LocalDriftWatchService(directory.Path, responses, new Clock());
+        await service.UpdateSettingsAsync(enabled: true);
+        var prior = await service.CheckNowAsync();
+        Check(prior.CommittedCheckId is not null && prior.LatestReceipt?.Complete == true,
+            "recovery fixture needs an actual historical receipt");
+        string settingsPath = System.IO.Path.Combine(directory.Path, "settings.json");
+        string replacement = System.IO.Path.Combine(directory.Path, "fixture-settings.tmp");
+        byte[] original = await File.ReadAllBytesAsync(settingsPath);
+        async Task ReplaceSettings(byte[] bytes)
+        {
+            await File.WriteAllBytesAsync(replacement, bytes);
+            File.Move(replacement, settingsPath, overwrite: true);
+        }
+        responses.Mode = "hold-body";
+        int expected = LocalDriftWatchService.DescribeContract().Sources.Count;
+        using var caller = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var pending = service.CheckNowAsync(caller.Token);
+        try
+        {
+            await Until(() => Task.FromResult(Volatile.Read(ref responses.BodyReads) == expected),
+                "all synthetic body reads must be held before corrupting settings");
+            await ReplaceSettings(Encoding.UTF8.GetBytes("{invalid-fixture-settings}"));
+            await Until(() => Task.FromResult(Volatile.Read(ref responses.BodyCancelled) == expected),
+                "monitor must actually cancel all held body reads");
+            Check(!caller.IsCancellationRequested && !pending.IsCompleted,
+                "cohort must be monitor-cancelled but held before final settings read");
+            await ReplaceSettings(original);
+            Check((await service.ReadStatusAsync()).Settings.Enabled,
+                "the original valid settings and unchanged pause epoch must be restored before releasing body reads");
+        }
+        finally
+        {
+            responses.BodyRelease.TrySetResult();
+        }
+        var refused = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(refused.CheckDisposition == "CANCELLED" && refused.CommittedCheckId is null &&
+            refused.LatestReceipt?.CheckId == prior.CommittedCheckId,
+            "monitor-cancelled cohort must not refresh evidence after same-epoch settings recovery");
+        responses.Mode = "match";
+        var recovery = await service.CheckNowAsync();
+        Check(recovery.CheckDisposition == "COMPLETED" && recovery.CommittedCheckId is not null &&
+            recovery.CommittedCheckId != prior.CommittedCheckId && recovery.LatestReceipt?.Complete == true,
+            "a fresh explicit noncancelled check must remain possible");
     }
 
     private static async Task LoopAndPauseAsync()
