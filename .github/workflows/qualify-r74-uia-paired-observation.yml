@@ -1,0 +1,41 @@
+name: R74 paired native UIA lifetime diagnostic
+on:
+  pull_request:
+    paths:
+      - 'tools/r74/uia-paired-observation/paired.py'
+      - '.github/workflows/qualify-r74-uia-paired-observation.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7f07e26dfb89fde3c95583ac58780feaabec3d06
+          path: probe-source
+          persist-credentials: false
+      - name: Fetch and verify pinned public positive-control artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'BYTE_REDIRECTION_UNAVAILABLE' }
+          $zip=Join-Path $env:RUNNER_TEMP 'r74-uia-pinned.zip'
+          gh api 'repos/SemperSupra/suprachat/actions/artifacts/15350585044/zip' > $zip
+          if ($LASTEXITCODE -ne 0) { throw 'PUBLIC_ARTIFACT_FETCH_FAILED' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'b9fde75c994acb1642155f1587bd0f6fe1b20ab2661811d653aa4c688e0824d1') { throw 'PUBLIC_ARTIFACT_DIGEST_MISMATCH' }
+          $out=Join-Path $PWD 'probe-source/out/win-x64'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $out
+      - name: Execute one paired idle and unchanged traversal observation
+        shell: pwsh
+        run: |
+          python tools/r74/uia-paired-observation/paired.py probe-source (Join-Path $env:RUNNER_TEMP 'r74-uia-pinned.zip')
+          if ($LASTEXITCODE -ne 0) { throw 'R74_PAIRED_DIAGNOSTIC_FAILED_OR_INCOMPLETE' }
