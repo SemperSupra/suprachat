@@ -131,7 +131,35 @@ internal static class WorkspaceAgentChecks
         await Until(() => session.Snapshot.Phase == "completed", "Completion before start response was lost.");
         Check(session.Snapshot.Messages.Any(x => x.Text == "early completed"), "Early streamed message was lost.");
         await session.SendAsync(session.BindingEpoch, "bounded");
-        await Until(() => session.Snapshot.Phase == "completed", "Bounded output fixture did not complete.");
+        // Preserve the existing completion deadline and all memory/overflow assertions.
+        // A transport or monitor fault is evidence, not a reason to wait for a generic timeout.
+        var boundedStart = Stopwatch.StartNew();
+        try
+        {
+            await Until(() => session.Snapshot.Phase is "completed" or "faulted", "Bounded output fixture did not complete.");
+            Check(session.Snapshot.Phase == "completed", "Bounded output fixture faulted before completion.");
+        }
+        catch (InvalidOperationException)
+        {
+            var s = session.Snapshot;
+            var health = s.ProtocolHealth;
+            var phase = s.Phase switch
+            {
+                "running" => "RUNNING", "faulted" => "FAULTED", "completed" => "COMPLETED",
+                "waiting" => "WAITING", "ready" => "READY", _ => "OTHER"
+            };
+            // Fixed vocabulary only: never emit transcript, server strings, paths or request data.
+            var failure = health?.FailureCode switch
+            {
+                "CODEX_SUBSCRIBER_OVERFLOW" => "SUBSCRIBER_OVERFLOW",
+                "CODEX_TRANSPORT_CLOSED" => "TRANSPORT_CLOSED",
+                "CODEX_INVALID_JSON" => "INVALID_JSON",
+                "CODEX_FRAME_TOO_LARGE" => "FRAME_TOO_LARGE",
+                null => "NONE", _ => "OTHER"
+            };
+            Console.WriteLine($"Bounded agent fixture failure: phase={phase}; transport={failure}; connected={s.Connected}; active={s.HasActiveTurn}; observed={s.ObservedEventCount}; trimmed={s.TrimmedMessageCharacters}; legacyDropped={health?.LegacyEventsDropped ?? -1}; elapsedMs={boundedStart.ElapsedMilliseconds}");
+            throw;
+        }
         Check(session.Snapshot.Messages.Sum(x => x.Text.Length) <= WorkspaceAgentSession.MaximumTranscriptCharacters &&
             session.Snapshot.Messages.All(x => x.Text.Length <= WorkspaceAgentSession.MaximumMessageCharacters) &&
             session.Snapshot.Activity.Count <= WorkspaceAgentSession.MaximumActivities && session.Snapshot.TrimmedMessageCharacters > 0,
