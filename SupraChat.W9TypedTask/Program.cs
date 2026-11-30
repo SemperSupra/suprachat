@@ -51,11 +51,11 @@ static RecoveryMetadataSnapshot Snapshot(SessionLedgerCheckpoint cp,RecoveryMeta
 
 Environment.SetEnvironmentVariable("SUPRACHAT_W9_DISPOSABLE_ONLY","yes");
 Environment.SetEnvironmentVariable("SUPRACHAT_W9_RDTE_FAULTS",null);
-if(args is ["worker",var output])
+if(args is ["worker",var workerOutput])
 {
     // Actual deterministic task: generate a tabulated sequence, independent
     // validator later recomputes it without trusting the producer.
-    using var f=new StreamWriter(new FileStream(output,FileMode.CreateNew),new UTF8Encoding(false));
+    using var f=new StreamWriter(new FileStream(workerOutput,FileMode.CreateNew),new UTF8Encoding(false));
     f.NewLine="\n";f.WriteLine("n,cube");
     for(int n=1;n<=128;n++)f.WriteLine($"{n},{n*n*n}");
     return 0;
