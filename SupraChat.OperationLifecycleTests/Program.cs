@@ -1,10 +1,12 @@
 using SupraChat.Core;
+using System.Text.Json;
 
 static void Require(bool value, string label)
 {
     if (!value) throw new Exception(label);
 }
-var b = new OperationBinding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 5);
+var actor = Guid.NewGuid();
+var b = new OperationBinding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 5, actor);
 var start = DateTimeOffset.UnixEpoch;
 var state = OperationLifecycle.Initial(b);
 OperationObservation E(long seq, OperationEventKind kind, string? digest=null) =>
@@ -14,6 +16,7 @@ void Apply(OperationObservation evt)
     var result = OperationLifecycle.Apply(state, evt, b);
     Require(result.Applied, result.Status);
     state = result.State;
+    Require(OperationLifecycle.IsValidState(state),"valid applied state");
 }
 void Refuse(OperationObservation evt, string expected, OperationBinding? admission=null)
 {
@@ -30,6 +33,7 @@ Apply(E(1,OperationEventKind.Started));
 Require(OperationLifecycle.Apply(state,E(1,OperationEventKind.Started),b).Replay,"replay");
 Refuse(E(1,OperationEventKind.Heartbeat),"SEQUENCE_CONFLICT");
 Refuse(E(2,OperationEventKind.Checkpoint,"bad"),"INVALID_EVIDENCE_REFERENCE");
+Refuse(E(2,OperationEventKind.Checkpoint,new string('A',64)),"INVALID_EVIDENCE_REFERENCE");
 Apply(E(2,OperationEventKind.Checkpoint,digest));
 Apply(E(3,OperationEventKind.Waiting));
 Apply(E(4,OperationEventKind.CancelRequested));
@@ -43,7 +47,6 @@ Refuse(E(6,OperationEventKind.ValidationPassed,digest),"SEPARATE_VALIDATOR_ADMIS
 Apply(E(6,OperationEventKind.Completed,digest));
 Require(state.Acceptance==OperationAcceptance.NotEvaluated && state.ResultSha256==digest,"completion not acceptance");
 var validator = Guid.NewGuid();
-var actor = Guid.NewGuid();
 var admission = new OperationValidationAdmission(b,actor,validator,digest,true);
 var evidence = new OperationValidationObservation(b,7,start.AddSeconds(7),validator,digest,new string('b',64),true);
 void BadValidation(OperationValidationObservation evt, OperationValidationAdmission grant,string expected)
@@ -53,6 +56,8 @@ void BadValidation(OperationValidationObservation evt, OperationValidationAdmiss
 }
 BadValidation(evidence,admission with {Allowed=false},"INDEPENDENT_VALIDATOR_ADMISSION_REQUIRED");
 BadValidation(evidence,admission with {ExecutorActorId=validator},"INDEPENDENT_VALIDATOR_ADMISSION_REQUIRED");
+BadValidation(evidence,admission with {ExecutorActorId=Guid.NewGuid()},"RECORDED_PRODUCER_MISMATCH");
+BadValidation(evidence with {ValidatorActorId=actor},admission with {ExecutorActorId=Guid.NewGuid(),ValidatorActorId=actor},"RECORDED_PRODUCER_MISMATCH");
 BadValidation(evidence with {ValidatorActorId=actor},admission,"INDEPENDENT_VALIDATOR_ADMISSION_REQUIRED");
 BadValidation(evidence with {Binding=b with {AttemptId=Guid.NewGuid()}},admission,"INDEPENDENT_VALIDATOR_ADMISSION_REQUIRED");
 BadValidation(evidence,admission with {Binding=b with {ControlEpoch=6}},"INDEPENDENT_VALIDATOR_ADMISSION_REQUIRED");
@@ -60,10 +65,35 @@ BadValidation(evidence with {ResultSha256=new string('c',64)},admission,"VALIDAT
 BadValidation(evidence,admission with {ResultSha256=new string('c',64)},"VALIDATOR_TARGET_MISMATCH");
 BadValidation(evidence with {Sequence=8},admission,"SEQUENCE_GAP_OR_STALE");
 Refuse(E(7,OperationEventKind.ValidationPassed,digest),"SEPARATE_VALIDATOR_ADMISSION_REQUIRED");
+var completedState=state;
 var v=OperationLifecycle.ValidateResult(state,evidence,admission);
 Require(v.Applied,"validator applied"); state=v.State;
 Require(state.Acceptance==OperationAcceptance.Accepted && state.ValidationSha256!=state.ResultSha256,"validator receipt");
 Require(OperationLifecycle.ValidateResult(state,evidence,admission).Replay,"validation replay");
+var restored=JsonSerializer.Deserialize<OperationLifecycleState>(JsonSerializer.Serialize(state))!;
+Require(OperationLifecycle.IsValidState(restored),"restored acceptance valid");
+Require(OperationLifecycle.ValidateResult(restored,evidence,admission).Replay,"exact restored replay");
+var rejected=OperationLifecycle.ValidateResult(completedState,evidence with {Passed=false},admission);
+Require(rejected.Applied && rejected.State.Acceptance==OperationAcceptance.Rejected,"validator rejection");
+Require(OperationLifecycle.IsValidState(rejected.State),"rejected state valid");
+Require(OperationLifecycle.ValidateResult(rejected.State,evidence with {Passed=false},admission).Replay,"rejected replay");
+foreach(var bad in new[]{
+    completedState with {LastObservation=null},
+    completedState with {ResultSha256=new string('A',64)},
+    completedState with {LastObservation=completedState.LastObservation! with {Binding=b with {ControlEpoch=6}}},
+    completedState with {Sequence=99},
+    completedState with {Acceptance=OperationAcceptance.Accepted},
+    restored with {ValidationSha256=null},
+    restored with {LastValidation=restored.LastValidation! with {ValidatorActorId=actor}},
+    restored with {LastValidation=restored.LastValidation! with {Passed=false}},
+    restored with {Binding=b with {ExecutorActorId=Guid.Empty}}
+})
+{
+    Require(!OperationLifecycle.IsValidState(bad),"malformed restore accepted");
+    Require(OperationLifecycle.ValidateResult(bad,evidence,admission).Status=="INVALID_RESTORED_OPERATION_STATE","restore refused");
+    Require(OperationLifecycle.Apply(bad,E(8,OperationEventKind.Failed),b).Status=="INVALID_RESTORED_OPERATION_STATE","restore effect refused");
+    Require(OperationLifecycle.Liveness(bad,b.ObserverIncarnation,start.AddDays(1),TimeSpan.FromSeconds(5))==OperationLiveness.Unknown,"invalid state not terminal");
+}
 BadValidation(evidence with {Passed=false},admission,"VALIDATOR_DISPOSITION_IMMUTABLE");
 Refuse(E(8,OperationEventKind.Failed),"TERMINAL_OUTCOME_IMMUTABLE");
 Refuse(E(8,OperationEventKind.ValidationFailed,digest),"SEPARATE_VALIDATOR_ADMISSION_REQUIRED");
