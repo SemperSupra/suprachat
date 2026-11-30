@@ -50,6 +50,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
+            Log(StartupLifecycleObservation.DescribeComFailure(ex));
             Log(StartupLifecycleObservation.DescribeException(ex));
             Log("fatal-startup-exception");
             Log(StartupLifecycleObservation.DescribeOuterExceptionKind(ex));
