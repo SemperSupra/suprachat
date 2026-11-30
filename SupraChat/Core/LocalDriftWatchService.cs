@@ -174,8 +174,11 @@ public sealed class LocalDriftWatchService : IAsyncDisposable
             // Read again before the atomic commit fence; a fast Pause/Start cannot produce a successful receipt.
             var (currentSettings, valid) = await _store.ReadSettingsAsync(CancellationToken.None).ConfigureAwait(false);
             bool fenced = !valid || currentSettings.PauseEpoch != pauseEpoch || automatic && !currentSettings.Enabled;
-            disposition = !valid ? "STATE_INVALID" : fenced ? "PAUSED_DURING_CHECK" : "CANCELLED";
-            if (!fenced && !linked.IsCancellationRequested)
+            // A recovered final settings read cannot revive a cohort already cancelled by its monitor.
+            string? blockReason = CommitBlockReason(valid, fenced, linked.IsCancellationRequested,
+                request.IsCancellationRequested, _storageFault);
+            disposition = blockReason ?? "CANCELLED";
+            if (blockReason is null)
             {
                 string fingerprint = Fingerprint(observations);
                 bool complete = observations.All(value => value.Complete);
@@ -211,6 +214,16 @@ public sealed class LocalDriftWatchService : IAsyncDisposable
         var result = await ReadStatusCoreAsync(CancellationToken.None).ConfigureAwait(false);
         Publish(result);
         return result with { CheckDisposition = disposition, CommittedCheckId = committed };
+    }
+
+    internal static string? CommitBlockReason(bool settingsValid, bool fenced, bool callerCancelled,
+        bool requestCancelled, bool storageFault)
+    {
+        if (!settingsValid) return "STATE_INVALID";
+        if (fenced) return "PAUSED_DURING_CHECK";
+        if (callerCancelled) return "CANCELLED";
+        if (requestCancelled) return storageFault ? "STORAGE_FAILURE" : "CANCELLED";
+        return null; // Explicit noncancelled recovery after an earlier storage fault remains possible.
     }
 
     private async Task ObservePauseAsync(Guid epoch, bool automatic, CancellationTokenSource request, CancellationToken stop)
