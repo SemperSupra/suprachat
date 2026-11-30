@@ -1,0 +1,37 @@
+name: Qualify R75 actual typed W9 task
+on:
+  pull_request:
+    paths:
+      - 'SupraChat.Automation/W9DurableSessionStore.cs'
+      - 'SupraChat.W9TypedTask/**'
+      - '.github/workflows/qualify-r75-typed-w9-task.yml'
+permissions:
+  contents: read
+jobs:
+  task:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Execute real task and independent acceptance in separate restarted hosts
+        run: dotnet run --project SupraChat.W9TypedTask/SupraChat.W9TypedTask.csproj -c Release -- run r75-output
+      - name: Publish actual task product and fixed receipt (no database)
+        uses: actions/upload-artifact@v4
+        with:
+          name: r75-typed-w9-task-${{ matrix.os }}
+          path: |
+            r75-output/result.csv
+            r75-output/validation.json
+            r75-output/receipt.json
+          if-no-files-found: error
+          retention-days: 14
