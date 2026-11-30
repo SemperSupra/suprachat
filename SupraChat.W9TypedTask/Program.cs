@@ -173,17 +173,17 @@ if(args is ["crash-run",var crashTarget])
     foreach(var (name,fault,expectedExit) in new[]{
         ("before","RECOVERY_BEFORE_COMMIT",88),("after","RECOVERY_AFTER_COMMIT",89)})
     {
-        var dir=Path.Combine(dest,name);Directory.CreateDirectory(dir);
-        Require(Spawn("produce",dir)==0,"PRODUCER_HOST_EXIT");
-        var db=Path.Combine(dir,"work.sqlite");var result=Path.Combine(dir,"result.csv");
+        var armDir=Path.Combine(dest,name);Directory.CreateDirectory(armDir);
+        Require(Spawn("produce",armDir)==0,"PRODUCER_HOST_EXIT");
+        var db=Path.Combine(armDir,"work.sqlite");var result=Path.Combine(armDir,"result.csv");
         var before=Row(db);
-        var original=ObserveAcceptedState(dir);
+        var original=ObserveAcceptedState(armDir);
         Require(original.Acceptance==OperationAcceptance.NotEvaluated && Row(db)==before,"BEFORE_FAULT_COMPLETION_ONLY");
         var originalDigest=Digest(result);var originalTime=File.GetLastWriteTimeUtc(result);
-        var exit=Spawn("accept-fault",fault,dir);
+        var exit=Spawn("accept-fault",fault,armDir);
         Require(exit==expectedExit,"EXACT_FAIL_STOP_EXIT");
         var observed=Row(db);
-        var restored=ObserveAcceptedState(dir);
+        var restored=ObserveAcceptedState(armDir);
         Require(restored.Binding==original.Binding && restored.ResultSha256==original.ResultSha256,"SAME_ATTEMPT_AND_PRODUCT");
         Require(Row(db)==observed,"READBACK_IS_INERT");
         if(name=="before")
@@ -191,7 +191,7 @@ if(args is ["crash-run",var crashTarget])
             Require(observed==before && restored.Acceptance==OperationAcceptance.NotEvaluated,"ROLLBACK_OBSERVED");
             // Explicit read-only validation retry only after exact durable rollback
             // is observed. Never re-execute the producer or guess at ambiguous state.
-            Require(Spawn("accept",dir)==0,"EXPLICIT_POST_ROLLBACK_VALIDATION");
+            Require(Spawn("accept",armDir)==0,"EXPLICIT_POST_ROLLBACK_VALIDATION");
         }
         else
         {
@@ -201,12 +201,12 @@ if(args is ["crash-run",var crashTarget])
             // or producer replay.
         }
         var final=Row(db);
-        var accepted=ObserveAcceptedState(dir);
+        var accepted=ObserveAcceptedState(armDir);
         Require(final.Revision==before.Revision+1 && accepted.Binding==original.Binding &&
                 accepted.Acceptance==OperationAcceptance.Accepted,"EXACT_ONE_ACCEPTANCE_COMMIT");
-        Require(accepted.ValidationSha256==Digest(Path.Combine(dir,"validation.json")),"INDEPENDENT_VALIDATOR_RECEIPT");
+        Require(accepted.ValidationSha256==Digest(Path.Combine(armDir,"validation.json")),"INDEPENDENT_VALIDATOR_RECEIPT");
         Require(Digest(result)==originalDigest && File.GetLastWriteTimeUtc(result)==originalTime,"PRODUCER_OUTPUT_UNCHANGED");
-        Require(Spawn("inspect",dir)==0 && Row(db)==final,"INSPECTION_NO_WRITE");
+        Require(Spawn("inspect",armDir)==0 && Row(db)==final,"INSPECTION_NO_WRITE");
         outcomes.Add(new {arm=name,fault,exit_code=exit,revision_before=before.Revision,revision_after_fault=observed.Revision,
             revision_final=final.Revision,durable_outcome_after_fault=restored.Acceptance.ToString(),
             task_id=accepted.Binding.TaskId,operation_id=accepted.Binding.OperationId,attempt_id=accepted.Binding.AttemptId,
