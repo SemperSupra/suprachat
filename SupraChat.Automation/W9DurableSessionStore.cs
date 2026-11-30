@@ -18,6 +18,8 @@ public sealed class W9DurableSessionStore : IDisposable
     private readonly FileStream _ownerLock;
     private readonly SqliteConnection _db;
     private readonly string? _testFault;
+    private bool _migrationSealed;
+    internal const string RecoveryStoreSchema = "suprachat-w9-w6-recovery-envelope/v2";
 
     public W9DurableSessionStore(string absolutePath)
     {
@@ -78,6 +80,7 @@ public sealed class W9DurableSessionStore : IDisposable
 
     public SessionLedgerCheckpoint? Load()
     {
+        if (_migrationSealed) throw new InvalidOperationException("MIGRATED_STORE_REQUIRES_NEW_HOST");
         using var cmd = Command(
             "SELECT schema_id, revision, sha256, json FROM checkpoint WHERE slot=1");
         using var record = cmd.ExecuteReader();
@@ -102,6 +105,7 @@ public sealed class W9DurableSessionStore : IDisposable
     /// </summary>
     public void Save(SessionLedgerCheckpoint checkpoint)
     {
+        if (_migrationSealed) throw new InvalidOperationException("MIGRATED_STORE_REQUIRES_NEW_HOST");
         try
         {
             var content = JsonSerializer.Serialize(checkpoint);
@@ -135,6 +139,64 @@ public sealed class W9DurableSessionStore : IDisposable
             Environment.Exit(78);
             throw;
         }
+    }
+
+    // R71 disposable-only migration primitive: use the SAME exclusive owner
+    // lock and checkpoint row, never a competing recovery database.
+    // No product caller yet. Legacy host intentionally cannot open v2.
+    internal void MigrateRecoveryEnvelope(long expectedRevision, string expectedDigest)
+    {
+        if (Environment.GetEnvironmentVariable("SUPRACHAT_W9_DISPOSABLE_ONLY") != "yes")
+            throw new InvalidOperationException("DISPOSABLE_MIGRATION_ONLY");
+        if (_migrationSealed) throw new InvalidOperationException("MIGRATED_STORE_REQUIRES_NEW_HOST");
+        if (expectedRevision < 1 || expectedRevision == long.MaxValue ||
+            expectedDigest is not { Length: 64 } || !expectedDigest.All(char.IsAsciiHexDigit))
+            throw new ArgumentException("INVALID_MIGRATION_EXPECTATION");
+        using var tx = _db.BeginTransaction(deferred: false);
+        string original;
+        using (var read = Command("SELECT schema_id,revision,sha256,json FROM checkpoint WHERE slot=1",tx))
+        using (var row = read.ExecuteReader())
+        {
+            if (!row.Read() || row.GetString(0)!=StoreSchema || row.GetInt64(1)!=expectedRevision ||
+                row.GetString(2)!=expectedDigest)
+                throw new InvalidDataException("MIGRATION_EXPECTATION_MISMATCH");
+            original = row.GetString(3);
+        }
+        if (Encoding.UTF8.GetByteCount(original)>2_000_000 ||
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(original)))!=expectedDigest)
+            throw new InvalidDataException("MIGRATION_DIGEST_MISMATCH");
+        var legacy=JsonSerializer.Deserialize<SessionLedgerCheckpoint>(original)
+            ?? throw new InvalidDataException("MIGRATION_EMPTY_LEGACY");
+        // Reuse the authoritative ledger's existing validation, including v2
+        // cancellation stages. Do not reinterpret or recreate first outcomes.
+        _ = new SharedSessionLedger(legacy);
+        var envelope=JsonSerializer.Serialize(new {
+            schema=RecoveryStoreSchema, legacy_schema=StoreSchema,
+            legacy_sha256=expectedDigest, legacy_json=original,
+            workspaces=Array.Empty<object>(), operations=Array.Empty<object>(),
+            runtime_admitted=false
+        });
+        if (Encoding.UTF8.GetByteCount(envelope)>4_000_000)
+            throw new InvalidDataException("MIGRATION_CAPACITY");
+        var digest=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(envelope)));
+        using(var put=Command(@"UPDATE checkpoint SET schema_id=$new,revision=revision+1,sha256=$sha,json=$json
+            WHERE slot=1 AND schema_id=$old AND revision=$revision AND sha256=$expected",tx))
+        {
+            put.Parameters.AddWithValue("$new",RecoveryStoreSchema);
+            put.Parameters.AddWithValue("$old",StoreSchema);
+            put.Parameters.AddWithValue("$sha",digest);
+            put.Parameters.AddWithValue("$json",envelope);
+            put.Parameters.AddWithValue("$revision",expectedRevision);
+            put.Parameters.AddWithValue("$expected",expectedDigest);
+            if (put.ExecuteNonQuery()!=1) throw new InvalidDataException("MIGRATION_CAS_FAILED");
+        }
+        if (_testFault=="MIGRATION_BEFORE_COMMIT") Environment.Exit(88);
+        // Once a commit is attempted this instance may never write v1 again.
+        // On uncertainty fail-stop; never ack an ambiguous migration.
+        _migrationSealed=true;
+        try { tx.Commit(); }
+        catch { Environment.Exit(78); throw; }
+        if (_testFault=="MIGRATION_AFTER_COMMIT") Environment.Exit(89);
     }
 
     private string Scalar(string sql) =>
