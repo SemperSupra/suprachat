@@ -1,0 +1,25 @@
+name: Qualify R68 ACP v1 donor initialization
+on:
+  pull_request:
+    paths:
+      - 'tools/r68/acp-donor/**'
+      - '.github/workflows/qualify-r68-acp-donor.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install pinned public donor in disposable directory and negotiate ACP
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          mkdir -p "$RUNNER_TEMP/suprachat-acp-donor"
+          cd "$RUNNER_TEMP/suprachat-acp-donor"
+          npm install --ignore-scripts --no-audit --no-fund --save-exact @agentclientprotocol/codex-acp@2.12.1 @openai/codex@0.172.0
+          python3 "$GITHUB_WORKSPACE/tools/r68/acp-donor/probe.py"
