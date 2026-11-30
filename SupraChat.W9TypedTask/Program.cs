@@ -85,10 +85,13 @@ if(args is ["validator",var input,var receipt])
     File.WriteAllText(receipt,JsonSerializer.Serialize(new{schema="suprachat-r75-task-validator/v1",result_sha256=Digest(input),rows=128,accepted=true}));
     return 0;
 }
-if(args is ["produce",var dir])
+if((args.Length==2 && args[0]=="produce") || (args.Length==3 && args[0]=="produce-deny"))
 {
-    var db=Path.Combine(dir,"work.sqlite");
-    var output=Path.Combine(dir,"result.csv");
+    var producerDir=args[^1];
+    var deny=args[0]=="produce-deny"?args[1]:null;
+    Require(deny is null or "missing" or "revoked" or "actor" or "epoch" or "sequence" or "digest","EXACT_PRODUCER_DENIAL_REQUIRED");
+    var db=Path.Combine(producerDir,"work.sqlite");
+    var output=Path.Combine(producerDir,"result.csv");
     Require(!File.Exists(db)&&!File.Exists(output),"REFUSE_REPLAY_EXISTING_TASK");
     using(var legacy=new W9DurableSessionStore(db))
     {
@@ -99,13 +102,59 @@ if(args is ["produce",var dir])
     var bind=Row(db);
     using var store=W9DurableSessionStore.OpenTypedRecoveryFixture(db,bind.Revision,bind.Digest);
     OperationLifecycleState? op=null;var workspace=Guid.NewGuid();var runtime=Guid.NewGuid();
-    var ledger=store.CreateTypedRecoveryFixtureLedger((cp,prior)=>Snapshot(cp,prior,op!,workspace,runtime),Anchors);
+    W9DurableSessionStore.TypedProducerCommitAuthorization? hostProducerDecision=null;
+    var ledger=store.CreateTypedRecoveryFixtureLedger((cp,prior)=>Snapshot(cp,prior,op!,workspace,runtime),Anchors,
+        producerAuthorization:()=>hostProducerDecision);
     var session=Session(ledger);
-    op=OperationLifecycle.Initial(new(Guid.ParseExact(session,"N"),Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),0,Guid.NewGuid()));
+    var binding=new OperationBinding(Guid.ParseExact(session,"N"),Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),0,Guid.NewGuid());
+    op=OperationLifecycle.Initial(binding);
+    // Fixture host chooses a bounded binding separately from the proposed
+    // checkpoint; this is not authenticated OS identity or runtime authority.
+    hostProducerDecision=new(binding,null,true);
+    void RecordBeforeDeniedCommit(string phase)
+    {
+        var row=Row(db);
+        File.WriteAllText(Path.Combine(producerDir,"deny-before.json"),JsonSerializer.Serialize(new
+        {revision=row.Revision,digest=row.Digest,phase,output_exists=File.Exists(output),
+            result_sha256=File.Exists(output)?Digest(output):null}));
+    }
+    if(deny is "missing" or "revoked" or "actor" or "epoch")
+    {
+        RecordBeforeDeniedCommit("initial");
+        hostProducerDecision=deny switch
+        {
+            "missing"=>null,
+            "revoked"=>hostProducerDecision with {Allowed=false},
+            "actor"=>hostProducerDecision with {Binding=binding with {ExecutorActorId=Guid.NewGuid()}},
+            "epoch"=>hostProducerDecision with {Binding=binding with {ControlEpoch=binding.ControlEpoch+1}},
+            _=>throw new InvalidOperationException("UNKNOWN_INITIAL_NEGATIVE")
+        };
+    }
     Change(ledger,session,"r75-task-admitted","admitted");
-    op=Advance(op,OperationEventKind.Started);Change(ledger,session,"r75-task-started","running");
+    Require(deny is null or "sequence" or "digest","INITIAL_DENIAL_ESCAPED");
+    hostProducerDecision=null;
+    var started=new OperationObservation(binding,op.Sequence+1,OperationEventKind.Started,DateTimeOffset.UtcNow);
+    var startTransition=OperationLifecycle.Apply(op,started,binding);
+    Require(startTransition.Applied,"START_REFUSED");
+    op=startTransition.State;
+    hostProducerDecision=new(binding,started,true);
+    Change(ledger,session,"r75-task-started","running");
+    hostProducerDecision=null;
     Require(Spawn("worker",output)==0,"worker exit");
-    op=Advance(op,OperationEventKind.Completed,Digest(output));Change(ledger,session,"r75-task-completed","completed");
+    var completed=new OperationObservation(binding,op.Sequence+1,OperationEventKind.Completed,DateTimeOffset.UtcNow,Digest(output));
+    var completionTransition=OperationLifecycle.Apply(op,completed,binding);
+    Require(completionTransition.Applied,"COMPLETION_REFUSED");
+    op=completionTransition.State;
+    hostProducerDecision=new(binding,completed,true);
+    if(deny is "sequence" or "digest")
+    {
+        RecordBeforeDeniedCommit("completed");
+        hostProducerDecision=hostProducerDecision with {Observation=deny=="sequence"?
+            completed with {Sequence=completed.Sequence+1}:completed with {EvidenceSha256=new string('0',64)}};
+    }
+    Change(ledger,session,"r75-task-completed","completed");
+    Require(deny is null,"COMPLETION_DENIAL_ESCAPED");
+    hostProducerDecision=null;
     Require(store.ReadTypedFixtureSnapshot()!.Attempts.Single().Operation.Acceptance==OperationAcceptance.NotEvaluated,"completion not acceptance");
     return 0;
 }
@@ -274,6 +323,46 @@ if(args is ["admission-run",var admissionTarget])
         result_sha256=productHash,validator_sha256=accepted.ValidationSha256,attempt_id=accepted.Binding.AttemptId,
         fixture_host_decision=true,production_authority=false,automatic_replay=false},new JsonSerializerOptions{WriteIndented=true}));
     Console.WriteLine("R79_EXPLICIT_VALIDATION_ADMISSION_PASS");
+    return 0;
+}
+if(args is ["producer-admission-run",var producerTarget])
+{
+    var dest=Path.GetFullPath(producerTarget);
+    Require(!Directory.Exists(dest),"OWNED_OUTPUT_MUST_BE_NEW");Directory.CreateDirectory(dest);
+    var cases=new List<object>();
+    foreach(var testCase in new[]{"missing","revoked","actor","epoch","sequence","digest"})
+    {
+        var caseDir=Path.Combine(dest,testCase);Directory.CreateDirectory(caseDir);
+        Require(Spawn("produce-deny",testCase,caseDir)==78,"EXPECTED_PRODUCER_FAIL_STOP_"+testCase);
+        using var witness=JsonDocument.Parse(File.ReadAllText(Path.Combine(caseDir,"deny-before.json")));
+        var b=witness.RootElement;
+        var db=Path.Combine(caseDir,"work.sqlite");
+        var row=Row(db);
+        Require(row.Revision==b.GetProperty("revision").GetInt64() && row.Digest==b.GetProperty("digest").GetString(),"DENIED_PRODUCER_WRITE_MUTATED_"+testCase);
+        using var store=W9DurableSessionStore.OpenTypedRecoveryFixture(db,row.Revision,row.Digest);
+        var snapshot=store.ReadTypedFixtureSnapshot();
+        var ledger=store.CreateTypedRecoveryFixtureLedger((cp,prior)=>throw new Exception("UNEXPECTED_WRITE"),Anchors);
+        Require(!ledger.InspectAll().TerminalExecutionAllowed && !ledger.InspectAll().ChatSubmissionAllowed,"NO_EFFECT_AUTHORITY");
+        var product=Path.Combine(caseDir,"result.csv");
+        var initial=b.GetProperty("phase").GetString()=="initial";
+        if(initial)
+            Require(snapshot is null && !File.Exists(product),"DENIED_INITIAL_STARTED_WORK");
+        else
+        {
+            var recovered=snapshot!.Attempts.Single().Operation;
+            Require(recovered.Phase==OperationPhase.Running && recovered.Acceptance==OperationAcceptance.NotEvaluated &&
+                recovered.ResultSha256 is null && File.Exists(product) && Digest(product)==b.GetProperty("result_sha256").GetString(),"DENIED_COMPLETION_NOT_INERT");
+        }
+        Require(Row(db)==row,"READBACK_MUTATED");
+        cases.Add(new{test=testCase,exit_code=78,revision=row.Revision,unchanged=true,
+            producer_started=!initial,completion_committed=false,automatic_replay=false});
+    }
+    var positive=Path.Combine(dest,"positive");
+    Require(Spawn("run",positive)==0,"EXPLICIT_PRODUCER_AND_VALIDATOR_POSITIVE");
+    File.WriteAllText(Path.Combine(dest,"producer-admission-receipt.json"),JsonSerializer.Serialize(new{
+        schema="suprachat-r81-producer-admission/v1",result="PASS",negatives=cases,positive_result_sha256=Digest(Path.Combine(positive,"result.csv")),
+        production_authority=false,automatic_replay=false},new JsonSerializerOptions{WriteIndented=true}));
+    Console.WriteLine("R81_EXPLICIT_PRODUCER_ADMISSION_PASS");
     return 0;
 }
 return 64;
