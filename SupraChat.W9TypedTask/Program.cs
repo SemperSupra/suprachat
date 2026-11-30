@@ -49,6 +49,19 @@ static RecoveryMetadataSnapshot Snapshot(SessionLedgerCheckpoint cp,RecoveryMeta
         new[]{new RecoveryAttemptBinding(workspace,runtime,op)});
 }
 
+// Read recovered evidence under the existing store lock. No restored
+// metadata grants authority and no inspection callback can persist.
+static OperationLifecycleState ObserveAcceptedState(string dir)
+{
+    var db=Path.Combine(dir,"work.sqlite");var row=Row(db);
+    using var store=W9DurableSessionStore.OpenTypedRecoveryFixture(db,row.Revision,row.Digest);
+    var operation=store.ReadTypedFixtureSnapshot()!.Attempts.Single().Operation;
+    var ledger=store.CreateTypedRecoveryFixtureLedger((cp,prior)=>throw new Exception("UNEXPECTED_WRITE"),Anchors);
+    Require(!ledger.InspectAll().TerminalExecutionAllowed&&!ledger.InspectAll().ChatSubmissionAllowed,"NO_EFFECT_AUTHORITY");
+    Require(operation.Phase==OperationPhase.Completed && operation.ResultSha256==Digest(Path.Combine(dir,"result.csv")),"EXACT_COMPLETED_RESULT");
+    return operation;
+}
+
 Environment.SetEnvironmentVariable("SUPRACHAT_W9_DISPOSABLE_ONLY","yes");
 Environment.SetEnvironmentVariable("SUPRACHAT_W9_RDTE_FAULTS",null);
 if(args is ["worker",var workerOutput])
@@ -96,8 +109,15 @@ if(args is ["produce",var dir])
     Require(store.ReadTypedFixtureSnapshot()!.Attempts.Single().Operation.Acceptance==OperationAcceptance.NotEvaluated,"completion not acceptance");
     return 0;
 }
-if(args is ["accept",var folder])
+if((args.Length==2 && args[0]=="accept") || (args.Length==3 && args[0]=="accept-fault"))
 {
+    var folder=args[^1];
+    if(args[0]=="accept-fault")
+    {
+        Require(args[1] is "RECOVERY_BEFORE_COMMIT" or "RECOVERY_AFTER_COMMIT","EXACT_FAULT_REQUIRED");
+        Environment.SetEnvironmentVariable("SUPRACHAT_W9_RDTE_FAULTS","1");
+        Environment.SetEnvironmentVariable("SUPRACHAT_W9_FAULT",args[1]);
+    }
     var db=Path.Combine(folder,"work.sqlite");var output=Path.Combine(folder,"result.csv");var proof=Path.Combine(folder,"validation.json");
     var binding=Row(db);
     using var store=W9DurableSessionStore.OpenTypedRecoveryFixture(db,binding.Revision,binding.Digest);
@@ -143,6 +163,60 @@ if(args is ["run",var target])
     Require(Spawn("accept",dest)==0,"new validator host exit");
     var after=Row(db);Require(after.Revision==before.Revision+1,"one acceptance commit");
     Require(Spawn("inspect",dest)==0 && Row(db)==after,"restart inspection no duplicate write");
+    return 0;
+}
+if(args is ["crash-run",var crashTarget])
+{
+    var dest=Path.GetFullPath(crashTarget);
+    Require(!Directory.Exists(dest),"OWNED_OUTPUT_MUST_BE_NEW");Directory.CreateDirectory(dest);
+    var outcomes=new List<object>();
+    foreach(var (name,fault,expectedExit) in new[]{
+        ("before","RECOVERY_BEFORE_COMMIT",88),("after","RECOVERY_AFTER_COMMIT",89)})
+    {
+        var dir=Path.Combine(dest,name);Directory.CreateDirectory(dir);
+        Require(Spawn("produce",dir)==0,"PRODUCER_HOST_EXIT");
+        var db=Path.Combine(dir,"work.sqlite");var result=Path.Combine(dir,"result.csv");
+        var before=Row(db);
+        var original=ObserveAcceptedState(dir);
+        Require(original.Acceptance==OperationAcceptance.NotEvaluated && Row(db)==before,"BEFORE_FAULT_COMPLETION_ONLY");
+        var originalDigest=Digest(result);var originalTime=File.GetLastWriteTimeUtc(result);
+        var exit=Spawn("accept-fault",fault,dir);
+        Require(exit==expectedExit,"EXACT_FAIL_STOP_EXIT");
+        var observed=Row(db);
+        var restored=ObserveAcceptedState(dir);
+        Require(restored.Binding==original.Binding && restored.ResultSha256==original.ResultSha256,"SAME_ATTEMPT_AND_PRODUCT");
+        Require(Row(db)==observed,"READBACK_IS_INERT");
+        if(name=="before")
+        {
+            Require(observed==before && restored.Acceptance==OperationAcceptance.NotEvaluated,"ROLLBACK_OBSERVED");
+            // Explicit read-only validation retry only after exact durable rollback
+            // is observed. Never re-execute the producer or guess at ambiguous state.
+            Require(Spawn("accept",dir)==0,"EXPLICIT_POST_ROLLBACK_VALIDATION");
+        }
+        else
+        {
+            Require(observed.Revision==before.Revision+1 && observed.Digest!=before.Digest &&
+                    restored.Acceptance==OperationAcceptance.Accepted,"POST_COMMIT_ACCEPTANCE_OBSERVED");
+            // The durable acceptance already exists: inspect it; no validation
+            // or producer replay.
+        }
+        var final=Row(db);
+        var accepted=ObserveAcceptedState(dir);
+        Require(final.Revision==before.Revision+1 && accepted.Binding==original.Binding &&
+                accepted.Acceptance==OperationAcceptance.Accepted,"EXACT_ONE_ACCEPTANCE_COMMIT");
+        Require(accepted.ValidationSha256==Digest(Path.Combine(dir,"validation.json")),"INDEPENDENT_VALIDATOR_RECEIPT");
+        Require(Digest(result)==originalDigest && File.GetLastWriteTimeUtc(result)==originalTime,"PRODUCER_OUTPUT_UNCHANGED");
+        Require(Spawn("inspect",dir)==0 && Row(db)==final,"INSPECTION_NO_WRITE");
+        outcomes.Add(new {arm=name,fault,exit_code=exit,revision_before=before.Revision,revision_after_fault=observed.Revision,
+            revision_final=final.Revision,durable_outcome_after_fault=restored.Acceptance.ToString(),
+            task_id=accepted.Binding.TaskId,operation_id=accepted.Binding.OperationId,attempt_id=accepted.Binding.AttemptId,
+            result_sha256=accepted.ResultSha256,validator_sha256=accepted.ValidationSha256,
+            producer_replayed=false,explicit_validation_retry=name=="before",accepted=true});
+    }
+    File.WriteAllText(Path.Combine(dest,"crash-receipt.json"),JsonSerializer.Serialize(new{
+        schema="suprachat-r78-w9-crash-acceptance/v1",arms=outcomes,production_authority=false,automatic_replay=false,
+        result="PASS",host_reboot="NOT_RUN"},new JsonSerializerOptions{WriteIndented=true}));
+    Console.WriteLine("R78_W9_ACTUAL_CRASH_ACCEPTANCE_PASS");
     return 0;
 }
 return 64;
