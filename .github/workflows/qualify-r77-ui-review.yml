@@ -1,0 +1,39 @@
+name: R77 actual owned UI render review
+on:
+  pull_request:
+    paths:
+      - 'tools/r77/ui-review/**'
+      - '.github/workflows/qualify-r77-ui-review.yml'
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SemperSupra/suprachat
+          ref: 7bf5864e592b31d2ca60355070be1c5ac34e4d0c
+          path: pinned-ui
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Render actual application-owned layouts from immutable candidate
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-ui rev-parse HEAD)" = 7bf5864e592b31d2ca60355070be1c5ac34e4d0c
+          cd pinned-ui
+          GITHUB_SHA=7bf5864e592b31d2ca60355070be1c5ac34e4d0c dotnet run --project SupraChat.ExperienceTests/SupraChat.ExperienceTests.csproj -c Release -- "$GITHUB_WORKSPACE/r77-rendered"
+      - name: Verify captures and produce visual review gallery
+        run: python3 tools/r77/ui-review/review.py r77-rendered r77-ui
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r77-actual-ui-review
+          path: r77-ui/
+          if-no-files-found: error
+          retention-days: 14
