@@ -125,6 +125,7 @@ public static class LocalDriftWatchTests
         await DefaultsAndSettingsAsync();
         await EvidenceAndBoundsAsync();
         await ReceiptIntegrityAsync();
+        CheckCommitCancellationFence();
         await LoopAndPauseAsync();
         await CrossProcessLeaseAsync();
         Console.WriteLine($"Local Drift Watch: {_checks} synthetic assertions passed; no public HTTP, model, account, upgrade, or hosted task invoked.");
@@ -379,6 +380,24 @@ public static class LocalDriftWatchTests
         await loop;
         Check(responses.Calls == before + LocalDriftWatchService.DescribeContract().Sources.Count,
             "the explicit current-pin refresh must execute exactly one bounded source pass");
+    }
+
+    private static void CheckCommitCancellationFence()
+    {
+        Check(LocalDriftWatchService.CommitBlockReason(true, false, false, true, false) == "CANCELLED",
+            "restored settings must not revive a monitor-cancelled cohort");
+        Check(LocalDriftWatchService.CommitBlockReason(true, false, false, true, true) == "STORAGE_FAILURE",
+            "monitor storage failure must not commit a new UNKNOWN receipt");
+        Check(LocalDriftWatchService.CommitBlockReason(true, true, false, true, false) == "PAUSED_DURING_CHECK",
+            "durable pause fence must retain its precise disposition");
+        Check(LocalDriftWatchService.CommitBlockReason(false, true, false, true, false) == "STATE_INVALID",
+            "invalid settings must fail closed even with a cancelled cohort");
+        Check(LocalDriftWatchService.CommitBlockReason(true, false, true, true, false) == "CANCELLED",
+            "caller cancellation must prevent receipt commit");
+        Check(LocalDriftWatchService.CommitBlockReason(true, false, false, false, false) is null,
+            "a valid noncancelled check may still commit bounded evidence");
+        Check(LocalDriftWatchService.CommitBlockReason(true, false, false, false, true) is null,
+            "a prior storage fault must not prevent explicit noncancelled recovery");
     }
 
     private static async Task LoopAndPauseAsync()
