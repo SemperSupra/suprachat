@@ -1,0 +1,27 @@
+name: R84 bounded product WebView lifetime evidence
+on:
+  pull_request:
+    paths:
+      - 'SupraChat/Core/StartupLifecycleObservation.cs'
+      - 'SupraChat/MainWindow.axaml.cs'
+      - 'SupraChat.ComEvidenceTests/**'
+      - 'tools/uia-lifetime-diagnostics/**'
+      - '.github/workflows/qualify-r84-webview-lifetime-evidence.yml'
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Exercise actual bounded producer event writer
+        run: dotnet run --project SupraChat.ComEvidenceTests/SupraChat.ComEvidenceTests.csproj -c Release
+      - name: Regress exact fixed-category privacy and sequence boundaries
+        shell: pwsh
+        run: ./tools/uia-lifetime-diagnostics/tests/Test-RedactedUiaFailureReceipt.ps1
