@@ -38,8 +38,11 @@ def observe(dll, expected):
         responses = [json.loads(line) for line in run(
             ["stdio"], "\n".join(json.dumps(x, ensure_ascii=False) for x in requests) + "\n"
         ).splitlines() if line.strip()]
-        require(len(responses) == 2, "NOTIFICATION_OR_RESPONSE_CARDINALITY")
-        require([r.get("id") for r in responses] == ["en", "ภาษาไทย-Ä"], "RESPONSE_ID_BINDING")
+        # Preserve the pinned legacy noncompliance as a negative control.
+        # Candidate still must suppress the notification; unexpected extras fail both arms.
+        expected_ids = ["en", None, "ภาษาไทย-Ä"] if expected == "legacy" else ["en", "ภาษาไทย-Ä"]
+        require(len(responses) == len(expected_ids), "NOTIFICATION_OR_RESPONSE_CARDINALITY_" + expected.upper())
+        require([r.get("id") for r in responses] == expected_ids, "RESPONSE_ID_BINDING_" + expected.upper())
         for response in responses:
             require(response.get("jsonrpc") == "2.0" and "error" not in response,
                     "RPC_ACCESSIBILITY_NOT_OK")
@@ -67,7 +70,11 @@ def observe(dll, expected):
             require(bool(q.get("required_evidence")) and bool(q.get("limitations")),
                     "CANDIDATE_EVIDENCE_BOUNDARY")
         return {
-            "scope": expected, "cli_rpc_equal": True, "notification_silent": True,
+            "scope": expected, "cli_rpc_equal": True,
+            "notification_silent": len(responses) == len(requests) - 1,
+            "response_count": len(responses),
+            "notification_response_count": sum(r.get("id") is None for r in responses),
+            "notification_disposition": "LEGACY_UNEXPECTED_REPLY" if expected == "legacy" else "SILENT",
             "unicode_id_roundtrip": True, "qualification_status": status or "ABSENT",
             "native_assistive_technology_verified": verified,
             "browser_shortcut_conflict_declared": conflict,
