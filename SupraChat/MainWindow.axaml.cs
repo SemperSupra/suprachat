@@ -326,8 +326,9 @@ public partial class MainWindow : Window
         // Layout is irrelevant while reviewing records; retain explicit Chat
         // and Terminal destinations and the same accessible return control.
         PaneSizeMenu.IsVisible = false;
-        SessionReviewButton.Content = "Back to workspace";
-        AutomationProperties.SetName(SessionReviewButton, "Back to chat and terminal");
+        const string returnLabel = "Back to workspace";
+        SessionReviewButton.Content = returnLabel;
+        AutomationProperties.SetName(SessionReviewButton, returnLabel);
         UpdateChatTerminalDock(captureBeforeChanging: false);
         var request = ++_paneFocusRequest;
         Dispatcher.UIThread.Post(() =>

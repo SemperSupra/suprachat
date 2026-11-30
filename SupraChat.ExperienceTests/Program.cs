@@ -166,7 +166,9 @@ internal static class Program
         }
         var createAction = reviewView.FindControl<Button>("W0CreateAction")!;
         var renameAction = reviewView.FindControl<Button>("W0RenameAction")!;
-        Check(!Named<Button>("PaneSizeMenu").IsVisible && review.Content?.ToString() == "Back to workspace",
+        Check(!Named<Button>("PaneSizeMenu").IsVisible &&
+              review.Content?.ToString() == "Back to workspace" &&
+              AutomationProperties.GetName(review) == review.Content?.ToString(),
               "review_hides_irrelevant_layout_and_keeps_return");
         Check(AutomationProperties.GetAutomationId(createAction) == "Sessions.Create" &&
               AutomationProperties.GetAutomationId(renameAction) == "Sessions.Rename",
