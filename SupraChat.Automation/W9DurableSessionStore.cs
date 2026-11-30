@@ -26,6 +26,8 @@ public sealed class W9DurableSessionStore : IDisposable
     private Func<SessionLedgerCheckpoint,RecoveryMetadataSnapshot?,RecoveryMetadataSnapshot>? _typedProposal;
     private Func<SessionLedgerCheckpoint,IReadOnlyList<RecoveryOwnerAnchor>>? _typedAnchors;
     private Func<TypedValidationCommitAuthorization?>? _typedValidationAuthorization;
+    private Func<TypedProducerCommitAuthorization?>? _typedProducerAuthorization;
+    internal sealed record TypedProducerCommitAuthorization(OperationBinding Binding, OperationObservation? Observation, bool Allowed);
     internal sealed record TypedValidationCommitAuthorization(OperationValidationAdmission Admission, long Sequence, string EvidenceSha256);
     internal const string TypedStoreSchema = "suprachat-w9-w6-typed-recovery-envelope/v3";
     private long _recoveryRevision;
@@ -274,7 +276,8 @@ public sealed class W9DurableSessionStore : IDisposable
     internal SharedSessionLedger CreateTypedRecoveryFixtureLedger(
         Func<SessionLedgerCheckpoint,RecoveryMetadataSnapshot?,RecoveryMetadataSnapshot> proposal,
         Func<SessionLedgerCheckpoint,IReadOnlyList<RecoveryOwnerAnchor>> anchors,
-        Func<TypedValidationCommitAuthorization?>? validationAuthorization = null)
+        Func<TypedValidationCommitAuthorization?>? validationAuthorization = null,
+        Func<TypedProducerCommitAuthorization?>? producerAuthorization = null)
     {
         ArgumentNullException.ThrowIfNull(proposal);
         ArgumentNullException.ThrowIfNull(anchors);
@@ -286,6 +289,7 @@ public sealed class W9DurableSessionStore : IDisposable
             _=RecoveryMetadataBinding.ValidateAndProject(cp,_typedMetadata,anchors(cp));
         _typedProposal=proposal; _typedAnchors=anchors;
         _typedValidationAuthorization=validationAuthorization;
+        _typedProducerAuthorization=producerAuthorization;
         _recoveredCheckpoint=null;
         return new SharedSessionLedger(cp,SaveRecoveryCheckpoint);
     }
@@ -365,7 +369,7 @@ public sealed class W9DurableSessionStore : IDisposable
             {
                 next=_typedProposal!(checkpoint,ReadTypedFixtureSnapshot());
                 _=RecoveryMetadataBinding.ValidateAndProject(checkpoint,next,_typedAnchors!(checkpoint));
-                ValidateTypedFixtureTransition(_typedMetadata,next,_typedValidationAuthorization);
+                ValidateTypedFixtureTransition(_typedMetadata,next,_typedValidationAuthorization,_typedProducerAuthorization);
                 // Freeze arrays before retaining the checkpoint in this host.
                 next=JsonSerializer.Deserialize<RecoveryMetadataSnapshot>(JsonSerializer.Serialize(next))!;
                 envelope=JsonSerializer.Serialize(new {schema=nextSchema,legacy_schema=StoreSchema,
@@ -406,7 +410,8 @@ public sealed class W9DurableSessionStore : IDisposable
     // reassignment, or history rewrite. One reducer transition per attempt
     // per durable commit. No new attempt may be introduced as already run.
     private static void ValidateTypedFixtureTransition(RecoveryMetadataSnapshot? prior,RecoveryMetadataSnapshot next,
-        Func<TypedValidationCommitAuthorization?>? validationAuthorization)
+        Func<TypedValidationCommitAuthorization?>? validationAuthorization,
+        Func<TypedProducerCommitAuthorization?>? producerAuthorization)
     {
         var old=prior?.Attempts.ToDictionary(x=>x.Operation.Binding.AttemptId) ?? new();
         var fresh=next.Attempts.ToDictionary(x=>x.Operation.Binding.AttemptId);
@@ -430,14 +435,26 @@ public sealed class W9DurableSessionStore : IDisposable
                 result=OperationLifecycle.ValidateResult(p.Operation,validation,authorization.Admission);
             }
             else if (n.Operation.LastObservation is { } observation)
-                result=OperationLifecycle.Apply(p.Operation,observation,p.Operation.Binding);
+            {
+                var authorization=producerAuthorization?.Invoke();
+                if (authorization is null || !authorization.Allowed ||
+                    authorization.Binding!=p.Operation.Binding || authorization.Observation!=observation)
+                    throw new InvalidDataException("TYPED_PRODUCER_COMMIT_AUTHORIZATION_REQUIRED");
+                result=OperationLifecycle.Apply(p.Operation,observation,authorization.Binding);
+            }
             else throw new InvalidDataException("TYPED_ATTEMPT_TRANSITION_REFUSED");
             if(!result.Applied || result.State!=n.Operation)
                 throw new InvalidDataException("TYPED_ATTEMPT_TRANSITION_REFUSED");
         }
         foreach(var n in fresh.Values)
-            if(!old.ContainsKey(n.Operation.Binding.AttemptId) && n.Operation!=OperationLifecycle.Initial(n.Operation.Binding))
-                throw new InvalidDataException("TYPED_NEW_ATTEMPT_MUST_BE_ADMITTED");
+        {
+            if(old.ContainsKey(n.Operation.Binding.AttemptId)) continue;
+            var authorization=producerAuthorization?.Invoke();
+            if(n.Operation!=OperationLifecycle.Initial(n.Operation.Binding) ||
+                authorization is null || !authorization.Allowed ||
+                authorization.Binding!=n.Operation.Binding || authorization.Observation is not null)
+                throw new InvalidDataException("TYPED_NEW_ATTEMPT_MUST_BE_EXPLICITLY_ADMITTED");
+        }
         foreach(var w in prior?.Workspaces??Array.Empty<RecoveryWorkspaceBinding>())
         {
             var n=next.Workspaces.SingleOrDefault(x=>x.Workspace.WorkspaceId==w.Workspace.WorkspaceId);
