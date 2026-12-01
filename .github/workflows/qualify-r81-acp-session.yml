@@ -1,0 +1,40 @@
+name: R81 actual isolated ACP session lifecycle
+on:
+  pull_request:
+    paths:
+      - 'tools/r81/acp-session/**'
+      - '.github/workflows/qualify-r81-acp-session.yml'
+permissions:
+  contents: read
+jobs:
+  session:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Acquire the existing exact public donor pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/suprachat-r81-acp"
+          cd "$RUNNER_TEMP/suprachat-r81-acp"
+          npm install --ignore-scripts --no-audit --no-fund --save-exact @agentclientprotocol/codex-acp@2.12.1 @openai/codex@0.172.0
+      - name: Exercise actual donor without external network or account
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/r81-acp-output"
+          cd "$RUNNER_TEMP/suprachat-r81-acp"
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            env -i PATH="$PATH" LANG=C.UTF-8 \
+            timeout --kill-after=5 150 python3 "$GITHUB_WORKSPACE/tools/r81/acp-session/probe.py" "$GITHUB_WORKSPACE/r81-acp-output"
+      - name: Preserve fixed lifecycle receipt including blocked outcome
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r81-acp-session-lifecycle
+          path: r81-acp-output/receipt.json
+          if-no-files-found: warn
+          retention-days: 14
