@@ -24,10 +24,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'FIXTURE_BUILD_FAILED' }
       - name: Run actual native apphost, child, and two client processes
         shell: pwsh
+        env:
+          R84_CONPTY_OUTPUT: r84-conpty-output
         run: |
           $exe = Join-Path $PWD 'tools/r69/windows-conpty-reattach/bin/Release/net10.0/WindowsConPtyReattach.exe'
           $output = @(& $exe)
           $exit = $LASTEXITCODE
           if ($exit -ne 0) { throw ('NATIVE_CONPTY_FIXTURE_EXIT_' + $exit) }
           if ($output -notcontains 'PASS distinct_client_processes same_child wrong_attempt_refused duplicate_refused exit_and_pipe_cleanup') { throw 'NATIVE_CONPTY_RECEIPT_MISSING' }
+          if ($output -notcontains 'R84_ACTUAL_CONPTY_PRODUCT_PASS') { throw 'ACTUAL_PRODUCT_RECEIPT_MISSING' }
           Write-Output 'R71_WINDOWS_CONPTY_REATTACH_PASS'
+      - name: Publish actual product and bounded receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r84-native-conpty-product-windows
+          path: |
+            r84-conpty-output/result.csv
+            r84-conpty-output/receipt.json
+          if-no-files-found: error
+          retention-days: 14
