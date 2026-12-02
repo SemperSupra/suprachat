@@ -17,13 +17,12 @@ function Get-ObserverKind([Exception]$e) {
     default {'OTHER'}
   }
 }
-function Read-OwnedPeer($process,[string]$stage){
-  $operation='Handle'
+function Read-OwnedPeer([IntPtr]$ownerHandle,[int]$producerId,[string]$stage){
+  $operation='FromHandle'
   try{
-    $process.Refresh()
-    if($process.MainWindowHandle -eq [IntPtr]::Zero){return [pscustomobject]@{attempted=$false;found=$false;fault=$null}}
-    $operation='FromHandle'
-    $root=[Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $root=[Windows.Automation.AutomationElement]::FromHandle($ownerHandle)
+    $operation='VerifyOwner'
+    if($root.Current.ProcessId -ne $producerId){throw 'UIA_ROOT_PROCESS_MISMATCH'}
     $operation='FindOwnedPeer'
     $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'R83.OwnedButton')
     $peer=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
@@ -52,6 +51,10 @@ foreach($mode in @('attached','detach')){
         Start-Sleep -Milliseconds 50
       }
       if($ready){
+        $ownerHandle=[IntPtr]::new([long]::Parse(
+          (Get-Content -Raw -LiteralPath (Join-Path $dir 'owner-hwnd')),
+          [Globalization.CultureInfo]::InvariantCulture))
+        if($ownerHandle -eq [IntPtr]::Zero){throw 'OWNER_WINDOW_HANDLE_REQUIRED'}
         # Match the pre-decision delay. Neither arm makes UIA calls before it.
         Start-Sleep -Milliseconds 1000
         Set-Content -LiteralPath (Join-Path $dir 'go') -Value 'go'
@@ -60,7 +63,7 @@ foreach($mode in @('attached','detach')){
           if(-not $decision){$decision=Test-Path -LiteralPath (Join-Path $dir 'decision')}
           if($decision -and $observe -and $queries -lt 16 -and
              -not (Test-Path -LiteralPath (Join-Path $dir 'observation-ended'))){
-            $read=Read-OwnedPeer $p 'post_decision'
+            $read=Read-OwnedPeer $ownerHandle $p.Id 'post_decision'
             if($read.attempted){$queries++}
             if($read.found){$found++}
             if($read.fault -and $null -eq $observerFault){$observerFault=$read.fault;$observerError=$observerFault.hresult}

@@ -118,14 +118,14 @@ internal sealed class ProbeApp : Application
             grid.Children.Add(owned); grid.Children.Add(tabs);
             window.Content=grid;
             desktop.MainWindow=window;
-            window.Opened += async (_,_)=>await RunAsync(desktop,view,tabs,created,detached);
+            window.Opened += async (_,_)=>await RunAsync(desktop,window,view,tabs,created,detached);
         }
         base.OnFrameworkInitializationCompleted();
     }
 
     private static void Require(bool ok) { if(!ok) throw new ProbeAssertionException(); }
     private static async Task RunAsync(IClassicDesktopStyleApplicationLifetime desktop,
-        NativeWebView view, TabControl tabs, TaskCompletionSource created, TaskCompletionSource detached)
+        Window window, NativeWebView view, TabControl tabs, TaskCompletionSource created, TaskCompletionSource detached)
     {
         try
         {
@@ -138,6 +138,11 @@ internal sealed class ProbeApp : Application
             Program.AdapterReady=true;
             Require(Program.Attached && !Program.DetachedBeforeShutdown);
             Program.Phase="start_gate";
+            var owner = window.TryGetPlatformHandle();
+            if (owner is null || owner.Handle == IntPtr.Zero) throw new ProbeAssertionException();
+            // Publish the top-level window identity before making the ready marker visible.
+            File.WriteAllText(Path.Combine(Program.ArmPath,"owner-hwnd"),
+                owner.Handle.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture));
             File.WriteAllText(Path.Combine(Program.ArmPath,"ready"),"ready");
             var until=DateTime.UtcNow.AddSeconds(12);
             while (!File.Exists(Path.Combine(Program.ArmPath,"go")) && DateTime.UtcNow<until) await Task.Delay(25);
