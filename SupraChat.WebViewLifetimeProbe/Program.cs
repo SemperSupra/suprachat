@@ -20,7 +20,8 @@ internal static class Program
     internal static string ArmPath = "";
     internal static string Mode = "";
     internal static string Phase = "startup";
-    internal static bool AdapterReady, RequestObserved, StopIssued, NavigationObserved, ResponseHeldAtStop;
+    internal static bool AdapterReady, RequestObserved, NavigationObserved, ResponseHeldAtDecision;
+    internal static bool Attached, SelectionIssued, DecisionObserved, DetachedBeforeShutdown, ShuttingDown;
     internal static bool? NavigationSucceeded;
     internal static string? NavigationStatus;
     internal static int Result = 1;
@@ -31,7 +32,7 @@ internal static class Program
     public static int Main(string[] args)
     {
         if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
-            args.Length != 2 || args[1] is not ("stable" or "cancel")) return 64;
+            args.Length != 2 || args[1] is not ("attached" or "detach")) return 64;
         ArmPath = Path.GetFullPath(args[0]); Mode = args[1];
         if (!Directory.Exists(ArmPath) || File.Exists(Path.Combine(ArmPath,"producer.json"))) return 64;
         if (new[] { "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -54,15 +55,16 @@ internal static class Program
     internal static void Fail(Exception ex)
     {
         // A failed fixture oracle must not imitate the product's fatal exit70.
-        Result=ex is ProbeAssertionException ? 71 : 70;
+        Result=ex is ProbeAssertionException or TimeoutException ? 71 : 70;
         ComEvidence=StartupLifecycleObservation.DescribeComFailure(ex);
         ExceptionKind=StartupLifecycleObservation.DescribeOuterExceptionKind(ex);
     }
     internal static void Write()
     {
         File.WriteAllText(Path.Combine(ArmPath,"producer.json"),JsonSerializer.Serialize(new {
-            schema="suprachat-r83-native-webview-lifetime/v1",mode=Mode,phase=Phase,
-            adapter_ready=AdapterReady,request_observed=RequestObserved,stop_issued=StopIssued,response_held_at_stop=ResponseHeldAtStop,
+            schema="suprachat-r94-webview-tab-detach/v1",mode=Mode,phase=Phase,
+            adapter_ready=AdapterReady,request_observed=RequestObserved,response_held_at_decision=ResponseHeldAtDecision,
+            attached=Attached,selection_issued=SelectionIssued,decision_observed=DecisionObserved,detached_before_shutdown=DetachedBeforeShutdown,
             navigation_observed=NavigationObserved,navigation_succeeded=NavigationSucceeded,navigation_status=NavigationStatus,
             result=Result,producer_com=ComEvidence,exception_kind=ExceptionKind,
             evidence="SYNTHETIC_LOOPBACK_ONLY",production_authority=false,root_cause="UNKNOWN"
@@ -85,6 +87,14 @@ internal sealed class ProbeApp : Application
             AutomationProperties.SetAutomationId(owned,"R83.OwnedButton");
             var view=new NativeWebView();
             var created=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var detached=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            view.AttachedToVisualTree += (_,_) => Program.Attached=true;
+            view.DetachedFromVisualTree += (_,_) =>
+            {
+                if (Program.ShuttingDown) return;
+                Program.DetachedBeforeShutdown=true;
+                detached.TrySetResult();
+            };
             var profile=Path.Combine(Path.GetTempPath(),"suprachat-r83-"+Guid.NewGuid().ToString("N"));
             view.EnvironmentRequested += (_,args) =>
             {
@@ -99,17 +109,23 @@ internal sealed class ProbeApp : Application
             };
             view.AdapterCreated += (_,_)=>created.TrySetResult();
             var grid=new Grid {RowDefinitions=new RowDefinitions("Auto,*")};
-            Grid.SetRow(owned,0); Grid.SetRow(view,1);
-            grid.Children.Add(owned); grid.Children.Add(view);
+            var tabs=new TabControl { ItemsSource=new[]
+            {
+                new TabItem { Header="Web", Content=view },
+                new TabItem { Header="Sessions", Content=new TextBlock { Text="Owned synthetic sessions" } }
+            }, SelectedIndex=0 };
+            Grid.SetRow(owned,0); Grid.SetRow(tabs,1);
+            grid.Children.Add(owned); grid.Children.Add(tabs);
             window.Content=grid;
             desktop.MainWindow=window;
-            window.Opened += async (_,_)=>await RunAsync(desktop,view,created);
+            window.Opened += async (_,_)=>await RunAsync(desktop,window,view,tabs,created,detached);
         }
         base.OnFrameworkInitializationCompleted();
     }
 
     private static void Require(bool ok) { if(!ok) throw new ProbeAssertionException(); }
-    private static async Task RunAsync(IClassicDesktopStyleApplicationLifetime desktop,NativeWebView view,TaskCompletionSource created)
+    private static async Task RunAsync(IClassicDesktopStyleApplicationLifetime desktop,
+        Window window, NativeWebView view, TabControl tabs, TaskCompletionSource created, TaskCompletionSource detached)
     {
         try
         {
@@ -120,7 +136,13 @@ internal sealed class ProbeApp : Application
             Require(handle.CoreWebView2!=IntPtr.Zero);
             var core=CoreWebView2.CreateFromComICoreWebView2(handle.CoreWebView2);
             Program.AdapterReady=true;
+            Require(Program.Attached && !Program.DetachedBeforeShutdown);
             Program.Phase="start_gate";
+            var owner = window.TryGetPlatformHandle();
+            if (owner is null || owner.Handle == IntPtr.Zero) throw new ProbeAssertionException();
+            // Publish the top-level window identity before making the ready marker visible.
+            File.WriteAllText(Path.Combine(Program.ArmPath,"owner-hwnd"),
+                owner.Handle.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture));
             File.WriteAllText(Path.Combine(Program.ArmPath,"ready"),"ready");
             var until=DateTime.UtcNow.AddSeconds(12);
             while (!File.Exists(Path.Combine(Program.ArmPath,"go")) && DateTime.UtcNow<until) await Task.Delay(25);
@@ -138,39 +160,41 @@ internal sealed class ProbeApp : Application
             core.Navigate(url);
             await server.RequestSeen.Task.WaitAsync(TimeSpan.FromSeconds(8));
             Program.RequestObserved=true;
-            // Both arms use the same fixed document, request gate, and delay.
-            // Cancel arm issues native Stop while the owned server still holds
-            // the response. Stable arm releases the same response.
             await Task.Delay(350);
             Program.Phase="decision";
-            if(Program.Mode=="cancel")
+            Program.ResponseHeldAtDecision=!server.Release.Task.IsCompleted;
+            Require(Program.ResponseHeldAtDecision && !completed.Task.IsCompleted);
+            var shouldDetach=Program.Mode=="detach";
+            if (shouldDetach)
             {
-                Program.ResponseHeldAtStop=!server.Release.Task.IsCompleted;
-                Require(Program.ResponseHeldAtStop);
-                core.Stop();
-                Program.StopIssued=true;
+                Program.SelectionIssued=true;
+                tabs.SelectedIndex=1;
+                await detached.Task.WaitAsync(TimeSpan.FromSeconds(4));
             }
-            else server.Release.TrySetResult();
-            Program.Phase="navigation_completion";
-            var observation=await completed.Task.WaitAsync(TimeSpan.FromSeconds(8));
-            Program.NavigationObserved=true;
-            Program.NavigationSucceeded=observation.ok;
-            Program.NavigationStatus=observation.status;
-            server.Release.TrySetResult();
-            // WebView2 reported ConnectionAborted in both first-run Stop arms.
-            // Retain the actual native status, distinguish it from a successful
-            // page and from a thrown fatal COM exception. The owned response
-            // must still have been held at Stop; do not accept unrelated errors.
-            Require(Program.Mode=="stable" ? observation.ok :
-                Program.StopIssued && Program.ResponseHeldAtStop && !observation.ok &&
-                observation.status is "OperationCanceled" or "ConnectionAborted");
-            Program.Phase="matched_post_navigation_lifetime";
+            Require(Program.DetachedBeforeShutdown==shouldDetach && tabs.SelectedIndex==(shouldDetach?1:0));
+            Program.DecisionObserved=true;
+            File.WriteAllText(Path.Combine(Program.ArmPath,"decision"),"decision");
+            Program.Phase="matched_held_response_lifetime";
             await Task.Delay(1800);
+            File.WriteAllText(Path.Combine(Program.ArmPath,"observation-ended"),"observation-ended");
+            server.Release.TrySetResult();
+            Program.Phase="navigation_observation";
+            if (!shouldDetach) await completed.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            else await Task.WhenAny(completed.Task,Task.Delay(1800));
+            if (completed.Task.IsCompletedSuccessfully)
+            {
+                var observation=completed.Task.Result;
+                Program.NavigationObserved=true;
+                Program.NavigationSucceeded=observation.ok;
+                Program.NavigationStatus=observation.status;
+            }
+            Require(Program.DetachedBeforeShutdown==shouldDetach);
+            if (!shouldDetach) Require(Program.NavigationSucceeded==true);
             Program.Phase="complete";
             Program.Result=0;
         }
         catch(Exception ex) { Program.Fail(ex); }
-        finally { desktop.Shutdown(Program.Result); }
+        finally { Program.ShuttingDown=true; desktop.Shutdown(Program.Result); }
     }
 }
 

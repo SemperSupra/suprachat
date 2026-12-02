@@ -1,4 +1,4 @@
-name: R83 controlled native WebView lifetime differential
+name: R94 controlled native WebView tab detach differential
 on:
   pull_request:
     paths:
@@ -21,7 +21,7 @@ jobs:
       - name: Build exact-version standalone native fixture
         shell: pwsh
         run: dotnet build SupraChat.WebViewLifetimeProbe/SupraChat.WebViewLifetimeProbe.csproj -c Release -o "$env:RUNNER_TEMP/r83-probe-bin"
-      - name: Execute matched stable and cancelled navigation arms with and without UIA
+      - name: Execute attached and detached tab arms with and without post-decision UIA
         shell: pwsh
         run: |
           & ./tools/r83/webview-lifetime/Compare-Lifetime.ps1 -Executable "$env:RUNNER_TEMP/r83-probe-bin/SupraChat.WebViewLifetimeProbe.exe" -Output "$PWD/r83-webview-evidence"
@@ -29,7 +29,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: r83-webview-lifetime-differential
+          name: r94-webview-tab-detach-differential
           path: |
             r83-webview-evidence/summary.json
             r83-webview-evidence/*/producer.json
