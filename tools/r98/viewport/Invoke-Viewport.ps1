@@ -40,6 +40,33 @@ public static class ViewportNative {
         public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
         public Rect CaretRect;
     }
+    [StructLayout(LayoutKind.Sequential)] private struct MouseInput {
+        public int X, Y;
+        public uint Data, Flags, Time;
+        public UIntPtr Extra;
+    }
+    // A mouse-only INPUT uses MOUSEINPUT, the largest member of the native union.
+    [StructLayout(LayoutKind.Sequential)] private struct Input {
+        public uint Type;
+        public MouseInput Mouse;
+    }
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] input, int size);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+
+    public static bool ClickOwnedRoot(IntPtr root, int x, int y) {
+        var point = new Point { X = x, Y = y };
+        if (GetForegroundWindow() != root || WindowFromPoint(point) != root ||
+            !SetCursorPos(x, y) || !GetCursorPos(out point) ||
+            point.X != x || point.Y != y || WindowFromPoint(point) != root ||
+            GetForegroundWindow() != root) return false;
+        var down = new Input { Mouse = new MouseInput { Flags = 0x0002 } };
+        var up = new Input { Mouse = new MouseInput { Flags = 0x0004 } };
+        uint sent = SendInput(2, new[] { down, up }, Marshal.SizeOf(typeof(Input)));
+        if (sent == 1) SendInput(1, new[] { up }, Marshal.SizeOf(typeof(Input)));
+        return sent == 2;
+    }
     private delegate bool EnumProc(IntPtr h, IntPtr param);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr param);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h,StringBuilder name,int size);
@@ -149,20 +176,37 @@ public static class ViewportNative {
             if (![ViewportNative]::IsWindow($root) -or [ViewportNative]::Owner($root) -ne $ProducerId) { throw 'OWNER_LOST' }
             $null = [ViewportNative]::SetForegroundWindow($root)
             Mark-Input $Label 'FindFocusPeer'
-            $focusPeer = Find-Owned 'Nav.Home'
-            if (!$focusPeer) { throw 'FOCUS_PEER_MISSING' }
-            Mark-Input $Label 'SetFocusEnter'
-            $focusPeer.SetFocus()
-            Mark-Input $Label 'SetFocusReturn'
-            # SetFocus is an external request; its return is not the focus
-            # witness. Wait for the same foreground/peer proof before any key.
+            $focusId = 'Nav.Home'
+            if ($Arm -eq 'startup-sessions' -and $Label -eq 'Sessions') {
+                # Use the selected tab header as a native input target without switching tabs.
+                $focusId = 'Tab.ChatGPT'
+                $focusPeer = Find-Owned $focusId
+                if (!$focusPeer -or $focusPeer.Current.IsOffscreen) { throw 'FOCUS_PEER_MISSING' }
+                $tabPattern = $focusPeer.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+                if (!$tabPattern.Current.IsSelected) { throw 'FOCUS_TARGET_NOT_SELECTED' }
+                $bounds = $focusPeer.Current.BoundingRectangle
+                if ($bounds.IsEmpty -or $bounds.Width -lt 4 -or $bounds.Height -lt 4) {
+                    throw 'FOCUS_TARGET_BOUNDS_MISSING'
+                }
+                $x = [int]($bounds.Left + $bounds.Width / 2)
+                $y = [int]($bounds.Top + $bounds.Height / 2)
+                Mark-Input $Label 'ClickEnter'
+                if (![ViewportNative]::ClickOwnedRoot($root,$x,$y)) { throw 'FOCUS_CLICK_UNCONFIRMED' }
+                Mark-Input $Label 'ClickReturn'
+            } else {
+                $focusPeer = Find-Owned $focusId
+                if (!$focusPeer) { throw 'FOCUS_PEER_MISSING' }
+                Mark-Input $Label 'SetFocusEnter'
+                $focusPeer.SetFocus()
+                Mark-Input $Label 'SetFocusReturn'
+            }
             $until = [DateTime]::UtcNow.AddSeconds(3)
             $verified = $false
             Mark-Input $Label 'FocusWitnessEnter'
             do {
                 $focus = [Windows.Automation.AutomationElement]::FocusedElement
                 $verified = ([ViewportNative]::GetForegroundWindow() -eq $root -and $focus -and
-                    $focus.Current.ProcessId -eq $ProducerId -and $focus.Current.AutomationId -eq 'Nav.Home')
+                    $focus.Current.ProcessId -eq $ProducerId -and $focus.Current.AutomationId -eq $focusId)
                 if ($verified) { break }
                 Start-Sleep -Milliseconds 50
             } while ([DateTime]::UtcNow -lt $until)
@@ -326,7 +370,8 @@ public static class ViewportNative {
         if (!$checks.return_focus) { throw 'RETURN_FOCUS_UNPROVEN' }
         $stage = 'Complete'
     } catch {
-        $allowedReasons = @('OWNER_LOST','FOCUS_PEER_MISSING','INPUT_OWNER_UNCONFIRMED','FOREGROUND_LOST_BEFORE_KEY',
+        $allowedReasons = @('OWNER_LOST','FOCUS_PEER_MISSING','FOCUS_TARGET_NOT_SELECTED','FOCUS_TARGET_BOUNDS_MISSING',
+            'FOCUS_CLICK_UNCONFIRMED','INPUT_OWNER_UNCONFIRMED','FOREGROUND_LOST_BEFORE_KEY',
             'STARTUP_RETURN_MISSING','SESSIONS_SHORTCUT_WRONG','RETURN_SHORTCUT_WRONG','HIDDEN_NATIVE_WINDOW_UNPROVEN',
             'HIDDEN_FOCUS_UNPROVEN','RETURN_GEOMETRY_UNPROVEN','RETURN_FOCUS_UNPROVEN')
         $reason = if ($_.Exception.Message -cin $allowedReasons) { $_.Exception.Message } else { 'OTHER_OR_UNCLASSIFIED' }
