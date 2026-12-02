@@ -1,0 +1,23 @@
+name: R88 synthetic Web provider binding
+on:
+  pull_request:
+    paths:
+      - 'tools/r88/web-provider-binding/**'
+      - '.github/workflows/qualify-r88-web-provider-binding.yml'
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run existing provider contracts
+        run: dotnet run --project SupraChat.ProviderContractTests/SupraChat.ProviderContractTests.csproj -c Release
+      - name: Run independent two-provider synthetic binding probe
+        run: dotnet run --project tools/r88/web-provider-binding/WebProviderBindingProbe.csproj -c Release
