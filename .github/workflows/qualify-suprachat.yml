@@ -1473,9 +1473,11 @@ jobs:
                 $null = Require-SemanticControl 'RootTabs'
                 $uiaPhase = 'SemanticPeers'
                 Write-Host 'UIA_PHASE=RemainingSemanticPeers'
+                Write-Host 'UIA_SEMANTIC_BOUNDARY=InitialPeerLookups:ENTER'
                 foreach ($automationId in @('Nav.Back', 'Nav.Home', 'Tab.ChatGPT')) {
                   $null = Require-SemanticControl $automationId
                 }
+                Write-Host 'UIA_SEMANTIC_BOUNDARY=InitialPeerLookups:RETURN'
                 foreach ($area in @(
                   # Run the bounded W1 fixture first so its independent evidence
                   # is retained even if a later legacy tab hits the known UIA flake.
@@ -1483,11 +1485,19 @@ jobs:
                   @{ tab = 'Tab.AgentLab'; controls = @('Auth.SignIn', 'AgentLab.Prompt', 'Auth.Status') },
                   @{ tab = 'Tab.AutomationAgents'; controls = @('Accessibility.Status', 'Trace.Start', 'Trace.Stop', 'Trace.Read', 'Trace.Export', 'Trace.Status', 'Trace.Output', 'Control.Streams', 'Control.Refresh', 'Control.Preview', 'Control.Confirm', 'Control.Status') }
                 )) {
+                  # The tab values below come only from the fixed work-area table above.
+                  Write-Host "UIA_SEMANTIC_BOUNDARY=TabLookup:$($area.tab):ENTER"
                   $tab = Require-SemanticControl $area.tab
+                  Write-Host "UIA_SEMANTIC_BOUNDARY=TabLookup:$($area.tab):RETURN"
+                  Write-Host "UIA_SEMANTIC_BOUNDARY=SelectionPattern:$($area.tab):ENTER"
                   $selection = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+                  Write-Host "UIA_SEMANTIC_BOUNDARY=SelectionPattern:$($area.tab):RETURN"
+                  Write-Host "UIA_SEMANTIC_BOUNDARY=Select:$($area.tab):ENTER"
                   $selection.Select()
+                  Write-Host "UIA_SEMANTIC_BOUNDARY=Select:$($area.tab):RETURN"
                   $selected = $false
                   $selectionDeadline = (Get-Date).AddSeconds(12)
+                  Write-Host "UIA_SEMANTIC_BOUNDARY=SelectionConfirmation:$($area.tab):ENTER"
                   do {
                     # Reacquire the element and pattern while Avalonia's UIA
                     # provider publishes the selection change asynchronously.
@@ -1499,6 +1509,7 @@ jobs:
                     }
                     Start-Sleep -Milliseconds 100
                   } while ((Get-Date) -lt $selectionDeadline)
+                  if ($selected) { Write-Host "UIA_SEMANTIC_BOUNDARY=SelectionConfirmation:$($area.tab):RETURN" }
                   if (-not $selected) {
                     # Reacquire and revalidate the declared process root for
                     # diagnostics; a remounted window must not leave a stale root.
