@@ -10,6 +10,12 @@ public enum StartupStage
     StartupArgumentsEntering, StartupArgumentsReturned
 }
 
+internal enum ChatWebViewStage
+{
+    Attached, Detached, EnvironmentRequested, EnvironmentConfigured,
+    NavigationSucceeded, NavigationFailed, WindowClosed
+}
+
 /// <summary>
 /// Optional categorical diagnostics only. Never changes exception handling,
 /// walks arbitrary object properties, exports messages/stacks, or admits effects.
@@ -17,6 +23,29 @@ public enum StartupStage
 /// </summary>
 public static class StartupLifecycleObservation
 {
+    private const int ChatWebViewMarkerLimit = 64;
+    private static readonly object ChatWebViewMarkerGate = new();
+    private static int _chatWebViewSequence;
+
+    internal static void WriteChatWebViewStage(ChatWebViewStage stage, int mountEpoch)
+    {
+        try
+        {
+            var path = Environment.GetEnvironmentVariable("SUPRACHAT_STARTUP_LOG");
+            if (string.IsNullOrWhiteSpace(path) || mountEpoch is < 0 or > ChatWebViewMarkerLimit ||
+                !Enum.IsDefined(stage)) return;
+            lock (ChatWebViewMarkerGate)
+            {
+                if (_chatWebViewSequence >= ChatWebViewMarkerLimit) return;
+                var sequence = _chatWebViewSequence + 1;
+                FormattableString marker = $"{DateTimeOffset.UtcNow:O} chat-webview-stage={stage} mount-epoch={mountEpoch} seq={sequence}{Environment.NewLine}";
+                File.AppendAllText(path, FormattableString.Invariant(marker));
+                _chatWebViewSequence = sequence;
+            }
+        }
+        catch { /* Diagnostics cannot become an application dependency. */ }
+    }
+
     public static void WriteStage(StartupStage stage)
     {
         try

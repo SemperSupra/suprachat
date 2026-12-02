@@ -106,6 +106,11 @@ elseif ($fatalCount -eq 1 -and ($fatalIndex + 1) -lt $lines.Count) {
 # Only the bounded pre-fatal producer marker is accepted. Never infer a
 # throw frame from arbitrary stack text or trust arbitrary enum-like tokens.
 $lastStage = 'UNAVAILABLE'
+$lastChatWebViewStage = 'UNAVAILABLE'
+$lastChatWebViewMountEpoch = $null
+$chatWebViewSequence = 0
+$chatWebViewSequenceInvalid = $false
+$chatWebViewEvents = [System.Collections.Generic.List[object]]::new()
 $outerComponent = 'UNAVAILABLE'
 $innerComponent = 'UNAVAILABLE'
 $innerKind = 'UNAVAILABLE'
@@ -113,6 +118,8 @@ $chainTruncated = $null
 $stages = @('DesktopLifetimeEntering','XamlLoading','XamlLoaded','FrameworkInitialization',
     'MainWindowCreating','MainWindowAssigned','FrameworkInitialized',
     'StartupArgumentsEntering','StartupArgumentsReturned')
+$chatWebViewStages = @('Attached','Detached','EnvironmentRequested','EnvironmentConfigured',
+    'NavigationSucceeded','NavigationFailed','WindowClosed')
 $components = @('NO_STACK','APP','AVALONIA_BASE','AVALONIA_CONTROLS','AVALONIA_WIN32',
     'AVALONIA_WEBVIEW','WEBVIEW2','DOTNET_RUNTIME','OTHER_MANAGED','UNAVAILABLE')
 $kinds = @('NONE','UNAVAILABLE','COM','INVALID_OPERATION','OBJECT_DISPOSED','NULL_REFERENCE',
@@ -122,6 +129,23 @@ if ($fatalCount -eq 1) {
         if ($lines[$i] -cmatch ($stamp + 'lifecycle-stage=([A-Za-z]{1,64})$')) {
             $candidate = $Matches[1]
             if ($candidate -cin $stages) { $lastStage = $candidate }
+        }
+        if ($lines[$i] -cmatch ($stamp + 'chat-webview-stage\b')) {
+            if ($lines[$i] -cmatch ($stamp + 'chat-webview-stage=([A-Za-z]{1,32}) mount-epoch=(0|[1-9][0-9]?) seq=([1-9][0-9]?)$') -and
+                $Matches[1] -cin $chatWebViewStages -and [int]$Matches[2] -le 64 -and
+                [int]$Matches[3] -eq ($chatWebViewSequence + 1) -and [int]$Matches[3] -le 64) {
+                $stage = $Matches[1]; $epoch = [int]$Matches[2]
+                $lastChatWebViewStage = $stage
+                $lastChatWebViewMountEpoch = $epoch
+                $chatWebViewSequence = [int]$Matches[3]
+                $chatWebViewEvents.Add([ordered]@{
+                    sequence = $chatWebViewSequence
+                    stage = $stage
+                    mount_epoch = $epoch
+                })
+            } else {
+                $chatWebViewSequenceInvalid = $true
+            }
         }
     }
     # WEBVIEW2 is a known literal token; digits are parsed, then the strict enum allowlists apply.
@@ -135,6 +159,12 @@ if ($fatalCount -eq 1) {
             $chainTruncated = ($d -eq 'YES')
         }
     }
+}
+if ($chatWebViewSequenceInvalid) {
+    $lastChatWebViewStage = 'UNAVAILABLE'
+    $lastChatWebViewMountEpoch = $null
+    $chatWebViewSequence = 0
+    $chatWebViewEvents.Clear()
 }
 # Additive optional v3 fields, never equate the producer and observer errors.
 $producerComHResult = $null
@@ -161,6 +191,12 @@ $receipt = [ordered]@{
     fatal_startup_exception_marker_observed = [bool]($fatalCount -gt 0)
     exception_category_observed = $category
     last_pre_fatal_lifecycle_stage = $lastStage
+    last_pre_fatal_chat_webview_stage = $lastChatWebViewStage
+    last_pre_fatal_chat_webview_mount_epoch = $lastChatWebViewMountEpoch
+    pre_fatal_chat_webview_observation_count = $chatWebViewSequence
+    pre_fatal_chat_webview_observations = $chatWebViewEvents.ToArray()
+    pre_fatal_chat_webview_sequence_invalid = $chatWebViewSequenceInvalid
+    pre_fatal_chat_webview_observation_limit_reached = ($chatWebViewSequence -eq 64)
     outer_throw_component_observed = $outerComponent
     inner_throw_component_observed = $innerComponent
     inner_exception_category_observed = $innerKind
