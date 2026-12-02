@@ -48,6 +48,10 @@ public static class ViewportNative {
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread,ref GuiInfo info);
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h,int command);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    public static void Restore(IntPtr h) { ShowWindow(h,9); }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent,IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -190,24 +194,60 @@ public static class ViewportNative {
         $dimensions.initial_width = $initial.Width
         $dimensions.initial_height = $initial.Height
         $stage = 'Resize'
+        $checks.restored_from_maximized = [ViewportNative]::IsZoomed($root)
+        if ($checks.restored_from_maximized) {
+            [ViewportNative]::Restore($root)
+            $until = [DateTime]::UtcNow.AddSeconds(3)
+            while ([ViewportNative]::IsZoomed($root) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100 }
+        }
         $outer = [ViewportNative]::Bounds($root)
-        $targetWidth = if ($outer.Width -gt 1060) {$outer.Width-120} else {$outer.Width+120}
-        if (![ViewportNative]::Resize($root,$targetWidth,$outer.Height)) { throw 'RESIZE_REQUEST_FAILED' }
-        $until = [DateTime]::UtcNow.AddSeconds(7)
+        $initial = [ViewportNative]::Bounds($browser)
+        $dpi = [ViewportNative]::GetDpiForWindow($root)
+        if ($dpi -eq 0) { throw 'WINDOW_DPI_UNOBSERVED' }
+        $minWidth = [int][Math]::Ceiling(900.0*$dpi/96.0)+16
+        $minHeight = [int][Math]::Ceiling(650.0*$dpi/96.0)+16
+        $targetWidth = $outer.Width
+        $targetHeight = $outer.Height
+        # Prefer an inward resize. An outward request at the desktop edge
+        # may be clamped without the browser receiving a changed viewport.
+        if ($outer.Width-$minWidth -ge 60) {
+            $targetWidth = [Math]::Max($minWidth,$outer.Width-120)
+        } elseif ($outer.Height-$minHeight -ge 60) {
+            $targetHeight = [Math]::Max($minHeight,$outer.Height-120)
+        }
+        $dimensions.root_before_width = $outer.Width
+        $dimensions.root_before_height = $outer.Height
+        $dimensions.browser_before_width = $initial.Width
+        $dimensions.browser_before_height = $initial.Height
+        $dimensions.target_width = $targetWidth
+        $dimensions.target_height = $targetHeight
+        $checks.resize_request = ($targetWidth -ne $outer.Width -or $targetHeight -ne $outer.Height) -and
+            [ViewportNative]::Resize($root,$targetWidth,$targetHeight)
+        $checks.root_resize_observed = $false
+        $checks.browser_resize_observed = $false
         $checks.resize_geometry = $false
-        do {
-            $current = [ViewportNative]::Bounds($browser)
-            $newOuter = [ViewportNative]::Bounds($root)
-            if ([Math]::Abs($newOuter.Width-$outer.Width) -ge 70 -and
-                [Math]::Abs($current.Width-$initial.Width) -ge 50 -and (Test-Geometry $browser)) {
-                $checks.resize_geometry = $true
-                break
-            }
-            Start-Sleep -Milliseconds 100
-        } while ([DateTime]::UtcNow -lt $until)
+        $newOuter = [ViewportNative]::Bounds($root)
+        $current = [ViewportNative]::Bounds($browser)
+        if ($checks.resize_request) {
+            $until = [DateTime]::UtcNow.AddSeconds(7)
+            do {
+                $current = [ViewportNative]::Bounds($browser)
+                $newOuter = [ViewportNative]::Bounds($root)
+                $rootDelta = if ($targetWidth -ne $outer.Width) {$outer.Width-$newOuter.Width} else {$outer.Height-$newOuter.Height}
+                $browserDelta = if ($targetWidth -ne $outer.Width) {$initial.Width-$current.Width} else {$initial.Height-$current.Height}
+                $checks.root_resize_observed = ($rootDelta -ge 50)
+                $checks.browser_resize_observed = ($browserDelta -ge 40 -and [Math]::Abs($rootDelta-$browserDelta) -le 24)
+                $checks.resize_geometry = ($checks.root_resize_observed -and $checks.browser_resize_observed -and (Test-Geometry $browser))
+                if ($checks.resize_geometry) { break }
+                Start-Sleep -Milliseconds 100
+            } while ([DateTime]::UtcNow -lt $until)
+        }
+        $dimensions.root_after_width = $newOuter.Width
+        $dimensions.root_after_height = $newOuter.Height
         $dimensions.resized_width = $current.Width
         $dimensions.resized_height = $current.Height
-        if (!$checks.resize_geometry) { throw 'RESIZE_GEOMETRY_UNOBSERVED' }
+        # Do not waive failed resize evidence. Continue independent
+        # keyboard/visibility/focus assertions to avoid hiding further defects.
         $stage = 'SessionsShortcut'
         Send-Shortcut '^4'
         $checks.sessions_shortcut = Wait-Selected 'Tab.Sessions'
@@ -258,9 +298,10 @@ public static class ViewportNative {
     } catch {
         $fault = [ordered]@{stage=$stage;hresult=$_.Exception.HResult}
     }
-    [ordered]@{stage=$stage;checks=$checks;dimensions=$dimensions;fault=$fault;passed=($stage -eq 'Complete' -and !$fault)} |
+    $observerPassed = ($stage -eq 'Complete' -and !$fault -and $checks.resize_geometry)
+    [ordered]@{stage=$stage;checks=$checks;dimensions=$dimensions;fault=$fault;passed=$observerPassed} |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Output 'observer.json')
-    if ($fault) { exit 1 }
+    if (!$observerPassed) { exit 1 }
     exit 0
 }
 if (Test-Path -LiteralPath $Output) { throw 'FRESH_OUTPUT_REQUIRED' }
