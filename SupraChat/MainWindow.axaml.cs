@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Avalonia;
 using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -36,6 +37,7 @@ public partial class MainWindow : Window
     private NativeReviewOwnerLifetime? _nativeMetadataOwnerLifetime;
     private SharedSessionLedger? _nativeMetadataLedger;
     private int _chatWebViewMountEpoch;
+    private bool _focusChatWhenVisible;
     private string _nativeMetadataOutputDirectory = Path.Combine(AppState.DirectoryPath, "metadata-experiments");
 
     public MainWindow()
@@ -47,6 +49,11 @@ public partial class MainWindow : Window
             StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, ++_chatWebViewMountEpoch);
         ChatView.DetachedFromVisualTree += (_, _) =>
             StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Detached, _chatWebViewMountEpoch);
+        RootTabs.SelectionChanged += (_, e) =>
+        {
+            if (ReferenceEquals(e.Source, RootTabs)) UpdateChatViewport();
+        };
+        LayoutUpdated += (_, _) => UpdateChatViewport();
         if (OperatingSystem.IsWindows())
             _nativeMetadataOwnerLifetime = NativeReviewOwnerLifetime.Attach(this, () => _nativeMetadataWindow as NativeMetadataReviewWindow);
         ShowTrace("status");
@@ -55,7 +62,7 @@ public partial class MainWindow : Window
         if (string.Equals(initialTab, "Sessions", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(initialTab, "3", StringComparison.OrdinalIgnoreCase))
         {
-            RootTabs.SelectedIndex = 3;
+            RootTabs.SelectedItem = SessionsTab;
         }
         Opened += async (_, _) =>
         {
@@ -80,6 +87,42 @@ public partial class MainWindow : Window
         _ = InitializeAgentLabAsync();
     }
 
+    // The slot belongs to the selected tab; the native browser does not.
+    // Hide the native child on tab changes without removing its visual parent.
+    // LayoutUpdated also handles resize, scaling, and template layout changes.
+    private void UpdateChatViewport()
+    {
+        if (RootTabs.SelectedIndex != 0)
+        {
+            _focusChatWhenVisible = false;
+            ChatView.IsVisible = false;
+            ChatViewportLayer.IsHitTestVisible = false;
+            return;
+        }
+
+        var position = ChatViewportSlot.TranslatePoint(new Point(0, 0), ChatViewportLayer);
+        var bounds = ChatViewportSlot.Bounds;
+        if (position is not { } origin || bounds.Width <= 0 || bounds.Height <= 0 ||
+            !double.IsFinite(origin.X) || !double.IsFinite(origin.Y))
+        {
+            ChatView.IsVisible = false;
+            ChatViewportLayer.IsHitTestVisible = false;
+            return;
+        }
+
+        if (Canvas.GetLeft(ChatView) != origin.X) Canvas.SetLeft(ChatView, origin.X);
+        if (Canvas.GetTop(ChatView) != origin.Y) Canvas.SetTop(ChatView, origin.Y);
+        if (ChatView.Width != bounds.Width) ChatView.Width = bounds.Width;
+        if (ChatView.Height != bounds.Height) ChatView.Height = bounds.Height;
+        ChatViewportLayer.IsHitTestVisible = true;
+        ChatView.IsVisible = true;
+        if (_focusChatWhenVisible)
+        {
+            _focusChatWhenVisible = false;
+            ChatView.Focus();
+        }
+    }
+
     private void MainWindow_KeyDown(object? sender, KeyEventArgs e)
     {
         var primaryModifier = OperatingSystem.IsMacOS()
@@ -92,8 +135,9 @@ public partial class MainWindow : Window
         switch (e.Key)
         {
             case Key.D1:
+                _focusChatWhenVisible = true;
                 RootTabs.SelectedIndex = 0;
-                ChatView.Focus();
+                UpdateChatViewport();
                 e.Handled = true;
                 break;
             case Key.D2:
@@ -106,7 +150,7 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 break;
             case Key.D4:
-                RootTabs.SelectedIndex = 3;
+                RootTabs.SelectedItem = SessionsTab;
                 e.Handled = true;
                 break;
             case Key.L:
