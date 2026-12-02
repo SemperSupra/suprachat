@@ -1,5 +1,7 @@
 name: R98 actual native viewport qualification
 on:
+  push:
+    branches: [test/r99-viewport-focus-witness]
   pull_request:
     paths:
       - 'tools/r98/viewport/**'
