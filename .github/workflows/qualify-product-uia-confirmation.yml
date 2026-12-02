@@ -1,0 +1,35 @@
+name: Compare product Sessions confirmation and idle
+on:
+  pull_request:
+    paths:
+      - 'tools/product-uia-confirmation/**'
+      - '.github/workflows/qualify-product-uia-confirmation.yml'
+permissions:
+  contents: read
+jobs:
+  comparison:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [confirm, idle]
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish the product
+        run: dotnet publish SupraChat/SupraChat.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/r96-product"
+      - name: Observe the assigned arm
+        run: |
+          ./tools/product-uia-confirmation/Invoke-ConfirmationArm.ps1 -Executable "$env:RUNNER_TEMP/r96-product/SupraChat.exe" -Arm '${{ matrix.arm }}' -Output "$env:RUNNER_TEMP/r96-evidence"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: r96-product-uia-${{ matrix.arm }}
+          path: ${{ runner.temp }}/r96-evidence/receipt.json
+          if-no-files-found: warn
+          retention-days: 14
