@@ -110,6 +110,7 @@ $lastChatWebViewStage = 'UNAVAILABLE'
 $lastChatWebViewMountEpoch = $null
 $chatWebViewSequence = 0
 $chatWebViewSequenceInvalid = $false
+$chatWebViewEvents = [System.Collections.Generic.List[object]]::new()
 $outerComponent = 'UNAVAILABLE'
 $innerComponent = 'UNAVAILABLE'
 $innerKind = 'UNAVAILABLE'
@@ -137,6 +138,11 @@ if ($fatalCount -eq 1) {
                 $lastChatWebViewStage = $stage
                 $lastChatWebViewMountEpoch = $epoch
                 $chatWebViewSequence = [int]$Matches[3]
+                $chatWebViewEvents.Add([ordered]@{
+                    sequence = $chatWebViewSequence
+                    stage = $stage
+                    mount_epoch = $epoch
+                })
             } else {
                 $chatWebViewSequenceInvalid = $true
             }
@@ -158,6 +164,7 @@ if ($chatWebViewSequenceInvalid) {
     $lastChatWebViewStage = 'UNAVAILABLE'
     $lastChatWebViewMountEpoch = $null
     $chatWebViewSequence = 0
+    $chatWebViewEvents.Clear()
 }
 # Additive optional v3 fields, never equate the producer and observer errors.
 $producerComHResult = $null
@@ -187,6 +194,7 @@ $receipt = [ordered]@{
     last_pre_fatal_chat_webview_stage = $lastChatWebViewStage
     last_pre_fatal_chat_webview_mount_epoch = $lastChatWebViewMountEpoch
     pre_fatal_chat_webview_observation_count = $chatWebViewSequence
+    pre_fatal_chat_webview_observations = $chatWebViewEvents.ToArray()
     pre_fatal_chat_webview_sequence_invalid = $chatWebViewSequenceInvalid
     pre_fatal_chat_webview_observation_limit_reached = ($chatWebViewSequence -eq 64)
     outer_throw_component_observed = $outerComponent

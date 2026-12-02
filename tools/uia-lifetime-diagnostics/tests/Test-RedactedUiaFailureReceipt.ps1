@@ -35,6 +35,11 @@ try {
         $d.last_pre_fatal_chat_webview_stage -cne 'EnvironmentConfigured' -or
         $d.last_pre_fatal_chat_webview_mount_epoch -ne 2 -or
         $d.pre_fatal_chat_webview_observation_count -ne 2 -or $d.pre_fatal_chat_webview_sequence_invalid -or
+        $d.pre_fatal_chat_webview_observations.Count -ne 2 -or
+        $d.pre_fatal_chat_webview_observations[0].stage -cne 'Attached' -or
+        $d.pre_fatal_chat_webview_observations[1].stage -cne 'EnvironmentConfigured' -or
+        $d.pre_fatal_chat_webview_observations[1].sequence -ne 2 -or
+        $d.pre_fatal_chat_webview_observations[1].mount_epoch -ne 2 -or
         $d.outer_throw_component_observed -cne 'AVALONIA_BASE' -or
         $d.inner_throw_component_observed -cne 'WEBVIEW2' -or
         $d.inner_exception_category_observed -cne 'COM' -or $d.inner_chain_truncated -ne $false -or
@@ -60,6 +65,7 @@ try {
         ) | Set-Content -LiteralPath $startup -Encoding UTF8
         $d = & $tool -StartupLog $startup | ConvertFrom-Json
         if (-not $d.pre_fatal_chat_webview_sequence_invalid -or $d.pre_fatal_chat_webview_observation_count -ne 0 -or
+            $d.pre_fatal_chat_webview_observations.Count -ne 0 -or
             $d.last_pre_fatal_chat_webview_stage -cne 'UNAVAILABLE' -or $null -ne $d.last_pre_fatal_chat_webview_mount_epoch) {
             throw 'INVALID_WEBVIEW_SEQUENCE_ACCEPTED'
         }
@@ -68,7 +74,8 @@ try {
     $fatalLines = @(($ts + 'fatal-startup-exception'), ($ts + 'fatal-exception-kind=COM'))
     ($boundedLines + $fatalLines) | Set-Content -LiteralPath $startup -Encoding UTF8
     $d = & $tool -StartupLog $startup | ConvertFrom-Json
-    if (-not $d.pre_fatal_chat_webview_observation_limit_reached -or $d.pre_fatal_chat_webview_observation_count -ne 64) {
+    if (-not $d.pre_fatal_chat_webview_observation_limit_reached -or $d.pre_fatal_chat_webview_observation_count -ne 64 -or
+        $d.pre_fatal_chat_webview_observations.Count -ne 64 -or $d.pre_fatal_chat_webview_observations[63].sequence -ne 64) {
         throw 'WEBVIEW_SEQUENCE_LIMIT_NOT_REPORTED'
     }
     ($boundedLines + ($ts + 'chat-webview-stage=Attached mount-epoch=2 seq=65') + $fatalLines) |
