@@ -17,6 +17,8 @@ if ($ProducerId) {
     $checks = [ordered]@{}
     $dimensions = [ordered]@{}
     $fault = $null
+    $script:inputPhase = 'None'
+    $inputMarkers = [Collections.Generic.List[string]]::new()
     try {
         Add-Type -AssemblyName UIAutomationClient
         Add-Type -AssemblyName UIAutomationTypes
@@ -138,18 +140,40 @@ public static class ViewportNative {
             } while ([DateTime]::UtcNow -lt $until)
             return $false
         }
-        function Send-Shortcut([string]$Key) {
+        function Mark-Input([string]$Label,[string]$Phase) {
+            $script:inputPhase = "$Label.$Phase"
+            $inputMarkers.Add($script:inputPhase)
+        }
+        function Send-Shortcut([string]$Key,[ValidateSet('StartupReturn','Sessions','Return')][string]$Label) {
+            Mark-Input $Label 'OwnerCheck'
             if (![ViewportNative]::IsWindow($root) -or [ViewportNative]::Owner($root) -ne $ProducerId) { throw 'OWNER_LOST' }
             $null = [ViewportNative]::SetForegroundWindow($root)
+            Mark-Input $Label 'FindFocusPeer'
             $focusPeer = Find-Owned 'Nav.Home'
             if (!$focusPeer) { throw 'FOCUS_PEER_MISSING' }
+            Mark-Input $Label 'SetFocusEnter'
             $focusPeer.SetFocus()
-            $focus = [Windows.Automation.AutomationElement]::FocusedElement
-            if ([ViewportNative]::GetForegroundWindow() -ne $root -or !$focus -or
-                $focus.Current.ProcessId -ne $ProducerId -or $focus.Current.AutomationId -ne 'Nav.Home') {
-                throw 'INPUT_OWNER_UNCONFIRMED'
+            Mark-Input $Label 'SetFocusReturn'
+            # SetFocus is an external request; its return is not the focus
+            # witness. Wait for the same foreground/peer proof before any key.
+            $until = [DateTime]::UtcNow.AddSeconds(3)
+            $verified = $false
+            Mark-Input $Label 'FocusWitnessEnter'
+            do {
+                $focus = [Windows.Automation.AutomationElement]::FocusedElement
+                $verified = ([ViewportNative]::GetForegroundWindow() -eq $root -and $focus -and
+                    $focus.Current.ProcessId -eq $ProducerId -and $focus.Current.AutomationId -eq 'Nav.Home')
+                if ($verified) { break }
+                Start-Sleep -Milliseconds 50
+            } while ([DateTime]::UtcNow -lt $until)
+            if (!$verified) { throw 'INPUT_OWNER_UNCONFIRMED' }
+            Mark-Input $Label 'FocusWitnessReturn'
+            if ([ViewportNative]::GetForegroundWindow() -ne $root -or [ViewportNative]::Owner($root) -ne $ProducerId) {
+                throw 'FOREGROUND_LOST_BEFORE_KEY'
             }
+            Mark-Input $Label 'KeyEnter'
             [Windows.Forms.SendKeys]::SendWait($Key)
+            Mark-Input $Label 'KeyReturn'
         }
         function Wait-Browser {
             $until = [DateTime]::UtcNow.AddSeconds(25)
@@ -183,8 +207,10 @@ public static class ViewportNative {
             $checks.startup_browser_hidden = ([ViewportNative]::VisibleBrowserChildren($root).Count -eq 0)
             if (!$checks.startup_browser_hidden) { throw 'STARTUP_BROWSER_VISIBLE' }
             $stage = 'StartupReturnShortcut'
-            Send-Shortcut '^1'
+            Send-Shortcut '^1' 'StartupReturn'
+            Mark-Input 'StartupReturn' 'SelectionEnter'
             if (!(Wait-Selected 'Tab.ChatGPT')) { throw 'STARTUP_RETURN_MISSING' }
+            Mark-Input 'StartupReturn' 'SelectionReturn'
         }
         $stage = 'InitialGeometry'
         $browser = Wait-Browser
@@ -249,9 +275,11 @@ public static class ViewportNative {
         # Do not waive failed resize evidence. Continue independent
         # keyboard/visibility/focus assertions to avoid hiding further defects.
         $stage = 'SessionsShortcut'
-        Send-Shortcut '^4'
+        Send-Shortcut '^4' 'Sessions'
+        Mark-Input 'Sessions' 'SelectionEnter'
         $checks.sessions_shortcut = Wait-Selected 'Tab.Sessions'
         if (!$checks.sessions_shortcut) { throw 'SESSIONS_SHORTCUT_WRONG' }
+        Mark-Input 'Sessions' 'SelectionReturn'
         $until = [DateTime]::UtcNow.AddSeconds(5)
         $checks.hidden_same_window = $false
         do {
@@ -268,9 +296,11 @@ public static class ViewportNative {
             [ViewportNative]::Within($root,$focusHandle) -and ![ViewportNative]::Within($browser,$focusHandle))
         if (!$checks.hidden_focus_outside_browser) { throw 'HIDDEN_FOCUS_UNPROVEN' }
         $stage = 'ReturnShortcut'
-        Send-Shortcut '^1'
+        Send-Shortcut '^1' 'Return'
+        Mark-Input 'Return' 'SelectionEnter'
         $checks.return_shortcut = Wait-Selected 'Tab.ChatGPT'
         if (!$checks.return_shortcut) { throw 'RETURN_SHORTCUT_WRONG' }
+        Mark-Input 'Return' 'SelectionReturn'
         $until = [DateTime]::UtcNow.AddSeconds(7)
         $checks.return_same_window = $false
         do {
@@ -296,10 +326,14 @@ public static class ViewportNative {
         if (!$checks.return_focus) { throw 'RETURN_FOCUS_UNPROVEN' }
         $stage = 'Complete'
     } catch {
-        $fault = [ordered]@{stage=$stage;hresult=$_.Exception.HResult}
+        $allowedReasons = @('OWNER_LOST','FOCUS_PEER_MISSING','INPUT_OWNER_UNCONFIRMED','FOREGROUND_LOST_BEFORE_KEY',
+            'STARTUP_RETURN_MISSING','SESSIONS_SHORTCUT_WRONG','RETURN_SHORTCUT_WRONG','HIDDEN_NATIVE_WINDOW_UNPROVEN',
+            'HIDDEN_FOCUS_UNPROVEN','RETURN_GEOMETRY_UNPROVEN','RETURN_FOCUS_UNPROVEN')
+        $reason = if ($_.Exception.Message -cin $allowedReasons) { $_.Exception.Message } else { 'OTHER_OR_UNCLASSIFIED' }
+        $fault = [ordered]@{stage=$stage;input_phase=$script:inputPhase;reason=$reason;hresult=$_.Exception.HResult}
     }
     $observerPassed = ($stage -eq 'Complete' -and !$fault -and $checks.resize_geometry)
-    [ordered]@{stage=$stage;checks=$checks;dimensions=$dimensions;fault=$fault;passed=$observerPassed} |
+    [ordered]@{stage=$stage;checks=$checks;dimensions=$dimensions;input_markers=@($inputMarkers.ToArray());fault=$fault;passed=$observerPassed} |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Output 'observer.json')
     if (!$observerPassed) { exit 1 }
     exit 0
