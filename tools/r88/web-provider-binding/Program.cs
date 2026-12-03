@@ -21,8 +21,6 @@ ProviderOperation Op(ProviderBinding x) => new(ProviderAdmission.OperationSchema
     x.SessionId, x.BindingId, x.ProviderId, x.AccountRef, x.ModelRef, x.EndpointPolicyRef,
     x.CapabilityRevision, x.AuthGeneration, x.SessionEpoch, x.BindingRevision, x.AdapterVersion,
     "synthetic-observe", digest);
-bool Opaque(string? v) => v is {Length: > 0 and <= 64} &&
-    v.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-' or '_');
 string? Host(string id) => id switch { "chatgpt" => "chatgpt.com", "gemini" => "gemini.google.com", _ => null };
 bool OriginMatches(string provider, string target)
 {
@@ -34,10 +32,18 @@ bool OriginMatches(string provider, string target)
 }
 bool WebObserve(ProviderBinding binding, ProviderOperation operation, ProviderSurface intended,
     string target, string boundProfile, string presentedProfile, CapabilityState capability = CapabilityState.Supported) =>
-    binding.Surface == ProviderSurface.Web && intended == ProviderSurface.Web &&
+    binding.Surface == ProviderSurface.Web &&
     Host(binding.ProviderId) is not null && binding.EndpointPolicyRef == binding.ProviderId + "-web" &&
-    Opaque(boundProfile) && presentedProfile == boundProfile && OriginMatches(binding.ProviderId, target) &&
-    ProviderAdmission.Evaluate(binding, Cap(binding, capability), operation).Admitted;
+    OriginMatches(binding.ProviderId, target) &&
+    ProviderAdmission.Evaluate(
+        binding with { Schema = ProviderAdmission.BindingSchemaV2, WebProfileRef = boundProfile },
+        Cap(binding, capability),
+        operation with
+        {
+            Schema = ProviderAdmission.OperationSchemaV2,
+            IntendedSurface = intended,
+            WebProfileRef = presentedProfile
+        }).Admitted;
 string? Migrate(string sourceSchema, string? provider, bool knownChatGptProvenance) =>
     sourceSchema switch {
         "legacy-chatgpt/v1" when provider is null && knownChatGptProvenance => "chatgpt",
@@ -77,8 +83,7 @@ Require(Migrate("future-schema", "chatgpt", true) is null, "FUTURE_SCHEMA");
 Require(ConversationKey(a, "profile-a", "fixture") != ConversationKey(b, "profile-b", "fixture"), "PROVIDER_COLLISION");
 Require(ConversationKey(a, "profile-a", "fixture") != ConversationKey(a with { AccountRef = "acct-b" }, "profile-a", "fixture"), "ACCOUNT_COLLISION");
 Require(ConversationKey(a, "profile-a", "fixture") != ConversationKey(a, "profile-b", "fixture"), "PROFILE_COLLISION");
-// Current RDTE operation lacks Surface. Explicit wrapper check above is required;
-// demonstrate the gap without asserting the production core has this vulnerability.
+// Preserve historical v1 behavior for its fixtures. WebObserve above exercises v2.
 Require(ProviderAdmission.Evaluate(a with { Surface = ProviderSurface.Api }, Cap(a), Op(a)).Admitted,
     "EXISTING_CONTRACT_SURFACE_NOT_IN_OPERATION");
-Console.WriteLine($"PASS_SYNTHETIC_WEB_BINDING_ONLY checks={checks} providers=2 existing_surface_gap_observed=true live_network=false production_changed=false");
+Console.WriteLine($"PASS_SYNTHETIC_WEB_BINDING_ONLY checks={checks} providers=2 v2_surface_profile_enforced=true legacy_v1_surface_gap_observed=true live_network=false production_changed=false");
