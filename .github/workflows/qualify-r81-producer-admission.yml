@@ -1,0 +1,40 @@
+name: R81 actual explicit producer admission
+on:
+  pull_request:
+    paths:
+      - 'SupraChat.Automation/W9DurableSessionStore.cs'
+      - 'SupraChat.W9TypedTask/Program.cs'
+      - '.github/workflows/qualify-r81-producer-admission.yml'
+permissions:
+  contents: read
+jobs:
+  producer:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Exercise actual task with six denied producer commits and explicit positive
+        run: dotnet run --project SupraChat.W9TypedTask/SupraChat.W9TypedTask.csproj -c Release -- producer-admission-run r81
+      - name: Publish only actual task products and fixed receipts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r81-producer-admission-${{ matrix.os }}
+          path: |
+            r81/positive/result.csv
+            r81/positive/validation.json
+            r81/positive/receipt.json
+            r81/producer-admission-receipt.json
+            r81/sequence/result.csv
+            r81/digest/result.csv
+          if-no-files-found: error
+          retention-days: 14
