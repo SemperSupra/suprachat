@@ -20,6 +20,16 @@ public sealed class W9DurableSessionStore : IDisposable
     private readonly string? _testFault;
     private bool _migrationSealed;
     private readonly bool _recoveryFixture;
+    private readonly bool _typedFixture;
+    private string _recoverySchema = RecoveryStoreSchema;
+    private RecoveryMetadataSnapshot? _typedMetadata;
+    private Func<SessionLedgerCheckpoint,RecoveryMetadataSnapshot?,RecoveryMetadataSnapshot>? _typedProposal;
+    private Func<SessionLedgerCheckpoint,IReadOnlyList<RecoveryOwnerAnchor>>? _typedAnchors;
+    private Func<TypedValidationCommitAuthorization?>? _typedValidationAuthorization;
+    private Func<TypedProducerCommitAuthorization?>? _typedProducerAuthorization;
+    internal sealed record TypedProducerCommitAuthorization(OperationBinding Binding, OperationObservation? Observation, bool Allowed);
+    internal sealed record TypedValidationCommitAuthorization(OperationValidationAdmission Admission, long Sequence, string EvidenceSha256);
+    internal const string TypedStoreSchema = "suprachat-w9-w6-typed-recovery-envelope/v3";
     private long _recoveryRevision;
     private string? _recoveryDigest;
     private SessionLedgerCheckpoint? _recoveredCheckpoint;
@@ -42,9 +52,20 @@ public sealed class W9DurableSessionStore : IDisposable
         return new W9DurableSessionStore(absolutePath, (expectedRevision,expectedDigest));
     }
 
-    private W9DurableSessionStore(string absolutePath, (long Revision,string Digest)? recovery)
+    // Explicit internal disposable host only; no production migration caller.
+    internal static W9DurableSessionStore OpenTypedRecoveryFixture(string absolutePath,long revision,string digest)
+    {
+        if (Environment.GetEnvironmentVariable("SUPRACHAT_W9_DISPOSABLE_ONLY") != "yes")
+            throw new InvalidOperationException("DISPOSABLE_RECOVERY_ONLY");
+        if (!Path.IsPathFullyQualified(absolutePath) || !File.Exists(absolutePath) ||
+            revision < 1 || !CanonicalDigest(digest))
+            throw new ArgumentException("EXPLICIT_EXISTING_RECOVERY_BINDING_REQUIRED");
+        return new W9DurableSessionStore(absolutePath,(revision,digest),true);
+    }
+    private W9DurableSessionStore(string absolutePath, (long Revision,string Digest)? recovery, bool typed=false)
     {
         _recoveryFixture = recovery.HasValue;
+        _typedFixture = typed;
         if (!Path.IsPathFullyQualified(absolutePath) ||
             !Directory.Exists(Path.GetDirectoryName(absolutePath)))
             throw new ArgumentException("EXPLICIT_EXISTING_ABSOLUTE_STORE_DIRECTORY_REQUIRED");
@@ -86,8 +107,9 @@ public sealed class W9DurableSessionStore : IDisposable
             var schema = cmd.ExecuteScalar();
             if (_recoveryFixture)
             {
-                if (schema is not string id || id != RecoveryStoreSchema)
+                if (schema is not string id || (id != RecoveryStoreSchema && (!_typedFixture || id != TypedStoreSchema)))
                     throw new InvalidDataException("RECOVERY_SCHEMA_REQUIRED");
+                _recoverySchema=id;
                 var expected = recovery!.Value;
                 _recoveredCheckpoint = ReadRecoveryCheckpoint(expected.Revision, expected.Digest);
                 _recoveryRevision = expected.Revision;
@@ -240,7 +262,7 @@ public sealed class W9DurableSessionStore : IDisposable
     // and authenticated owner-epoch composition remain a separate gate.
     internal SharedSessionLedger CreateRecoveryFixtureLedger()
     {
-        if (!_recoveryFixture || _recoveredCheckpoint is null ||
+        if (!_recoveryFixture || _typedFixture || _recoveredCheckpoint is null ||
             Interlocked.Exchange(ref _recoveryLedgerIssued,1) != 0)
             throw new InvalidOperationException("RECOVERY_FIXTURE_SINGLE_LEDGER_REQUIRED");
         var checkpoint=_recoveredCheckpoint;
@@ -248,13 +270,43 @@ public sealed class W9DurableSessionStore : IDisposable
         return new SharedSessionLedger(checkpoint, SaveRecoveryCheckpoint);
     }
 
+    // The caller is the disposable host, not a deserialized client. The
+    // independently supplied fixture anchors are not OS authentication.
+    // Propose a new snapshot only inside the existing ledger commit hook.
+    internal SharedSessionLedger CreateTypedRecoveryFixtureLedger(
+        Func<SessionLedgerCheckpoint,RecoveryMetadataSnapshot?,RecoveryMetadataSnapshot> proposal,
+        Func<SessionLedgerCheckpoint,IReadOnlyList<RecoveryOwnerAnchor>> anchors,
+        Func<TypedValidationCommitAuthorization?>? validationAuthorization = null,
+        Func<TypedProducerCommitAuthorization?>? producerAuthorization = null)
+    {
+        ArgumentNullException.ThrowIfNull(proposal);
+        ArgumentNullException.ThrowIfNull(anchors);
+        if (!_typedFixture || _recoveredCheckpoint is null ||
+            Interlocked.Exchange(ref _recoveryLedgerIssued,1)!=0)
+            throw new InvalidOperationException("RECOVERY_FIXTURE_SINGLE_LEDGER_REQUIRED");
+        var cp=_recoveredCheckpoint;
+        if (_typedMetadata is not null)
+            _=RecoveryMetadataBinding.ValidateAndProject(cp,_typedMetadata,anchors(cp));
+        _typedProposal=proposal; _typedAnchors=anchors;
+        _typedValidationAuthorization=validationAuthorization;
+        _typedProducerAuthorization=producerAuthorization;
+        _recoveredCheckpoint=null;
+        return new SharedSessionLedger(cp,SaveRecoveryCheckpoint);
+    }
+
+    // Read-only fixture projection, no effect authority. Only call before
+    // issuing the ledger, or in the same single-threaded disposable host.
+    internal RecoveryMetadataSnapshot? ReadTypedFixtureSnapshot() =>
+        !_typedFixture ? throw new InvalidOperationException("TYPED_FIXTURE_REQUIRED") :
+        _typedMetadata is null ? null : JsonSerializer.Deserialize<RecoveryMetadataSnapshot>(JsonSerializer.Serialize(_typedMetadata));
+
     private SessionLedgerCheckpoint ReadRecoveryCheckpoint(long expectedRevision,string expectedDigest)
     {
         string content;
         using (var command=Command("SELECT schema_id,revision,sha256,json FROM checkpoint WHERE slot=1"))
         using (var row=command.ExecuteReader())
         {
-            if (!row.Read() || row.GetString(0)!=RecoveryStoreSchema ||
+            if (!row.Read() || row.GetString(0)!=_recoverySchema ||
                 row.GetInt64(1)!=expectedRevision || row.GetString(2)!=expectedDigest)
                 throw new InvalidDataException("RECOVERY_BINDING_MISMATCH");
             content=row.GetString(3);
@@ -264,12 +316,22 @@ public sealed class W9DurableSessionStore : IDisposable
         using var doc=JsonDocument.Parse(content,new JsonDocumentOptions{MaxDepth=32});
         var obj=doc.RootElement;
         var fields=new HashSet<string>(StringComparer.Ordinal) {
-            "schema","legacy_schema","legacy_sha256","legacy_json","workspaces","operations","runtime_admitted"};
+            "schema","legacy_schema","legacy_sha256","legacy_json","runtime_admitted"};
+        if (_recoverySchema==TypedStoreSchema) fields.Add("metadata");
+        else { fields.Add("workspaces"); fields.Add("operations"); }
         if (obj.ValueKind!=JsonValueKind.Object || obj.EnumerateObject().Any(p=>!fields.Remove(p.Name)) ||
-            fields.Count!=0 || obj.GetProperty("schema").GetString()!=RecoveryStoreSchema ||
+            fields.Count!=0 || obj.GetProperty("schema").GetString()!=_recoverySchema ||
             obj.GetProperty("legacy_schema").GetString()!=StoreSchema)
             throw new InvalidDataException("RECOVERY_ENVELOPE_INVALID");
-        if (obj.GetProperty("workspaces").ValueKind!=JsonValueKind.Array ||
+        if (_recoverySchema==TypedStoreSchema)
+        {
+            if (!_typedFixture || obj.GetProperty("runtime_admitted").ValueKind!=JsonValueKind.False)
+                throw new InvalidDataException("RECOVERY_METADATA_NOT_ADMITTED");
+            _typedMetadata=obj.GetProperty("metadata").Deserialize<RecoveryMetadataSnapshot>(
+                new JsonSerializerOptions {UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow})
+                ?? throw new InvalidDataException("RECOVERY_EMPTY_TYPED_METADATA");
+        }
+        else if (obj.GetProperty("workspaces").ValueKind!=JsonValueKind.Array ||
             obj.GetProperty("operations").ValueKind!=JsonValueKind.Array ||
             obj.GetProperty("workspaces").GetArrayLength()!=0 ||
             obj.GetProperty("operations").GetArrayLength()!=0 ||
@@ -300,8 +362,21 @@ public sealed class W9DurableSessionStore : IDisposable
             var legacy=JsonSerializer.Serialize(checkpoint);
             if (Encoding.UTF8.GetByteCount(legacy)>2_000_000)
                 throw new InvalidDataException("RECOVERY_CHECKPOINT_CAPACITY");
-            var envelope=JsonSerializer.Serialize(new {
-                schema=RecoveryStoreSchema,legacy_schema=StoreSchema,
+            RecoveryMetadataSnapshot? next=null;
+            var nextSchema=_typedFixture?TypedStoreSchema:RecoveryStoreSchema;
+            string envelope;
+            if (_typedFixture)
+            {
+                next=_typedProposal!(checkpoint,ReadTypedFixtureSnapshot());
+                _=RecoveryMetadataBinding.ValidateAndProject(checkpoint,next,_typedAnchors!(checkpoint));
+                ValidateTypedFixtureTransition(_typedMetadata,next,_typedValidationAuthorization,_typedProducerAuthorization);
+                // Freeze arrays before retaining the checkpoint in this host.
+                next=JsonSerializer.Deserialize<RecoveryMetadataSnapshot>(JsonSerializer.Serialize(next))!;
+                envelope=JsonSerializer.Serialize(new {schema=nextSchema,legacy_schema=StoreSchema,
+                    legacy_sha256=Hash(legacy),legacy_json=legacy,metadata=next,runtime_admitted=false});
+            }
+            else envelope=JsonSerializer.Serialize(new {
+                schema=nextSchema,legacy_schema=StoreSchema,
                 legacy_sha256=Hash(legacy),legacy_json=legacy,
                 workspaces=Array.Empty<object>(),operations=Array.Empty<object>(),runtime_admitted=false
             });
@@ -309,10 +384,11 @@ public sealed class W9DurableSessionStore : IDisposable
                 throw new InvalidDataException("RECOVERY_ENVELOPE_CAPACITY");
             var digest=Hash(envelope);
             using var tx=_db.BeginTransaction(deferred:false);
-            using (var put=Command(@"UPDATE checkpoint SET revision=revision+1,sha256=$new,json=$json
+            using (var put=Command(@"UPDATE checkpoint SET schema_id=$nextSchema,revision=revision+1,sha256=$new,json=$json
                 WHERE slot=1 AND schema_id=$schema AND revision=$revision AND sha256=$old",tx))
             {
-                put.Parameters.AddWithValue("$schema",RecoveryStoreSchema);
+                put.Parameters.AddWithValue("$schema",_recoverySchema);
+                put.Parameters.AddWithValue("$nextSchema",nextSchema);
                 put.Parameters.AddWithValue("$revision",_recoveryRevision);
                 put.Parameters.AddWithValue("$old",_recoveryDigest);
                 put.Parameters.AddWithValue("$new",digest);
@@ -323,9 +399,69 @@ public sealed class W9DurableSessionStore : IDisposable
             tx.Commit();
             _recoveryRevision++;
             _recoveryDigest=digest;
+            _recoverySchema=nextSchema;
+            _typedMetadata=next;
             if(_testFault=="RECOVERY_AFTER_COMMIT") Environment.Exit(89);
         }
         catch { Environment.Exit(78); throw; }
+    }
+
+    // Conservative first disposable tranche: no removal, ownership/epoch
+    // reassignment, or history rewrite. One reducer transition per attempt
+    // per durable commit. No new attempt may be introduced as already run.
+    private static void ValidateTypedFixtureTransition(RecoveryMetadataSnapshot? prior,RecoveryMetadataSnapshot next,
+        Func<TypedValidationCommitAuthorization?>? validationAuthorization,
+        Func<TypedProducerCommitAuthorization?>? producerAuthorization)
+    {
+        var old=prior?.Attempts.ToDictionary(x=>x.Operation.Binding.AttemptId) ?? new();
+        var fresh=next.Attempts.ToDictionary(x=>x.Operation.Binding.AttemptId);
+        foreach(var p in old.Values)
+        {
+            if (!fresh.TryGetValue(p.Operation.Binding.AttemptId,out var n) ||
+                p.WorkspaceId!=n.WorkspaceId || p.RuntimeBindingId!=n.RuntimeBindingId ||
+                p.Operation.Binding!=n.Operation.Binding)
+                throw new InvalidDataException("TYPED_ATTEMPT_HISTORY_REWRITE");
+            if (p.Operation==n.Operation) continue;
+            OperationTransition result;
+            if (n.Operation.LastValidation is { } validation)
+            {
+                // Restored/proposed evidence is not an authorization source.
+                // Ask the owning host inside the persistence gate for its
+                // separately issued, current decision. No implicit grant.
+                var authorization=validationAuthorization?.Invoke();
+                if (authorization is null || authorization.Sequence!=validation.Sequence ||
+                    authorization.EvidenceSha256!=validation.EvidenceSha256)
+                    throw new InvalidDataException("TYPED_VALIDATION_COMMIT_AUTHORIZATION_REQUIRED");
+                result=OperationLifecycle.ValidateResult(p.Operation,validation,authorization.Admission);
+            }
+            else if (n.Operation.LastObservation is { } observation)
+            {
+                var authorization=producerAuthorization?.Invoke();
+                if (authorization is null || !authorization.Allowed ||
+                    authorization.Binding!=p.Operation.Binding || authorization.Observation!=observation)
+                    throw new InvalidDataException("TYPED_PRODUCER_COMMIT_AUTHORIZATION_REQUIRED");
+                result=OperationLifecycle.Apply(p.Operation,observation,authorization.Binding);
+            }
+            else throw new InvalidDataException("TYPED_ATTEMPT_TRANSITION_REFUSED");
+            if(!result.Applied || result.State!=n.Operation)
+                throw new InvalidDataException("TYPED_ATTEMPT_TRANSITION_REFUSED");
+        }
+        foreach(var n in fresh.Values)
+        {
+            if(old.ContainsKey(n.Operation.Binding.AttemptId)) continue;
+            var authorization=producerAuthorization?.Invoke();
+            if(n.Operation!=OperationLifecycle.Initial(n.Operation.Binding) ||
+                authorization is null || !authorization.Allowed ||
+                authorization.Binding!=n.Operation.Binding || authorization.Observation is not null)
+                throw new InvalidDataException("TYPED_NEW_ATTEMPT_MUST_BE_EXPLICITLY_ADMITTED");
+        }
+        foreach(var w in prior?.Workspaces??Array.Empty<RecoveryWorkspaceBinding>())
+        {
+            var n=next.Workspaces.SingleOrDefault(x=>x.Workspace.WorkspaceId==w.Workspace.WorkspaceId);
+            if(n is null || n.SessionId!=w.SessionId || n.OwnerActorId!=w.OwnerActorId || n.OwnerEpoch!=w.OwnerEpoch ||
+                n.Workspace.SessionRevision<w.Workspace.SessionRevision)
+                throw new InvalidDataException("TYPED_WORKSPACE_HISTORY_REWRITE");
+        }
     }
 
     private static string Hash(string s)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
