@@ -59,6 +59,52 @@ static (long Revision,string Digest,string Json) MakeMigrated(string path, bool 
     }
     return Read(path);
 }
+static void VerifyStrictCheckpointDecoding(string root)
+{
+    foreach (var duplicate in new[] { false, true })
+    {
+        var path = Path.Combine(root, duplicate ? "legacy-duplicate.sqlite" : "legacy-unknown.sqlite");
+        using var store = new W9DurableSessionStore(path);
+        var ledger = new SharedSessionLedger(store.Load(), store.Save);
+        Require(ledger.Open("strict-legacy-open", "automation", "synthetic").Applied, "strict seed");
+        var original = Read(path);
+        var payload = JsonNode.Parse(original.Json)!.AsObject();
+        payload["Sessions"]![0]!["SyntheticFutureProviderBinding"] = "fixture-only";
+        var json = duplicate
+            ? "{\"Sequence\":0," + original.Json[1..]
+            : payload.ToJsonString();
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = path, Pooling = false }.ToString()))
+        {
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE checkpoint SET json=$json,sha256=$digest WHERE slot=1";
+            cmd.Parameters.AddWithValue("$json", json);
+            cmd.Parameters.AddWithValue("$digest", Hash(json));
+            Require(cmd.ExecuteNonQuery() == 1, "strict fixture mutation");
+        }
+        var invalid = Read(path);
+        Refuse(() => store.Load(), "CHECKPOINT_JSON_INVALID");
+        Refuse(() => store.MigrateRecoveryEnvelope(invalid.Revision, invalid.Digest), "CHECKPOINT_JSON_INVALID");
+        Require(Read(path) == invalid, "legacy rejection leaves row untouched");
+    }
+
+    var recoveredPath = Path.Combine(root, "inner-unknown.sqlite");
+    var recovered = MakeMigrated(recoveredPath);
+    var envelope = JsonNode.Parse(recovered.Json)!.AsObject();
+    var inner = JsonNode.Parse(envelope["legacy_json"]!.GetValue<string>())!.AsObject();
+    inner["Sessions"]![0]!["SyntheticFutureProviderBinding"] = "fixture-only";
+    var invalidInner = inner.ToJsonString();
+    envelope["legacy_json"] = invalidInner;
+    envelope["legacy_sha256"] = Hash(invalidInner);
+    var digest = RewriteOwnedFixture(recoveredPath, envelope, refreshDigest: true);
+    var invalidRecovery = Read(recoveredPath);
+    Refuse(() => { using var rejected = W9DurableSessionStore.OpenRecoveryFixture(recoveredPath,
+        recovered.Revision, digest); }, "CHECKPOINT_JSON_INVALID");
+    Require(Read(recoveredPath) == invalidRecovery, "inner rejection leaves row untouched");
+    Console.WriteLine("R115_STRICT_CHECKPOINT_DECODING_PASS");
+}
+
 static void VerifyHistory(SharedSessionLedger ledger)
 {
     var replay=ledger.Open("r72-legacy-open","automation","fixture");
@@ -289,6 +335,7 @@ try
             "metadata"=>"RECOVERY_METADATA_NOT_ADMITTED",_=>"RECOVERY_ENVELOPE_INVALID"};
         Refuse(()=>{using var rejected=W9DurableSessionStore.OpenRecoveryFixture(path,row.Revision,digest);},reason);
     }
+    VerifyStrictCheckpointDecoding(root);
     VerifyProviderRoundtrip(root);
     Console.WriteLine("R72_W9_RECOVERY_ROUNDTRIP_PASS");
     return 0;
