@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SupraChat.ProviderContracts;
 
 // Synthetic RDTE types, not an alternative SupraChat ledger or production provider registry.
@@ -21,7 +23,11 @@ public sealed record ProviderBinding(
     long AuthGeneration,
     long SessionEpoch,
     long BindingRevision,
-    string AdapterVersion);
+    string AdapterVersion)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WebProfileRef { get; init; }
+}
 
 public sealed record ProviderCapabilities(
     string Schema,
@@ -44,7 +50,14 @@ public sealed record ProviderOperation(
     long BindingRevision,
     string AdapterVersion,
     string RequiredCapability,
-    string RequestDigest);
+    string RequestDigest)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProviderSurface? IntendedSurface { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WebProfileRef { get; init; }
+}
 
 public sealed record ProviderDecision(bool Admitted, string Code)
 {
@@ -68,14 +81,21 @@ public static class ProviderAdmission
     public const string CapabilitiesSchema = "suprachat-provider-capabilities/v1";
     public const string OperationSchema = "suprachat-provider-operation/v1";
 
+    public const string BindingSchemaV2 = "suprachat-provider-binding/v2";
+    public const string OperationSchemaV2 = "suprachat-provider-operation/v2";
+
     // Host-owned policy; adapter claims are insufficient for authorization.
     public static ProviderDecision Evaluate(
         ProviderBinding binding, ProviderCapabilities capabilities, ProviderOperation operation)
     {
-        if (binding.Schema != BindingSchema ||
-            capabilities.Schema != CapabilitiesSchema ||
-            operation.Schema != OperationSchema)
+        var isV1 = binding.Schema == BindingSchema && operation.Schema == OperationSchema;
+        var isV2 = binding.Schema == BindingSchemaV2 && operation.Schema == OperationSchemaV2;
+        if ((!isV1 && !isV2) || capabilities.Schema != CapabilitiesSchema)
             return ProviderDecision.Refuse("SCHEMA_UNSUPPORTED");
+
+        if (isV1 && (binding.WebProfileRef is not null ||
+                     operation.IntendedSurface is not null || operation.WebProfileRef is not null))
+            return ProviderDecision.Refuse("SCHEMA_FIELD_MISMATCH");
 
         if (string.IsNullOrWhiteSpace(binding.BindingId) ||
             string.IsNullOrWhiteSpace(binding.SessionId) ||
@@ -94,6 +114,28 @@ public static class ProviderAdmission
 
         if (!Enum.IsDefined(binding.Surface))
             return ProviderDecision.Refuse("INVALID_SURFACE");
+
+        if (isV2)
+        {
+            if (operation.IntendedSurface is not { } intended || !Enum.IsDefined(intended))
+                return ProviderDecision.Refuse("INVALID_OPERATION_SURFACE");
+
+            if (intended != binding.Surface)
+                return ProviderDecision.Refuse("SURFACE_MISMATCH");
+
+            if (binding.Surface == ProviderSurface.Web)
+            {
+                if (!IsOpaqueAlias(binding.WebProfileRef) || !IsOpaqueAlias(operation.WebProfileRef))
+                    return ProviderDecision.Refuse("INVALID_WEB_PROFILE");
+
+                if (!string.Equals(binding.WebProfileRef, operation.WebProfileRef, StringComparison.Ordinal))
+                    return ProviderDecision.Refuse("WEB_PROFILE_MISMATCH");
+            }
+            else if (binding.WebProfileRef is not null || operation.WebProfileRef is not null)
+            {
+                return ProviderDecision.Refuse("WEB_PROFILE_NOT_APPLICABLE");
+            }
+        }
 
         // These refs are *opaque aliases*, never emails, token strings or URLs.
         if (!IsOpaqueAlias(binding.AccountRef) || !IsOpaqueAlias(binding.EndpointPolicyRef))

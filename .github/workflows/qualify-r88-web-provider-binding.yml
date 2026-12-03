@@ -2,6 +2,8 @@ name: R88 synthetic Web provider binding
 on:
   pull_request:
     paths:
+      - 'SupraChat.ProviderContracts/**'
+      - 'SupraChat.ProviderContractTests/**'
       - 'tools/r88/web-provider-binding/**'
       - '.github/workflows/qualify-r88-web-provider-binding.yml'
 permissions:
