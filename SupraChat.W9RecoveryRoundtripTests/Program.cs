@@ -6,6 +6,8 @@ using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using SupraChat.Automation;
 using SupraChat.Core;
+using SupraChat.ProviderContracts;
+using static SyntheticWorkspaceRouting;
 
 static void Require(bool b,string label) { if(!b) throw new Exception(label); }
 static void Refuse(Action a,string reason)
@@ -101,6 +103,67 @@ static W9DurableSessionStore.ProviderCheckpointBinding[] ProviderSeeds(string en
 static SessionLedgerResult CommitProviderMetadata(SharedSessionLedger ledger, string sessionId) =>
     ledger.Change("provider-commit", "automation", sessionId, 0, "set-title", "Renamed fixture");
 
+static void VerifyRestoredRoutes(
+    IReadOnlyList<W9DurableSessionStore.ProviderCheckpointBinding> restored,
+    string chatGptSessionId, string geminiSessionId)
+{
+    RestoredWorkspaceIdentity Identity(string sessionId)
+    {
+        var row = restored.Single(binding => binding.SessionId == sessionId);
+        return new(row.SessionId, row.ProviderId, row.AccountRef, row.WebProfileRef);
+    }
+
+    // The host-side fixture supplies these independently of the reopened row.
+    // In particular, no auth, ledger or selection generation comes from storage.
+    static WorkspaceSelection Authority(string session, string provider, string account, string profile, long selection) =>
+        new(session, selection,
+            new ProviderBinding(ProviderAdmission.BindingSchemaV2, "authority-" + provider, session,
+                provider, ProviderSurface.Web, account, "web-default", provider + "-web", "caps-v1",
+                AuthGeneration: 5, SessionEpoch: 9, BindingRevision: 7, AdapterVersion: "fixture-v1")
+            { WebProfileRef = profile });
+
+    var chatGpt = Identity(chatGptSessionId);
+    var gemini = Identity(geminiSessionId);
+    var chatGptAuthority = Authority(chatGptSessionId, "chatgpt", "account-a", "profile-a", 3);
+    var geminiAuthority = Authority(geminiSessionId, "gemini", "account-b", "profile-b", 4);
+    var operation = Op(chatGptAuthority.Binding!) with
+    {
+        Schema = ProviderAdmission.OperationSchemaV2,
+        IntendedSurface = ProviderSurface.Web,
+        WebProfileRef = "profile-a"
+    };
+    var observation = new WorkspaceObservation(3, operation, "https://chatgpt.com/c/fixture");
+
+    Require(ResolveRestored(chatGpt, null) == new WorkspaceRoute("LIVE_AUTHORITY_REQUIRED"),
+        "restored identity alone provides no Home route");
+    Require(ResolveRestored(chatGpt, new WorkspaceSelection(chatGptSessionId, 3, null, true), observation)
+        == new WorkspaceRoute("LIVE_AUTHORITY_REQUIRED"), "legacy fallback cannot authorize restored observation");
+    Require(ResolveRestored(chatGpt, null, observation) == new WorkspaceRoute("LIVE_AUTHORITY_REQUIRED"),
+        "observation cannot supply its own authority");
+    Require(ResolveRestored(chatGpt, chatGptAuthority) == new WorkspaceRoute("HOME_ROUTE", "https://chatgpt.com/", "profile-a"),
+        "restored ChatGPT route uses matching host authority");
+    Require(ResolveRestored(gemini, geminiAuthority) == new WorkspaceRoute("HOME_ROUTE", "https://gemini.google.com/", "profile-b"),
+        "restored Gemini route uses its own profile");
+    Require(ResolveRestored(chatGpt, geminiAuthority) == new WorkspaceRoute("RESTORED_BINDING_MISMATCH"),
+        "other session cannot use restored binding");
+    Require(ResolveRestored(chatGpt, chatGptAuthority with { Binding = chatGptAuthority.Binding! with { AccountRef = "other" } })
+        == new WorkspaceRoute("RESTORED_BINDING_MISMATCH"), "wrong live account refused");
+    Require(ResolveRestored(chatGpt, chatGptAuthority with { Binding = chatGptAuthority.Binding! with { WebProfileRef = "profile-b" } })
+        == new WorkspaceRoute("RESTORED_BINDING_MISMATCH"), "wrong live profile refused");
+    Require(ResolveRestored(chatGpt, chatGptAuthority, observation)
+        == new WorkspaceRoute("OBSERVATION_ROUTE", observation.Target, "profile-a"), "current observation matches restored identity");
+    Require(ResolveRestored(chatGpt, chatGptAuthority, observation with { SelectionGeneration = 1 })
+        == new WorkspaceRoute("STALE_SELECTION"), "pre-reopen selection cannot observe");
+    Require(ResolveRestored(chatGpt, chatGptAuthority, observation with { Operation = operation with { SessionEpoch = 8 } })
+        == new WorkspaceRoute("STALE_GENERATION"), "stale session epoch cannot observe");
+    Require(ResolveRestored(chatGpt, chatGptAuthority, observation with { Operation = operation with { AuthGeneration = 4 } })
+        == new WorkspaceRoute("STALE_GENERATION"), "stale auth generation cannot observe");
+    Require(ResolveRestored(chatGpt, chatGptAuthority, observation with { Operation = operation with { BindingRevision = 6 } })
+        == new WorkspaceRoute("STALE_GENERATION"), "stale live binding revision cannot observe");
+    Require(ResolveRestored(chatGpt, chatGptAuthority, observation with { Target = "https://gemini.google.com/" })
+        == new WorkspaceRoute("ORIGIN_REFUSED"), "restored route refuses foreign origin");
+}
+
 static void VerifyProviderRoundtrip(string root)
 {
     foreach (var fault in new[] { "NORMAL", "RECOVERY_BEFORE_COMMIT", "RECOVERY_AFTER_COMMIT" })
@@ -160,6 +223,8 @@ static void VerifyProviderRoundtrip(string root)
             Refuse(() => recovered.CreateProviderRecoveryFixtureLedger(seeds), "PROVIDER_BINDINGS_ALREADY_PERSISTED");
             var copy = recovered.ReadProviderFixtureBindings();
             Require(copy.SequenceEqual(seeds), "two provider bindings round trip");
+            VerifyRestoredRoutes(copy, seeds[0].SessionId, seeds[1].SessionId);
+            Require(Read(path) == after, "read-only routing leaves reopened row unchanged");
             copy[0] = copy[0] with { WebProfileRef = "changed-after-read" };
 
             var ledger = recovered.CreateProviderRecoveryFixtureLedger();
@@ -202,6 +267,7 @@ static void VerifyProviderRoundtrip(string root)
         Console.WriteLine("R110_PROVIDER_CHECKPOINT_CASE_PASS " + fault);
     }
     Console.WriteLine("R110_PROVIDER_CHECKPOINT_ROUNDTRIP_PASS");
+    Console.WriteLine("R114_REOPENED_PROVIDER_ROUTE_BRIDGE_PASS checks_per_reopen=14 checkpoint_write=false browser_opened=false");
 }
 
 Environment.SetEnvironmentVariable("SUPRACHAT_W9_DISPOSABLE_ONLY","yes");
