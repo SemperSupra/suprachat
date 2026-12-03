@@ -1,0 +1,5 @@
+# Product parent comparison
+
+R117 established the native mechanism using a standalone controller fixture. Here both products come from the same commit, with only the former MainWindow XAML and code-behind overlaid for the replaceable arm. The treatment includes viewport and focus changes in those files. Independent UIA drives selection, so keyboard shortcuts are outside this comparison.
+
+One hosted Windows image runs a stable/replaceable/replaceable/stable sequence. Use a fresh producer and observer per trial, with a separate browser user-data directory override. Record the observed startup and producer outcomes independently of UIA completion. Require the initial UIA observation on all four trials, the full stable oracle on both stable trials, and an observed detach on both replaceable trials. Report any natural fatal exit as an outcome and preserve incomplete UIA observations. The replaceable arm need not crash for the contrast to be valid. The experiment does not measure frequency across images or identify a donor throw site.
