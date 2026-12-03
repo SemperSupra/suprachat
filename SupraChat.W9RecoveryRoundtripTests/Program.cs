@@ -32,7 +32,7 @@ static string RewriteOwnedFixture(string path,JsonObject obj,bool refreshDigest)
     cmd.Parameters.AddWithValue("$json",json);cmd.Parameters.AddWithValue("$sha",digest);
     Require(cmd.ExecuteNonQuery()==1,"owned corruption");return digest;
 }
-static (long Revision,string Digest,string Json) MakeMigrated(string path)
+static (long Revision,string Digest,string Json) MakeMigrated(string path, bool providerFixture = false)
 {
     using(var legacy=new W9DurableSessionStore(path))
     {
@@ -48,6 +48,12 @@ static (long Revision,string Digest,string Json) MakeMigrated(string path)
         CancellationAdmission Admit()=>new(new(true,"r72-fixture","automation",id,grant),true);
         Require(ledger.PreviewCancellation(id,target,0,0,"r72-legacy-cancel",Admit).Entry is not null,"legacy plan");
         stream.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        if (providerFixture)
+        {
+            Require(ledger.Open("provider-gemini", "automation", "Gemini fixture").Applied, "second fixture session");
+            Require(ledger.Open("provider-legacy", "automation", "Legacy fixture",
+                "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001").Applied, "legacy URL retained separately");
+        }
         var original=Read(path);
         legacy.MigrateRecoveryEnvelope(original.Revision,original.Digest);
     }
@@ -78,6 +84,126 @@ static int Spawn(string mode,string path,string fault,long revision,string diges
     if(!child.WaitForExit(30000)){child.Kill(true);child.WaitForExit();throw new Exception("CHILD_TIMEOUT");}
     return child.ExitCode;
 }
+static W9DurableSessionStore.ProviderCheckpointBinding[] ProviderSeeds(string envelope)
+{
+    using var outer = JsonDocument.Parse(envelope);
+    var checkpoint = JsonSerializer.Deserialize<SessionLedgerCheckpoint>(
+        outer.RootElement.GetProperty("legacy_json").GetString()!)!;
+    return
+    [
+        new(checkpoint.Sessions.Single(session => session.Title == "fixture").Id,
+            "chatgpt", "account-a", "profile-a"),
+        new(checkpoint.Sessions.Single(session => session.Title == "Gemini fixture").Id,
+            "gemini", "account-b", "profile-b")
+    ];
+}
+
+static SessionLedgerResult CommitProviderMetadata(SharedSessionLedger ledger, string sessionId) =>
+    ledger.Change("provider-commit", "automation", sessionId, 0, "set-title", "Renamed fixture");
+
+static void VerifyProviderRoundtrip(string root)
+{
+    foreach (var fault in new[] { "NORMAL", "RECOVERY_BEFORE_COMMIT", "RECOVERY_AFTER_COMMIT" })
+    {
+        var path = Path.Combine(root, "provider-" + fault + ".sqlite");
+        var before = MakeMigrated(path, providerFixture: true);
+        var seeds = ProviderSeeds(before.Json);
+        if (fault == "NORMAL")
+        {
+            using var store = W9DurableSessionStore.OpenProviderRecoveryFixture(path, before.Revision, before.Digest);
+            Refuse(() => store.CreateRecoveryFixtureLedger(), "RECOVERY_FIXTURE_SINGLE_LEDGER_REQUIRED");
+            Refuse(() => store.CreateProviderRecoveryFixtureLedger(
+                [seeds[0] with { WebProfileRef = "https://example.test/" }]), "PROVIDER_BINDINGS_INVALID");
+            Refuse(() => store.CreateProviderRecoveryFixtureLedger(
+                [seeds[0], seeds[1] with { ProviderId = seeds[0].ProviderId, WebProfileRef = seeds[0].WebProfileRef }]),
+                "PROVIDER_PROFILE_AUTHORITY_CONFLICT");
+            Refuse(() => store.CreateProviderRecoveryFixtureLedger(
+                [seeds[0], seeds[1] with { WebProfileRef = seeds[0].WebProfileRef }]),
+                "PROVIDER_PROFILE_AUTHORITY_CONFLICT");
+            Refuse(() => store.CreateProviderRecoveryFixtureLedger([seeds[0], seeds[0]]), "PROVIDER_BINDINGS_INVALID");
+            Refuse(() => store.CreateProviderRecoveryFixtureLedger(
+                [seeds[0] with { SessionId = Guid.NewGuid().ToString("N") }]), "PROVIDER_BINDINGS_INVALID");
+            Require(Read(path) == before, "invalid seeds cannot write");
+            var ownedSeeds = seeds.ToArray();
+            var ledger = store.CreateProviderRecoveryFixtureLedger(ownedSeeds);
+            Refuse(() => store.CreateProviderRecoveryFixtureLedger(seeds), "RECOVERY_FIXTURE_SINGLE_LEDGER_REQUIRED");
+            ownedSeeds[0] = ownedSeeds[0] with { WebProfileRef = "changed-after-admission" };
+            VerifyHistory(ledger);
+            Require(Read(path) == before, "opening and replay cannot promote the checkpoint");
+            Require(CommitProviderMetadata(ledger, seeds[0].SessionId).Applied, "provider checkpoint committed");
+            Require(store.ReadProviderFixtureBindings().SequenceEqual(seeds), "input bindings frozen");
+        }
+        else
+        {
+            Require(Spawn("provider-write", path, fault, before.Revision, before.Digest) ==
+                (fault == "RECOVERY_BEFORE_COMMIT" ? 88 : 89), "provider crash boundary");
+            if (fault == "RECOVERY_BEFORE_COMMIT")
+            {
+                Require(Read(path) == before, "provider rollback preserves exact old row");
+                Require(Spawn("provider-write", path, "NONE", before.Revision, before.Digest) == 0,
+                    "provider fresh attempt after rollback");
+            }
+        }
+
+        var after = Read(path);
+        Require(after.Revision == before.Revision + 1 && after.Digest == Hash(after.Json), "one provider commit");
+        VerifyJournal(after.Json);
+        Refuse(() => { using var old = new W9DurableSessionStore(path); }, "UNSUPPORTED_DURABLE_SCHEMA");
+        Refuse(() => { using var old = W9DurableSessionStore.OpenRecoveryFixture(path, after.Revision, after.Digest); },
+            "RECOVERY_SCHEMA_REQUIRED");
+        Refuse(() => { using var old = W9DurableSessionStore.OpenTypedRecoveryFixture(path, after.Revision, after.Digest); },
+            "RECOVERY_SCHEMA_REQUIRED");
+        Refuse(() => { using var stale = W9DurableSessionStore.OpenProviderRecoveryFixture(path, before.Revision, before.Digest); },
+            "RECOVERY_BINDING_MISMATCH");
+        using (var recovered = W9DurableSessionStore.OpenProviderRecoveryFixture(path, after.Revision, after.Digest))
+        {
+            Refuse(() => recovered.CreateProviderRecoveryFixtureLedger(seeds), "PROVIDER_BINDINGS_ALREADY_PERSISTED");
+            var copy = recovered.ReadProviderFixtureBindings();
+            Require(copy.SequenceEqual(seeds), "two provider bindings round trip");
+            copy[0] = copy[0] with { WebProfileRef = "changed-after-read" };
+
+            var ledger = recovered.CreateProviderRecoveryFixtureLedger();
+            VerifyHistory(ledger);
+            var replay = CommitProviderMetadata(ledger, seeds[0].SessionId);
+            Require(replay.Applied && replay.IsReplay, "provider commit first outcome survives restart");
+            var legacy = ledger.InspectAll().Sessions.Single(session => session.Title == "Legacy fixture");
+            Require(legacy.ConversationUrl is not null && seeds.All(binding => binding.SessionId != legacy.Id),
+                "legacy URL remains unbound");
+            Require(recovered.ReadProviderFixtureBindings().SequenceEqual(seeds), "read returns a defensive copy");
+        }
+        Require(Read(path) == after, "reopen, stale and replay paths never write");
+        if (fault == "NORMAL")
+        {
+            using (var continued = W9DurableSessionStore.OpenProviderRecoveryFixture(path, after.Revision, after.Digest))
+            {
+                var ledger = continued.CreateProviderRecoveryFixtureLedger();
+                Require(ledger.Change("provider-second-commit", "automation", seeds[1].SessionId,
+                    0, "set-title", "Renamed Gemini fixture").Applied, "v4 updates existing checkpoint row");
+            }
+            var written = Read(path);
+            Require(written.Revision == after.Revision + 1, "v4 continued revision");
+            using (var continued = W9DurableSessionStore.OpenProviderRecoveryFixture(path, written.Revision, written.Digest))
+            {
+                Require(continued.ReadProviderFixtureBindings().SequenceEqual(seeds), "continued write preserves bindings");
+            }
+
+            var tampered = JsonNode.Parse(written.Json)!.AsObject();
+            tampered["provider_bindings"]![0]!["UnknownField"] = "fixture-only";
+            var digest = RewriteOwnedFixture(path, tampered, refreshDigest: true);
+            var rejectedRow = Read(path);
+            try
+            {
+                using var rejected = W9DurableSessionStore.OpenProviderRecoveryFixture(path, written.Revision, digest);
+                throw new Exception("unknown provider field accepted");
+            }
+            catch (JsonException) { }
+            Require(Read(path) == rejectedRow, "unknown field rejection leaves row untouched");
+        }
+        Console.WriteLine("R110_PROVIDER_CHECKPOINT_CASE_PASS " + fault);
+    }
+    Console.WriteLine("R110_PROVIDER_CHECKPOINT_ROUNDTRIP_PASS");
+}
+
 Environment.SetEnvironmentVariable("SUPRACHAT_W9_DISPOSABLE_ONLY","yes");
 if(args is [var mode,var childPath,var childFault,var childRevision,var childDigest])
 {
@@ -87,6 +213,16 @@ if(args is [var mode,var childPath,var childFault,var childRevision,var childDig
     {
         try { using var blocked=W9DurableSessionStore.OpenRecoveryFixture(childPath,long.Parse(childRevision),childDigest); return 2; }
         catch(IOException) { return 77; }
+    }
+    if (mode == "provider-write")
+    {
+        var seeds = ProviderSeeds(Read(childPath).Json);
+        using var provider = W9DurableSessionStore.OpenProviderRecoveryFixture(
+            childPath, long.Parse(childRevision), childDigest);
+        var providerLedger = provider.CreateProviderRecoveryFixtureLedger(seeds);
+        VerifyHistory(providerLedger);
+        Require(CommitProviderMetadata(providerLedger, seeds[0].SessionId).Applied, "provider child commit");
+        return 0;
     }
     Require(mode=="write","fixture mode");
     using var store=W9DurableSessionStore.OpenRecoveryFixture(childPath,long.Parse(childRevision),childDigest);
@@ -153,6 +289,7 @@ try
             "metadata"=>"RECOVERY_METADATA_NOT_ADMITTED",_=>"RECOVERY_ENVELOPE_INVALID"};
         Refuse(()=>{using var rejected=W9DurableSessionStore.OpenRecoveryFixture(path,row.Revision,digest);},reason);
     }
+    VerifyProviderRoundtrip(root);
     Console.WriteLine("R72_W9_RECOVERY_ROUNDTRIP_PASS");
     return 0;
 }

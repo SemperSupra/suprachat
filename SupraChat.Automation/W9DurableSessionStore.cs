@@ -21,6 +21,11 @@ public sealed class W9DurableSessionStore : IDisposable
     private bool _migrationSealed;
     private readonly bool _recoveryFixture;
     private readonly bool _typedFixture;
+    private readonly bool _providerFixture;
+    private ProviderCheckpointBinding[]? _providerBindings;
+    internal const string ProviderStoreSchema = "suprachat-w9-w6-provider-recovery-envelope/v4";
+    internal sealed record ProviderCheckpointBinding(
+        string SessionId, string ProviderId, string AccountRef, string WebProfileRef);
     private string _recoverySchema = RecoveryStoreSchema;
     private RecoveryMetadataSnapshot? _typedMetadata;
     private Func<SessionLedgerCheckpoint,RecoveryMetadataSnapshot?,RecoveryMetadataSnapshot>? _typedProposal;
@@ -62,10 +67,23 @@ public sealed class W9DurableSessionStore : IDisposable
             throw new ArgumentException("EXPLICIT_EXISTING_RECOVERY_BINDING_REQUIRED");
         return new W9DurableSessionStore(absolutePath,(revision,digest),true);
     }
-    private W9DurableSessionStore(string absolutePath, (long Revision,string Digest)? recovery, bool typed=false)
+    internal static W9DurableSessionStore OpenProviderRecoveryFixture(
+        string absolutePath, long revision, string digest)
+    {
+        if (Environment.GetEnvironmentVariable("SUPRACHAT_W9_DISPOSABLE_ONLY") != "yes")
+            throw new InvalidOperationException("DISPOSABLE_RECOVERY_ONLY");
+        if (!Path.IsPathFullyQualified(absolutePath) || !File.Exists(absolutePath) ||
+            revision < 1 || !CanonicalDigest(digest))
+            throw new ArgumentException("EXPLICIT_EXISTING_RECOVERY_BINDING_REQUIRED");
+        return new W9DurableSessionStore(absolutePath, (revision, digest), provider: true);
+    }
+
+    private W9DurableSessionStore(string absolutePath, (long Revision,string Digest)? recovery,
+        bool typed = false, bool provider = false)
     {
         _recoveryFixture = recovery.HasValue;
         _typedFixture = typed;
+        _providerFixture = provider;
         if (!Path.IsPathFullyQualified(absolutePath) ||
             !Directory.Exists(Path.GetDirectoryName(absolutePath)))
             throw new ArgumentException("EXPLICIT_EXISTING_ABSOLUTE_STORE_DIRECTORY_REQUIRED");
@@ -107,7 +125,9 @@ public sealed class W9DurableSessionStore : IDisposable
             var schema = cmd.ExecuteScalar();
             if (_recoveryFixture)
             {
-                if (schema is not string id || (id != RecoveryStoreSchema && (!_typedFixture || id != TypedStoreSchema)))
+                if (schema is not string id ||
+                    (id != RecoveryStoreSchema && !(_typedFixture && id == TypedStoreSchema) &&
+                     !(_providerFixture && id == ProviderStoreSchema)))
                     throw new InvalidDataException("RECOVERY_SCHEMA_REQUIRED");
                 _recoverySchema=id;
                 var expected = recovery!.Value;
@@ -262,7 +282,7 @@ public sealed class W9DurableSessionStore : IDisposable
     // and authenticated owner-epoch composition remain a separate gate.
     internal SharedSessionLedger CreateRecoveryFixtureLedger()
     {
-        if (!_recoveryFixture || _typedFixture || _recoveredCheckpoint is null ||
+        if (!_recoveryFixture || _typedFixture || _providerFixture || _recoveredCheckpoint is null ||
             Interlocked.Exchange(ref _recoveryLedgerIssued,1) != 0)
             throw new InvalidOperationException("RECOVERY_FIXTURE_SINGLE_LEDGER_REQUIRED");
         var checkpoint=_recoveredCheckpoint;
@@ -300,6 +320,59 @@ public sealed class W9DurableSessionStore : IDisposable
         !_typedFixture ? throw new InvalidOperationException("TYPED_FIXTURE_REQUIRED") :
         _typedMetadata is null ? null : JsonSerializer.Deserialize<RecoveryMetadataSnapshot>(JsonSerializer.Serialize(_typedMetadata));
 
+    // A disposable host may seed bindings only when promoting an existing v2 fixture.
+    // Once persisted, bindings are immutable and always recovered from the same row.
+    internal SharedSessionLedger CreateProviderRecoveryFixtureLedger(
+        IReadOnlyList<ProviderCheckpointBinding>? initialBindings = null)
+    {
+        if (!_providerFixture || _recoveredCheckpoint is not { } checkpoint || _recoveryLedgerIssued != 0)
+            throw new InvalidOperationException("RECOVERY_FIXTURE_SINGLE_LEDGER_REQUIRED");
+        if (_providerBindings is not null && initialBindings is not null)
+            throw new InvalidOperationException("PROVIDER_BINDINGS_ALREADY_PERSISTED");
+
+        var bindings = _providerBindings ?? ValidateProviderBindings(checkpoint, initialBindings);
+        if (Interlocked.Exchange(ref _recoveryLedgerIssued, 1) != 0)
+            throw new InvalidOperationException("RECOVERY_FIXTURE_SINGLE_LEDGER_REQUIRED");
+        _providerBindings = bindings;
+        _recoveredCheckpoint = null;
+        return new SharedSessionLedger(checkpoint, SaveRecoveryCheckpoint);
+    }
+
+    internal ProviderCheckpointBinding[] ReadProviderFixtureBindings() =>
+        !_providerFixture || _recoverySchema != ProviderStoreSchema || _providerBindings is null
+            ? throw new InvalidOperationException("PERSISTED_PROVIDER_BINDINGS_REQUIRED")
+            : (ProviderCheckpointBinding[])_providerBindings.Clone();
+
+    private static ProviderCheckpointBinding[] ValidateProviderBindings(
+        SessionLedgerCheckpoint checkpoint, IReadOnlyList<ProviderCheckpointBinding>? bindings)
+    {
+        if (bindings is null || bindings.Count == 0 || bindings.Count > SharedSessionLedger.MaxSessions)
+            throw new InvalidDataException("PROVIDER_BINDINGS_INVALID");
+
+        static bool OpaqueAlias(string? alias) =>
+            alias is { Length: > 0 and <= 64 } &&
+            alias.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-' or '_');
+
+        var sessions = checkpoint.Sessions.ToDictionary(s => s.Id, StringComparer.Ordinal);
+        var boundSessions = new HashSet<string>(StringComparer.Ordinal);
+        var profileOwners = new Dictionary<string, (string Provider, string Account)>(StringComparer.Ordinal);
+        var frozen = bindings.ToArray();
+        foreach (var binding in frozen)
+        {
+            if (binding is null || string.IsNullOrEmpty(binding.SessionId) ||
+                !sessions.TryGetValue(binding.SessionId, out var session) || session.ConversationUrl is not null ||
+                !boundSessions.Add(binding.SessionId) || binding.ProviderId is not ("chatgpt" or "gemini") ||
+                !OpaqueAlias(binding.AccountRef) || !OpaqueAlias(binding.WebProfileRef))
+                throw new InvalidDataException("PROVIDER_BINDINGS_INVALID");
+
+            var owner = (binding.ProviderId, binding.AccountRef);
+            if (profileOwners.TryGetValue(binding.WebProfileRef, out var existing) && existing != owner)
+                throw new InvalidDataException("PROVIDER_PROFILE_AUTHORITY_CONFLICT");
+            profileOwners[binding.WebProfileRef] = owner;
+        }
+        return frozen;
+    }
+
     private SessionLedgerCheckpoint ReadRecoveryCheckpoint(long expectedRevision,string expectedDigest)
     {
         string content;
@@ -318,6 +391,7 @@ public sealed class W9DurableSessionStore : IDisposable
         var fields=new HashSet<string>(StringComparer.Ordinal) {
             "schema","legacy_schema","legacy_sha256","legacy_json","runtime_admitted"};
         if (_recoverySchema==TypedStoreSchema) fields.Add("metadata");
+        else if (_recoverySchema == ProviderStoreSchema) fields.Add("provider_bindings");
         else { fields.Add("workspaces"); fields.Add("operations"); }
         if (obj.ValueKind!=JsonValueKind.Object || obj.EnumerateObject().Any(p=>!fields.Remove(p.Name)) ||
             fields.Count!=0 || obj.GetProperty("schema").GetString()!=_recoverySchema ||
@@ -330,6 +404,11 @@ public sealed class W9DurableSessionStore : IDisposable
             _typedMetadata=obj.GetProperty("metadata").Deserialize<RecoveryMetadataSnapshot>(
                 new JsonSerializerOptions {UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow})
                 ?? throw new InvalidDataException("RECOVERY_EMPTY_TYPED_METADATA");
+        }
+        else if (_recoverySchema == ProviderStoreSchema)
+        {
+            if (!_providerFixture || obj.GetProperty("runtime_admitted").ValueKind != JsonValueKind.False)
+                throw new InvalidDataException("RECOVERY_METADATA_NOT_ADMITTED");
         }
         else if (obj.GetProperty("workspaces").ValueKind!=JsonValueKind.Array ||
             obj.GetProperty("operations").ValueKind!=JsonValueKind.Array ||
@@ -345,6 +424,16 @@ public sealed class W9DurableSessionStore : IDisposable
         var checkpoint=JsonSerializer.Deserialize<SessionLedgerCheckpoint>(legacy)
             ?? throw new InvalidDataException("RECOVERY_EMPTY_CHECKPOINT");
         _ = new SharedSessionLedger(checkpoint);
+        if (_recoverySchema == ProviderStoreSchema)
+        {
+            var bindings = obj.GetProperty("provider_bindings").Deserialize<ProviderCheckpointBinding[]>(
+                new JsonSerializerOptions
+                {
+                    UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+                    AllowDuplicateProperties = false
+                });
+            _providerBindings = ValidateProviderBindings(checkpoint, bindings);
+        }
         return checkpoint;
     }
 
@@ -363,7 +452,8 @@ public sealed class W9DurableSessionStore : IDisposable
             if (Encoding.UTF8.GetByteCount(legacy)>2_000_000)
                 throw new InvalidDataException("RECOVERY_CHECKPOINT_CAPACITY");
             RecoveryMetadataSnapshot? next=null;
-            var nextSchema=_typedFixture?TypedStoreSchema:RecoveryStoreSchema;
+            var nextSchema = _providerFixture ? ProviderStoreSchema :
+                _typedFixture ? TypedStoreSchema : RecoveryStoreSchema;
             string envelope;
             if (_typedFixture)
             {
@@ -374,6 +464,16 @@ public sealed class W9DurableSessionStore : IDisposable
                 next=JsonSerializer.Deserialize<RecoveryMetadataSnapshot>(JsonSerializer.Serialize(next))!;
                 envelope=JsonSerializer.Serialize(new {schema=nextSchema,legacy_schema=StoreSchema,
                     legacy_sha256=Hash(legacy),legacy_json=legacy,metadata=next,runtime_admitted=false});
+            }
+            else if (_providerFixture)
+            {
+                var bindings = ValidateProviderBindings(checkpoint, _providerBindings);
+                envelope = JsonSerializer.Serialize(new
+                {
+                    schema = nextSchema, legacy_schema = StoreSchema,
+                    legacy_sha256 = Hash(legacy), legacy_json = legacy,
+                    provider_bindings = bindings, runtime_admitted = false
+                });
             }
             else envelope=JsonSerializer.Serialize(new {
                 schema=nextSchema,legacy_schema=StoreSchema,
