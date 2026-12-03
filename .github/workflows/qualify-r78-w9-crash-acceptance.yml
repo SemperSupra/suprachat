@@ -1,0 +1,40 @@
+name: R78 actual typed W9 crash acceptance
+on:
+  pull_request:
+    paths:
+      - 'SupraChat.W9TypedTask/Program.cs'
+      - '.github/workflows/qualify-r78-w9-crash-acceptance.yml'
+permissions:
+  contents: read
+jobs:
+  crash:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Produce actual tasks, crash validator hosts and reconcile durable acceptance
+        run: dotnet run --project SupraChat.W9TypedTask/SupraChat.W9TypedTask.csproj -c Release -- crash-run r78-crash
+      - name: Publish actual produced CSVs and bounded acceptance receipts, never the DB
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r78-w9-crash-acceptance-${{ matrix.os }}
+          path: |
+            r78-crash/before/result.csv
+            r78-crash/before/validation.json
+            r78-crash/before/receipt.json
+            r78-crash/after/result.csv
+            r78-crash/after/validation.json
+            r78-crash/after/receipt.json
+            r78-crash/crash-receipt.json
+          if-no-files-found: error
+          retention-days: 14
