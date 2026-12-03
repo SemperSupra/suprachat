@@ -1,4 +1,5 @@
 using SupraChat.ProviderContracts;
+using static SyntheticWorkspaceRouting;
 
 // #281: standalone synthetic shaping; not a production registry or WebUI adapter.
 // Exact provider origin policy is a proposed fixture, not evidence of vendor support.
@@ -8,28 +9,11 @@ void Require(bool condition, string name)
     if (!condition) throw new InvalidOperationException(name);
     checks++;
 }
-const string digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const string schema = "suprachat-web-binding-probe/v1";
 var a = new ProviderBinding(ProviderAdmission.BindingSchema, "bind-a", "session-a",
     "chatgpt", ProviderSurface.Web, "acct-a", "web-default", "chatgpt-web", "caps-v1", 1, 1, 1, "probe-v1");
 var b = a with { BindingId = "bind-b", SessionId = "session-b", ProviderId = "gemini",
     AccountRef = "acct-b", EndpointPolicyRef = "gemini-web" };
-ProviderCapabilities Cap(ProviderBinding x, CapabilityState state = CapabilityState.Supported) =>
-    new(ProviderAdmission.CapabilitiesSchema, x.ProviderId, x.CapabilityRevision,
-        new Dictionary<string, CapabilityState>(StringComparer.Ordinal) { ["synthetic-observe"] = state });
-ProviderOperation Op(ProviderBinding x) => new(ProviderAdmission.OperationSchema, "op-1",
-    x.SessionId, x.BindingId, x.ProviderId, x.AccountRef, x.ModelRef, x.EndpointPolicyRef,
-    x.CapabilityRevision, x.AuthGeneration, x.SessionEpoch, x.BindingRevision, x.AdapterVersion,
-    "synthetic-observe", digest);
-string? Host(string id) => id switch { "chatgpt" => "chatgpt.com", "gemini" => "gemini.google.com", _ => null };
-bool OriginMatches(string provider, string target)
-{
-    if (Host(provider) is not string host || target.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\'))
-        return false;
-    return Uri.TryCreate(target, UriKind.Absolute, out var u) &&
-        u.Scheme == "https" && u.IsDefaultPort && u.UserInfo.Length == 0 &&
-        u.HostNameType == UriHostNameType.Dns && u.IdnHost.Equals(host, StringComparison.OrdinalIgnoreCase);
-}
 bool WebObserve(ProviderBinding binding, ProviderOperation operation, ProviderSurface intended,
     string target, string boundProfile, string presentedProfile, CapabilityState capability = CapabilityState.Supported) =>
     binding.Surface == ProviderSurface.Web &&
@@ -86,49 +70,6 @@ Require(ConversationKey(a, "profile-a", "fixture") != ConversationKey(a, "profil
 // Preserve historical v1 behavior for its fixtures. WebObserve above exercises v2.
 Require(ProviderAdmission.Evaluate(a with { Surface = ProviderSurface.Api }, Cap(a), Op(a)).Admitted,
     "EXISTING_CONTRACT_SURFACE_NOT_IN_OPERATION");
-// A selection generation belongs to the host, separately from the durable binding
-// revision. It fences notifications from an earlier selection even after A -> B -> A.
-WorkspaceRoute Home(WorkspaceSelection selection)
-{
-    if (selection.Generation <= 0 || string.IsNullOrWhiteSpace(selection.SessionId))
-        return new("INVALID_SELECTION");
-    if (selection.Binding is not { } binding)
-        return selection.LegacyChatGptProvenance
-            ? new("LEGACY_HOME_ONLY", "https://chatgpt.com/")
-            : new("BINDING_REQUIRED");
-
-    if (binding.Schema != ProviderAdmission.BindingSchemaV2 || binding.Surface != ProviderSurface.Web ||
-        binding.SessionId != selection.SessionId || binding.EndpointPolicyRef != binding.ProviderId + "-web" ||
-        Host(binding.ProviderId) is not string host)
-        return new("BINDING_NOT_ROUTABLE");
-
-    // Validate the same complete, synthetic Web binding used for observations.
-    var validation = ProviderAdmission.Evaluate(binding, Cap(binding), Op(binding) with
-    {
-        Schema = ProviderAdmission.OperationSchemaV2,
-        IntendedSurface = ProviderSurface.Web,
-        WebProfileRef = binding.WebProfileRef
-    });
-    return validation.Admitted
-        ? new("HOME_ROUTE", $"https://{host}/", binding.WebProfileRef)
-        : new(validation.Code);
-}
-
-WorkspaceRoute Observe(WorkspaceSelection selection, WorkspaceObservation observation)
-{
-    if (selection.Generation != observation.SelectionGeneration)
-        return new("STALE_SELECTION");
-    var route = Home(selection);
-    if (route.Code != "HOME_ROUTE" || selection.Binding is not { } binding)
-        return new(route.Code == "LEGACY_HOME_ONLY" ? "BINDING_REQUIRED" : route.Code);
-    var admission = ProviderAdmission.Evaluate(binding, Cap(binding), observation.Operation);
-    if (!admission.Admitted)
-        return new(admission.Code);
-    if (!OriginMatches(binding.ProviderId, observation.Target))
-        return new("ORIGIN_REFUSED");
-    return new("OBSERVATION_ROUTE", observation.Target, route.WebProfileRef);
-}
-
 var webA = a with { Schema = ProviderAdmission.BindingSchemaV2, WebProfileRef = "profile-a" };
 var webB = b with { Schema = ProviderAdmission.BindingSchemaV2, WebProfileRef = "profile-b" };
 var selectedA = new WorkspaceSelection(webA.SessionId, 1, webA);
@@ -175,8 +116,3 @@ Require(Observe(selectedA, eventA with { Target = "https://chatgpt.com.evil.exam
 
 Console.WriteLine($"PASS_SYNTHETIC_WORKSPACE_ROUTE checks={checks - routeStart} live_network=false browser_opened=false");
 Console.WriteLine($"PASS_SYNTHETIC_WEB_BINDING_ONLY checks={checks} providers=2 v2_surface_profile_enforced=true legacy_v1_surface_gap_observed=true live_network=false production_changed=false");
-
-internal sealed record WorkspaceSelection(string SessionId, long Generation, ProviderBinding? Binding,
-    bool LegacyChatGptProvenance = false);
-internal sealed record WorkspaceObservation(long SelectionGeneration, ProviderOperation Operation, string Target);
-internal sealed record WorkspaceRoute(string Code, string? Target = null, string? WebProfileRef = null);
