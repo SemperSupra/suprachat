@@ -1,4 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.IO.Pipes;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
@@ -33,6 +37,18 @@ static int RunChild()
     {
         if (Console.ReadKey(intercept: true).KeyChar != 'x')
             return 3;
+        // The actual owned native terminal child produces the result only
+        // after the second client has reattached and sent its fixed input.
+        if (count == 2)
+        {
+            var result = Path.Combine(Environment.CurrentDirectory, "result.csv");
+            using var stream = new FileStream(result,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            using var writer = new StreamWriter(stream,new UTF8Encoding(false),leaveOpen:true);
+            writer.NewLine = "\n";
+            writer.WriteLine("n,square,cube");
+            for (int n=1;n<=128;n++) writer.WriteLine(FormattableString.Invariant($"{n},{n*n},{n*n*n}"));
+            writer.Flush(); stream.Flush(flushToDisk:true);
+        }
         Console.WriteLine($"[r69:{Environment.ProcessId}:{count}]");
     }
     return Console.ReadKey(intercept: true).KeyChar == 'q' ? 0 : 4;
@@ -43,9 +59,13 @@ static async Task<int> RunSupervisor()
     var executable = Environment.ProcessPath!;
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     var token = deadline.Token;
-    var pipe = $"suprachat-r69-{Guid.NewGuid():N}";
+    var attempt=Guid.NewGuid().ToString("N");
+    var pipe = $"suprachat-r69-{attempt}";
+    var root=Path.Combine(Path.GetTempPath(),"sc-r84-conpty-"+attempt);
+    Directory.CreateDirectory(root);
+    var product=Path.Combine(root,"result.csv");
     var output = Channel.CreateUnbounded<string>();
-    var terminal = new WindowsInteractiveTerminal(executable, "child", AppContext.BaseDirectory,
+    var terminal = new WindowsInteractiveTerminal(executable, "child", root,
         null, 100, 20, chunk => output.Writer.TryWrite(chunk));
     var buffered = "";
     var marker = new Regex(@"\[r69:(\d+):([012])\]");
@@ -70,12 +90,45 @@ static async Task<int> RunSupervisor()
     try
     {
         var childPid = await ReadMarker(0);
+        Require(!File.Exists(product),"PRODUCT_BEFORE_INPUT");
         await ServeClient("first", 1);
         Require(!terminal.Completion.IsCompleted, "child_exited_between_clients");
+        Require(!File.Exists(product),"PRODUCT_BEFORE_REATTACH");
         await ServeClient("second", 2);
+        Require(File.Exists(product),"ACTUAL_PRODUCT_MISSING");
+        var raw=File.ReadAllBytes(product);
+        var lines=File.ReadAllLines(product);
+        Require(lines.Length==129 && lines[0]=="n,square,cube","PRODUCT_SHAPE");
+        for(int n=1;n<=128;n++)
+        {
+            var cols=lines[n].Split(',');
+            Require(cols.Length==3 && int.Parse(cols[0],CultureInfo.InvariantCulture)==n &&
+                int.Parse(cols[1],CultureInfo.InvariantCulture)==checked(n*n) &&
+                int.Parse(cols[2],CultureInfo.InvariantCulture)==checked(n*n*n),"INDEPENDENT_PRODUCT_ORACLE");
+        }
         Require(terminal.Send("q"), "exit_input_refused");
         Require(await terminal.Completion.WaitAsync(token) == 0, "child_exit_failed");
+        Require(!terminal.Send("x"),"POST_EXIT_INPUT_ADMITTED");
+        Require(File.ReadAllBytes(product).SequenceEqual(raw),"PRODUCT_REPLACED");
+        var digest=Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant();
+        var target=Environment.GetEnvironmentVariable("R84_CONPTY_OUTPUT");
+        if(!string.IsNullOrWhiteSpace(target))
+        {
+            var dest=Path.GetFullPath(target);
+            Require(!Directory.Exists(dest),"OWNED_OUTPUT_MUST_BE_NEW");
+            Directory.CreateDirectory(dest);
+            File.Copy(product,Path.Combine(dest,"result.csv"));
+            File.WriteAllText(Path.Combine(dest,"receipt.json"),JsonSerializer.Serialize(new {
+                schema="suprachat-r84-native-conpty-product/v1", result="PASS",
+                native_conpty=true,separate_clients=true,same_owned_child=true,
+                wrong_attempt_refused=true,duplicate_attach_refused=true,duplicate_input_refused=true,
+                post_exit_input_refused=true,no_product_before_reattach=true,exit_observed=true,exit_code=0,
+                terminal_completion_observed=true,rows=128,result_sha256=digest,attempt_id=attempt,
+                production_authority=false,product_integration="NOT_TESTED",host_reboot="NOT_TESTED"
+            },new JsonSerializerOptions{WriteIndented=true}));
+        }
         Console.WriteLine("PASS distinct_client_processes same_child wrong_attempt_refused duplicate_refused exit_and_pipe_cleanup");
+        Console.WriteLine("R84_ACTUAL_CONPTY_PRODUCT_PASS");
         return 0;
 
         async Task ServeClient(string scenario, int count)
@@ -115,6 +168,9 @@ static async Task<int> RunSupervisor()
                             Require(await ReadMarker(count) == childPid, "child_identity_changed");
                             reply = "observed";
                             break;
+                        case "input" when attached && sent:
+                            reply = "duplicate_input";
+                            break;
                         default:
                             reply = "refused";
                             break;
@@ -143,6 +199,8 @@ static async Task<int> RunSupervisor()
             terminal.Stop();
             await terminal.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         }
+        // Only the fresh runner-owned directory is eligible for cleanup.
+        Directory.Delete(root,recursive:true);
     }
 }
 
@@ -172,6 +230,7 @@ static async Task<int> RunClient(string pipeName, string scenario)
     await Expect("attach fixture", "attached");
     await Expect("attach fixture", "duplicate");
     await Expect("input", "observed");
+    await Expect("input", "duplicate_input");
     return 0;
 }
 
