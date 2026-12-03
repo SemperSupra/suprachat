@@ -2060,10 +2060,27 @@ jobs:
             test -x "$cli"
             test -x "$extract/install.sh"
           fi
-          capabilities="$("$cli" capabilities)"
-          jq -e '.ok == true' <<<"$capabilities" >/dev/null
-          browser="$("$cli" browser-snapshot --url https://example.com/)"
-          jq -e '.ok == true and (.value.aria_snapshot | length > 0)' <<<"$browser" >/dev/null
+          check_archive_cli() {
+            local phase="$1" assertion="$2" payload status category
+            shift 2
+            printf 'ARCHIVE_CLI phase=%s status=ENTER\n' "$phase"
+            if payload=$("$cli" "$@"); then
+              if jq -e "$assertion" <<<"$payload" >/dev/null 2>&1; then
+                printf 'ARCHIVE_CLI phase=%s status=PASS\n' "$phase"
+              else
+                printf 'ARCHIVE_CLI phase=%s status=FAIL category=OUTPUT_CONTRACT\n' "$phase" >&2
+                return 1
+              fi
+            else
+              status=$?
+              category=$(jq -er '.error.code | select(. == "BROWSER_RUNTIME_UNAVAILABLE" or . == "FAILED" or . == "INVALID_PARAMS")' <<<"$payload" 2>/dev/null) || category=UNCLASSIFIED
+              printf 'ARCHIVE_CLI phase=%s status=FAIL exit=%s category=%s\n' "$phase" "$status" "$category" >&2
+              return "$status"
+            fi
+          }
+          check_archive_cli capabilities '.ok == true' capabilities
+          check_archive_cli browser_snapshot '.ok == true and (.value.aria_snapshot | length > 0)' \
+            browser-snapshot --url https://example.com/
 
       - name: Upload SPDX SBOM for inspection (Unix)
         if: (github.event_name != 'push' || github.ref == 'refs/tags/v0.0.1') && runner.os != 'Windows'
