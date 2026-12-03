@@ -23,6 +23,7 @@ public partial class WorkbenchView : UserControl
     private readonly SessionTerminalHost _terminalHost = new();
     private string? _w2ReviewId;
     private bool _refreshing;
+    private bool _recordFieldsWide;
     private string? _selectedId;
     private int _refreshGeneration;
     private IReadOnlyList<CodeSnippet> _extractedSnippets = Array.Empty<CodeSnippet>();
@@ -47,11 +48,43 @@ public partial class WorkbenchView : UserControl
         _authority = authority ?? throw new ArgumentNullException(nameof(authority));
         _drafts = new LedgerLocalDrafts(_authority);
         InitializeComponent();
+        W0RecordFields.SizeChanged += (_, _) => UpdateRecordFieldLayout();
+        PropertyChanged += (_, change) =>
+        {
+            if (change.Property == FontSizeProperty) UpdateRecordFieldLayout();
+        };
+        foreach (var target in new Control[] { W0NewTitle, W0Conversation, W0Workspace,
+                     W0CreateAction, W0RenameAction, W0CloseAction, W0RestoreAction })
+        {
+            target.GotFocus += (_, _) => target.BringIntoView();
+        }
 
         _terminalHost.OutputReceived += OnTerminalOutputReceived;
         _terminalHost.StateChanged += OnTerminalStateChanged;
 
         _ = RefreshAsync();
+    }
+
+    private void UpdateRecordFieldLayout()
+    {
+        const double defaultFontSize = 14;
+        const double editorWidth = 220;
+        var width = W0RecordFields.Bounds.Width;
+        if (width <= 0 || !double.IsFinite(width)) return;
+
+        var requiredWidth = 3 * editorWidth * FontSize / defaultFontSize + 2 * W0RecordFields.ColumnSpacing;
+        var wide = width >= requiredWidth;
+        if (wide == _recordFieldsWide) return;
+
+        _recordFieldsWide = wide;
+        W0RecordFields.ColumnDefinitions = new ColumnDefinitions(wide ? "*,*,*" : "*");
+        W0RecordFields.RowDefinitions = new RowDefinitions(wide ? "Auto" : "Auto,Auto,Auto");
+        var fields = new[] { W0TitleField, W0ConversationField, W0WorkspaceField };
+        for (var index = 0; index < fields.Length; index++)
+        {
+            Grid.SetColumn(fields[index], wide ? index : 0);
+            Grid.SetRow(fields[index], wide ? 0 : index);
+        }
     }
 
     private void OnTerminalOutputReceived(string line)
@@ -148,7 +181,7 @@ public partial class WorkbenchView : UserControl
         if (receipt.Snapshot.Collisions.Count > 0)
         {
             var collisionLines = receipt.Snapshot.Collisions.Select(c =>
-                $"{c.Type}: {c.LeftSessionId} ↔ {c.RightSessionId}" +
+                $"{c.Type}: {c.LeftSessionId} â†” {c.RightSessionId}" +
                 (string.IsNullOrWhiteSpace(c.Detail) ? "" : $" ({c.Detail})"));
             W0CollisionText.Text = "Collision alerts detected:\n" + string.Join("\n", collisionLines);
             W0CollisionBorder.IsVisible = true;

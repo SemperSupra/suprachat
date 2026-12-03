@@ -39,32 +39,39 @@
                   BorderThickness="1" CornerRadius="8" Padding="12">
             <StackPanel Spacing="8">
               <TextBlock Text="Session Ledger" FontSize="15" FontWeight="SemiBold" />
+              <Grid x:Name="W0RecordFields" ColumnDefinitions="*" RowDefinitions="Auto,Auto,Auto"
+                    ColumnSpacing="8" RowSpacing="8">
+                <StackPanel x:Name="W0TitleField" Grid.Row="0" Spacing="4">
+                  <TextBlock Text="Session title" TextWrapping="Wrap" />
+                  <TextBox x:Name="W0NewTitle" MaxLength="80"
+                           AutomationProperties.AutomationId="Sessions.NewTitle"
+                           AutomationProperties.Name="Local session title" />
+                </StackPanel>
+                <StackPanel x:Name="W0ConversationField" Grid.Row="1" Spacing="4">
+                  <TextBlock Text="ChatGPT URL (optional)" TextWrapping="Wrap" />
+                  <TextBox x:Name="W0Conversation"
+                           AutomationProperties.AutomationId="Sessions.NewConversation"
+                           AutomationProperties.Name="Read-only conversation reference" />
+                </StackPanel>
+                <StackPanel x:Name="W0WorkspaceField" Grid.Row="2" Spacing="4">
+                  <TextBlock Text="Workspace path (optional)" TextWrapping="Wrap" />
+                  <TextBox x:Name="W0Workspace"
+                           AutomationProperties.AutomationId="Sessions.NewWorkspace"
+                           AutomationProperties.Name="Workspace collision reference" />
+                </StackPanel>
+              </Grid>
+
               <WrapPanel Orientation="Horizontal">
-                <TextBox x:Name="W0NewTitle" Width="160" MaxLength="80" Margin="0,0,6,6"
-                         PlaceholderText="Session Title"
-                         AutomationProperties.AutomationId="Sessions.NewTitle"
-                         AutomationProperties.Name="Local session title" />
-                <TextBox x:Name="W0Conversation" Width="180" Margin="0,0,6,6"
-                         PlaceholderText="ChatGPT URL (optional)"
-                         AutomationProperties.AutomationId="Sessions.NewConversation"
-                         AutomationProperties.Name="Read-only conversation reference" />
-                <TextBox x:Name="W0Workspace" Width="160" Margin="0,0,6,6"
-                         PlaceholderText="Workspace Path (optional)"
-                         AutomationProperties.AutomationId="Sessions.NewWorkspace"
-                         AutomationProperties.Name="Workspace collision reference" />
-              </WrapPanel>
-              
-              <WrapPanel Orientation="Horizontal">
-                <Button Content="Create Session" Click="W0Create_Click" Margin="0,0,6,6"
+                <Button x:Name="W0CreateAction" Content="Create Session" Click="W0Create_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.Create"
                         AutomationProperties.HelpText="Creates only a local nonexecuting ledger record." />
-                <Button Content="Rename" Click="W0Rename_Click" Margin="0,0,6,6"
+                <Button x:Name="W0RenameAction" Content="Rename" Click="W0Rename_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.Rename"
                         AutomationProperties.HelpText="Compare-and-swap title change through the same ledger." />
-                <Button Content="Close" Click="W0Close_Click" Margin="0,0,6,6"
+                <Button x:Name="W0CloseAction" Content="Close" Click="W0Close_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.CloseSession"
                         AutomationProperties.HelpText="Archives the selected session and clears active draft buffers." />
-                <Button Content="Restore" Click="W0Restore_Click" Margin="0,0,6,6"
+                <Button x:Name="W0RestoreAction" Content="Restore" Click="W0Restore_Click" Margin="0,0,6,6"
                         AutomationProperties.AutomationId="Sessions.RestoreSession"
                         AutomationProperties.HelpText="Restores an archived session back to the active list." />
               </WrapPanel>
