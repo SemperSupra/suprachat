@@ -1,0 +1,22 @@
+diff --git a/SupraChat/MainWindow.axaml.cs b/SupraChat/MainWindow.axaml.cs
+index ede066a..593aed9 100644
+--- a/SupraChat/MainWindow.axaml.cs
++++ b/SupraChat/MainWindow.axaml.cs
+@@ -97,6 +97,7 @@ public partial class MainWindow : Window
+             _focusChatWhenVisible = false;
+             ChatView.IsVisible = false;
+             ChatViewportLayer.IsHitTestVisible = false;
++            ChatViewportLayer.Children.Remove(ChatView);
+             return;
+         }
+ 
+@@ -110,6 +111,9 @@ public partial class MainWindow : Window
+             return;
+         }
+ 
++        if (!ChatViewportLayer.Children.Contains(ChatView))
++            ChatViewportLayer.Children.Add(ChatView);
++
+         if (Canvas.GetLeft(ChatView) != origin.X) Canvas.SetLeft(ChatView, origin.X);
+         if (Canvas.GetTop(ChatView) != origin.Y) Canvas.SetTop(ChatView, origin.Y);
+         if (ChatView.Width != bounds.Width) ChatView.Width = bounds.Width;
