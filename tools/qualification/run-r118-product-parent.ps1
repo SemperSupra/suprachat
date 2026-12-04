@@ -90,3 +90,4 @@ if (@($rows | Where-Object { $_.layout -ne 'stable' -and $_.detachCount -lt 1 })
     throw 'INCONCLUSIVE: a treatment trial failed to demonstrate detachment.'
 }
 Write-Host 'R120_THREE_LAYOUT_COMPARISON_PASS trials=9'
+exit 0
