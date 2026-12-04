@@ -1,0 +1,35 @@
+name: Qualify R120 three-layout comparison
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qualify-r118-product-parent.yml'
+      - 'tools/qualification/run-r118-product-parent.ps1'
+      - 'tools/qualification/r119-detach-only.patch'
+permissions:
+  contents: read
+jobs:
+  product-parent:
+    runs-on: windows-2025
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 48d5ad1411eb6bc31ee15fdb0914e66fdb3011d2
+          path: observer
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish matched layouts and run independent UIA trials
+        shell: pwsh
+        run: ./tools/qualification/run-r118-product-parent.ps1 -Observer observer/tools/r97/stable-browser/Invoke-StableBrowser.ps1 -Output "$env:RUNNER_TEMP/r118"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: r120-three-layouts
+          path: ${{ runner.temp }}/r118/evidence
+          if-no-files-found: warn
+          retention-days: 14
