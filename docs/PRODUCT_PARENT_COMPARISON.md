@@ -1,5 +1,9 @@
 # Product parent comparison
 
-R118 compared the current window with the former window files, which also changed geometry and focus. R119 builds both arms from the same current source and applies a small patch only to the replaceable arm. The patch removes the same WebView from its canvas on tab selection and puts it back before showing it again. The rest of the app, layout, and observer are shared.
+R120 compares the stable parent, the detach-only patch, and the former full window layout against the same source baseline and independent UIA observer. The former arm restores only the two pinned MainWindow files. The detach-only arm preserves current viewport and focus code.
 
-One hosted Windows image runs stable/replaceable/replaceable/stable. Require initial UIA evidence in every trial, the complete stable oracle in both stable trials, and an observed detach in both replaceable trials. Natural fatal exit, HRESULT, selection return and observer completion are distinct outcomes. If the detach-only arm reproduces the fatal, the former viewport and focus implementation is unnecessary to reproduce it in this block. A detach that survives is still a valid observation.
+On one Windows runner, run stable/detach-only/former, detach-only/former/stable, and former/stable/detach-only. Each condition appears three times and once at each within-sequence position. Publish a distinct executable per condition and use a fresh producer, observer and browser user-data directory override for each trial.
+
+The stable oracle requires a complete UIA round trip without detach or fatal. Both treatment arms must record initial UIA and at least one detach. Natural exit, COM result, selection return and observer completion remain separate outcomes. A treatment survivor is a valid result. A missing oracle or unobserved treatment means the comparison is incomplete.
+
+If only the former arm exits fatally in this block, investigate what differs in its ownership and layout path. If both treatments exit fatally, investigate common lifecycle behavior and timing. If neither exits fatally, preserve the earlier failure and the same-run non-reproduction. Runtime version and cross-image effects require separate evidence.
