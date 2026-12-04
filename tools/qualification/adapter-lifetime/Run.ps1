@@ -35,9 +35,9 @@ $rows = for ($index = 0; $index -lt $arms.Count; $index++) {
 foreach ($row in $rows) {
     $markers = $row.markers
     $treatmentSeen = switch ($row.arm) {
-        keep { 'NavigationSucceeded' -cin $markers -and 'DetachBeforeNavigation' -cnotin $markers -and 'DetachAfterNavigation' -cnotin $markers }
-        early { 'DetachBeforeNavigation' -cin $markers -and 'VisualDetached' -cin $markers }
-        ready { 'DetachAfterNavigation' -cin $markers -and 'VisualDetached' -cin $markers }
+        keep { 'PlatformHandleReady' -cin $markers -and 'DetachBeforePlatformHandle' -cnotin $markers -and 'DetachAfterPlatformHandle' -cnotin $markers }
+        early { 'DetachBeforePlatformHandle' -cin $markers -and 'VisualDetached' -cin $markers }
+        ready { 'DetachAfterPlatformHandle' -cin $markers -and 'VisualDetached' -cin $markers }
     }
     $outcomeSeen = !$row.timedOut -and (
         ($row.producerExit -eq 0 -and 'ObservationComplete' -cin $markers) -or

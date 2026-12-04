@@ -45,13 +45,13 @@ internal sealed class FixtureApp : Application
         var panel = new Panel();
         var window = new Window { Width = 480, Height = 320, Content = panel };
         var treatmentApplied = false;
-        var navigationSeen = false;
+        var platformHandleReady = false;
         void Detach()
         {
             if (treatmentApplied)
                 return;
             treatmentApplied = true;
-            Program.Mark(navigationSeen ? "DetachAfterNavigation" : "DetachBeforeNavigation");
+            Program.Mark(platformHandleReady ? "DetachAfterPlatformHandle" : "DetachBeforePlatformHandle");
             panel.Children.Remove(web);
         }
 
@@ -62,19 +62,25 @@ internal sealed class FixtureApp : Application
             if (Program.Arm == "early")
                 Dispatcher.UIThread.Post(Detach);
         };
-        web.NavigationCompleted += (_, arguments) =>
-        {
-            Program.Mark(arguments.IsSuccess ? "NavigationSucceeded" : "NavigationFailed");
-            if (!arguments.IsSuccess)
-                return;
-            navigationSeen = true;
-            if (Program.Arm == "ready")
-                Dispatcher.UIThread.Post(Detach);
-        };
         window.Opened += (_, _) =>
         {
+            var readiness = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            readiness.Tick += (_, _) =>
+            {
+                if (web.TryGetPlatformHandle() is not Avalonia.Platform.IWindowsWebView2PlatformHandle handle ||
+                    handle.CoreWebView2 == IntPtr.Zero)
+                    return;
+                readiness.Stop();
+                platformHandleReady = true;
+                Program.Mark("PlatformHandleReady");
+                if (Program.Arm == "ready")
+                    Detach();
+            };
+            if (Program.Arm != "early")
+                readiness.Start();
             DispatcherTimer.RunOnce(() =>
             {
+                readiness.Stop();
                 Program.Mark("ObservationComplete");
                 desktop.Shutdown();
             }, TimeSpan.FromSeconds(8));
