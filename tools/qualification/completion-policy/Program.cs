@@ -4,8 +4,8 @@ const int OtherFailure = unchecked((int)0x80004005);
 
 var cases = new[]
 {
-    new Scenario("stale-abort", true, Abort, "fault", "discarded-fault"),
-    new Scenario("current-abort", false, Abort, "fault", "fault"),
+    new Scenario("stale-abort", true, HResults.Abort, "fault", "discarded-fault"),
+    new Scenario("current-abort", false, HResults.Abort, "fault", "fault"),
     new Scenario("stale-unexpected", true, OtherFailure, "fault", "fault"),
     new Scenario("current-unexpected", false, OtherFailure, "fault", "fault"),
     new Scenario("stale-success", true, null, "disposed", "disposed"),
@@ -25,7 +25,7 @@ return 0;
 
 static async Task<string> Observe(Scenario scenario, bool candidate)
 {
-    const int Abort = unchecked((int)0x80004004);
+
     var generation = new object();
     object active = generation;
     var request = new TaskCompletionSource<ProbeAdapter>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -67,7 +67,7 @@ static async Task<string> Observe(Scenario scenario, bool candidate)
         {
             adapter = await request.Task;
         }
-        catch (COMException exception) when (candidate && exception.HResult == Abort && !ReferenceEquals(active, generation))
+        catch (COMException exception) when (candidate && exception.HResult == HResults.Abort && !ReferenceEquals(active, generation))
         {
             return;
         }
@@ -87,4 +87,9 @@ sealed class ProbeAdapter : IDisposable
 {
     public int DisposeCount { get; private set; }
     public void Dispose() => DisposeCount++;
+}
+
+static class HResults
+{
+    public const int Abort = unchecked((int)0x80004004);
 }
