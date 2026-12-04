@@ -1,9 +1,9 @@
-param([Parameter(Mandatory)][string]$Output)
+param([Parameter(Mandatory)][string]$Output, [string]$Arm = 'package')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or !$IsWindows) { throw 'DISPOSABLE_WINDOWS_REQUIRED' }
 
 $project = Join-Path $PSScriptRoot 'AdapterLifetime.csproj'
-dotnet build $project -c Release
+dotnet build $project -c Release -p:TargetFrameworks=net10.0
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $fixture = Join-Path $PSScriptRoot 'bin/Release/net10.0/AdapterLifetime.dll'
 $null = New-Item -ItemType Directory -Path $Output
@@ -30,7 +30,7 @@ $rows = for ($index = 0; $index -lt $arms.Count; $index++) {
         markers = @($markers)
     }
 }
-[ordered]@{ image = $env:ImageVersion; trials = @($rows) } |
+[ordered]@{ image = $env:ImageVersion; adapterArm = $Arm; adapterSha256 = (Get-FileHash (Join-Path (Split-Path -Parent $fixture) 'Avalonia.Controls.WebView.dll')).Hash; trials = @($rows) } |
     ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Output 'summary.json')
 foreach ($row in $rows) {
     $markers = $row.markers

@@ -1,0 +1,50 @@
+name: Qualify R124 pinned adapter source
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qualify-r124-pinned-adapter.yml'
+      - 'tools/qualification/adapter-lifetime/Apply-R124.ps1'
+permissions:
+  contents: read
+jobs:
+  source-comparison:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [baseline, candidate]
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: AvaloniaUI/Avalonia.Controls.WebView
+          ref: b45e042d21d96371bb6d07822a55c85ee5f74d2f
+          path: donor
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Apply assigned source treatment
+        shell: pwsh
+        env:
+          ARM: ${{ matrix.arm }}
+        run: ./tools/qualification/adapter-lifetime/Apply-R124.ps1 -Donor donor -Arm $env:ARM
+      - name: Run existing minimal fixture against source build
+        shell: pwsh
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          $env:AdapterProject = Join-Path $PWD 'donor/src/Avalonia.Controls.WebView/Avalonia.Controls.WebView.csproj'
+          ./tools/qualification/adapter-lifetime/Run.ps1 -Output "$env:RUNNER_TEMP/r124" -Arm $env:ARM
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: r124-${{ matrix.arm }}
+          path: ${{ runner.temp }}/r124/summary.json
+          if-no-files-found: warn
+          retention-days: 14
