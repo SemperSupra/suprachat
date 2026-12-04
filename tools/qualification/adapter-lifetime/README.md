@@ -9,3 +9,7 @@ The early and ready labels refer to observations exposed by the adapter. Environ
 ## Pinned source comparison
 
 R124 builds the same native fixture against two builds of Avalonia WebView commit b45e042. The candidate changes only the host continuation filter for a stale COM E_ABORT. The baseline uses untouched donor source. The exploratory run used independent public jobs and received different Windows images. The matched run uses one public Windows runner and executes the same nine trials per source build in fixed baseline-then-candidate order. An observed abort is an outcome; a missing arm or unobserved treatment is incomplete. If both builds survive, report non-reproduction and retain the earlier failure; this fixture does not inject controller faults.
+
+## Counterbalanced replication and source-body controls
+
+R125 runs baseline first on one Windows runner and candidate first on another. Compare builds within each image block. The independent Ubuntu job extracts both continuation bodies from the actual pinned source and compiles them in a harness with a controllable task, generation reference, and disposal/publish counters. Only the method signature is adapted for awaiting the outcome. It proves source-level filter behavior, while native scheduling and dispatcher exception delivery remain in the Windows experiment.
