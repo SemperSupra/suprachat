@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Output, [string]$Arm = 'package')
+param([Parameter(Mandatory)][string]$Output, [string]$AdapterArm = 'package')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or !$IsWindows) { throw 'DISPOSABLE_WINDOWS_REQUIRED' }
 
@@ -30,7 +30,7 @@ $rows = for ($index = 0; $index -lt $arms.Count; $index++) {
         markers = @($markers)
     }
 }
-[ordered]@{ image = $env:ImageVersion; adapterArm = $Arm; adapterSha256 = (Get-FileHash (Join-Path (Split-Path -Parent $fixture) 'Avalonia.Controls.WebView.dll')).Hash; trials = @($rows) } |
+[ordered]@{ image = $env:ImageVersion; adapterArm = $AdapterArm; adapterSha256 = (Get-FileHash (Join-Path (Split-Path -Parent $fixture) 'Avalonia.Controls.WebView.dll')).Hash; trials = @($rows) } |
     ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Output 'summary.json')
 foreach ($row in $rows) {
     $markers = $row.markers

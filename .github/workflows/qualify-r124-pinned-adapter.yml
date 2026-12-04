@@ -8,13 +8,8 @@ permissions:
   contents: read
 jobs:
   source-comparison:
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        arm: [baseline, candidate]
     runs-on: windows-2025
-    timeout-minutes: 18
+    timeout-minutes: 27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,23 +24,28 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - name: Apply assigned source treatment
+      - name: Compare both source builds on the same runner
         shell: pwsh
-        env:
-          ARM: ${{ matrix.arm }}
-        run: ./tools/qualification/adapter-lifetime/Apply-R124.ps1 -Donor donor -Arm $env:ARM
-      - name: Run existing minimal fixture against source build
-        shell: pwsh
-        env:
-          ARM: ${{ matrix.arm }}
         run: |
           $env:AdapterCoreProject = Join-Path $PWD 'donor/src/Avalonia.Controls.WebView.Core/Avalonia.Controls.WebView.Core.csproj'
           $env:AdapterProject = Join-Path $PWD 'donor/src/Avalonia.Controls.WebView/Avalonia.Controls.WebView.csproj'
-          ./tools/qualification/adapter-lifetime/Run.ps1 -Output "$env:RUNNER_TEMP/r124" -Arm $env:ARM
+          $apply = './tools/qualification/adapter-lifetime/Apply-R124.ps1'
+          $run = './tools/qualification/adapter-lifetime/Run.ps1'
+          $failed = $false
+          foreach ($variant in 'baseline','candidate') {
+            git -C donor restore -- src/Avalonia.Controls.WebView/Avalonia.Controls.WebView.csproj src/Avalonia.Controls.WebView.Core/Avalonia.Controls.WebView.Core.csproj
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            pwsh -NoProfile -File $apply -Donor donor -Arm $variant
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            pwsh -NoProfile -File $run -Output "$env:RUNNER_TEMP/r124/$variant" -AdapterArm $variant
+            if ($LASTEXITCODE) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+          exit 0
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: r124-${{ matrix.arm }}
-          path: ${{ runner.temp }}/r124/summary.json
+          name: r124-matched-receipts
+          path: ${{ runner.temp }}/r124/*/summary.json
           if-no-files-found: warn
           retention-days: 14
