@@ -1,7 +1,7 @@
-# Native parent crossover experiment
+# Native controller timing experiment
 
-The pinned WinForms/WebView2 comparator requests actual controller creation against a native parent and applies one treatment while the request is pending. This run holds the Windows runner and observed WebView2 runtime fixed and starts a fresh process and synthetic profile for every trial.
+Use the R117 comparator as the starting point. On one Windows runner and WebView2 runtime version, compare keeping the parent, destroying while creation is pending, and destroying after a usable controller is confirmed. Rotate the treatment order so each arm takes each position once.
 
-The sequences are keep/hide/destroy, hide/destroy/keep, and destroy/keep/hide. Each arm appears once at each position. The prediction is a usable controller for keep and hide, and E_ABORT after confirmed destruction. Record all nine trial receipts, including process exit, controller outcome, and harness observation completeness. An unexpected complete observation is divergent. A missing receipt, failed precondition, missing block identifier, or runtime drift makes the block inconclusive. Keep the original result, with no automatic retry.
+Require complete evidence in every trial. The predicted outcomes are a usable controller for the keep arm, E_ABORT for the pending-destruction arm, and usable completion before parent removal for the ready-destruction arm. Report cleanup independently. Use a fresh process and synthetic profile for each trial.
 
-This is a one-block mechanism check. It measures the native comparator with self-observation. Application fatal exit, independent UIA visibility, failure rates, and runtime-to-runtime generalization require separate evidence.
+The native comparator observes the actual controller task. SupraChat exposes environment and navigation stages, which cannot directly timestamp that task. The result can qualify the native timing contrast while the exact product callback remains unresolved.

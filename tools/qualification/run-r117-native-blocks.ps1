@@ -12,7 +12,7 @@ dotnet build $Project -c Release
 if ($LASTEXITCODE -ne 0) { throw 'Comparator build failed.' }
 
 # Each treatment occurs once at each within-sequence position.
-$arms = 'keep','hide','destroy', 'hide','destroy','keep', 'destroy','keep','hide'
+$arms = 'keep','destroy-ready','destroy', 'destroy-ready','destroy','keep', 'destroy','keep','destroy-ready'
 $rows = for ($index = 0; $index -lt $arms.Count; $index++) {
     $arm = $arms[$index]
     $directory = Join-Path $Output ('{0:d2}-{1}' -f ($index + 1), $arm)
@@ -32,7 +32,7 @@ $rows = for ($index = 0; $index -lt $arms.Count; $index++) {
         $receipt.arm -eq $arm -and $receipt.evidenceComplete -eq $true -and
         $receipt.account_auth -eq $false -and $receipt.provider_navigation -eq $false -and
         ![string]::IsNullOrWhiteSpace($receipt.runtime)
-    $expectedResult = if ($arm -eq 'destroy') { 'E_ABORT_AFTER_PARENT_DESTRUCTION' } else { 'CONTROLLER_CREATED' }
+    $expectedResult = if ($arm -eq 'destroy') { 'E_ABORT_AFTER_PARENT_DESTRUCTION' } elseif ($arm -eq 'destroy-ready') { 'CREATED_BEFORE_PARENT_DESTRUCTION' } else { 'CONTROLLER_CREATED' }
     [pscustomobject]@{
         trial = $index + 1
         arm = $arm
@@ -40,6 +40,8 @@ $rows = for ($index = 0; $index -lt $arms.Count; $index++) {
         runtime = $receipt.runtime
         result = $receipt.result
         observationComplete = $observationComplete
+        completionBeforeDecision = $receipt.completionBeforeDecision
+        cleanupOk = $receipt.cleanupOk
         matches = $observationComplete -and $receipt.result -eq $expectedResult -and $producerExit -eq 0
     }
 }
@@ -61,4 +63,4 @@ if (@($rows | Where-Object { !$_.observationComplete }).Count -gt 0 -or
 if (@($rows | Where-Object { !$_.matches }).Count -gt 0) {
     throw 'DIVERGENT: a complete trial differed from its predeclared outcome.'
 }
-Write-Host 'R117_NATIVE_CROSSOVER_PASS trials=9 independent_uia=false'
+Write-Host 'R121_NATIVE_TIMING_PASS trials=9 independent_uia=false'
