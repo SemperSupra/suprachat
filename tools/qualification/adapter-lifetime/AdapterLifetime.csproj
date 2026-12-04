@@ -9,5 +9,6 @@
     <PackageReference Include="Avalonia.Desktop" Version="12.1.0" />
     <PackageReference Include="Avalonia.Controls.WebView" Version="12.1.0" Condition="'$(AdapterProject)' == ''" />
     <ProjectReference Include="$(AdapterProject)" Condition="'$(AdapterProject)' != ''" />
+    <ProjectReference Include="$(AdapterCoreProject)" Condition="'$(AdapterCoreProject)' != ''" />
   </ItemGroup>
 </Project>

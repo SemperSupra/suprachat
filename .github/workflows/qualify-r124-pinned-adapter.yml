@@ -39,6 +39,7 @@ jobs:
         env:
           ARM: ${{ matrix.arm }}
         run: |
+          $env:AdapterCoreProject = Join-Path $PWD 'donor/src/Avalonia.Controls.WebView.Core/Avalonia.Controls.WebView.Core.csproj'
           $env:AdapterProject = Join-Path $PWD 'donor/src/Avalonia.Controls.WebView/Avalonia.Controls.WebView.csproj'
           ./tools/qualification/adapter-lifetime/Run.ps1 -Output "$env:RUNNER_TEMP/r124" -Arm $env:ARM
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
