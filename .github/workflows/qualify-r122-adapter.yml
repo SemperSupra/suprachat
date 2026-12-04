@@ -1,0 +1,29 @@
+name: Qualify R122 minimal Avalonia adapter
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qualify-r122-adapter.yml'
+      - 'tools/qualification/adapter-lifetime/**'
+permissions:
+  contents: read
+jobs:
+  adapter:
+    runs-on: windows-2025
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run balanced fixture
+        shell: pwsh
+        run: ./tools/qualification/adapter-lifetime/Run.ps1 -Output "$env:RUNNER_TEMP/r122"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: r122-adapter-receipts
+          path: ${{ runner.temp }}/r122/summary.json
+          if-no-files-found: warn
+          retention-days: 14
