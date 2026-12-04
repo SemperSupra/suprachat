@@ -1,0 +1,51 @@
+name: Qualify R124 pinned adapter source
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qualify-r124-pinned-adapter.yml'
+      - 'tools/qualification/adapter-lifetime/Apply-R124.ps1'
+permissions:
+  contents: read
+jobs:
+  source-comparison:
+    runs-on: windows-2025
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: AvaloniaUI/Avalonia.Controls.WebView
+          ref: b45e042d21d96371bb6d07822a55c85ee5f74d2f
+          path: donor
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compare both source builds on the same runner
+        shell: pwsh
+        run: |
+          $env:AdapterCoreProject = Join-Path $PWD 'donor/src/Avalonia.Controls.WebView.Core/Avalonia.Controls.WebView.Core.csproj'
+          $env:AdapterProject = Join-Path $PWD 'donor/src/Avalonia.Controls.WebView/Avalonia.Controls.WebView.csproj'
+          $apply = './tools/qualification/adapter-lifetime/Apply-R124.ps1'
+          $run = './tools/qualification/adapter-lifetime/Run.ps1'
+          $failed = $false
+          foreach ($variant in 'baseline','candidate') {
+            git -C donor restore -- src/Avalonia.Controls.WebView/Avalonia.Controls.WebView.csproj src/Avalonia.Controls.WebView.Core/Avalonia.Controls.WebView.Core.csproj
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            pwsh -NoProfile -File $apply -Donor donor -Arm $variant
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            pwsh -NoProfile -File $run -Output "$env:RUNNER_TEMP/r124/$variant" -AdapterArm $variant
+            if ($LASTEXITCODE) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+          exit 0
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: r124-matched-receipts
+          path: ${{ runner.temp }}/r124/*/summary.json
+          if-no-files-found: warn
+          retention-days: 14
