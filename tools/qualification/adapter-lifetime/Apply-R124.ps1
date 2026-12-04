@@ -1,5 +1,13 @@
 param([Parameter(Mandatory)][string]$Donor, [Parameter(Mandatory)][ValidateSet('baseline','candidate')][string]$Arm)
 $ErrorActionPreference = 'Stop'
+foreach ($name in 'Avalonia.Controls.WebView', 'Avalonia.Controls.WebView.Core') {
+    $project = Join-Path $Donor "src/$name/$name.csproj"
+    $xml = [IO.File]::ReadAllText((Resolve-Path $project))
+    $frameworks = '<TargetFrameworks>net8.0;net10.0;net10.0-android;net10.0-browser</TargetFrameworks>'
+    if (!$xml.Contains($frameworks)) { throw "Pinned targets changed in $name." }
+    $encoding = [Text.UTF8Encoding]::new([IO.File]::ReadAllBytes((Resolve-Path $project))[0] -eq 0xEF)
+    [IO.File]::WriteAllText((Resolve-Path $project), $xml.Replace($frameworks, '<TargetFramework>net10.0</TargetFramework>'), $encoding)
+}
 if ($Arm -eq 'baseline') { exit 0 }
 $path = Join-Path $Donor 'src/Avalonia.Controls.WebView/NativeWebViewControlHost.cs'
 $source = [IO.File]::ReadAllText((Resolve-Path $path))
@@ -19,5 +27,5 @@ IWebViewAdapter adapter;
                 }
 "@
 [IO.File]::WriteAllText((Resolve-Path $path), $source.Replace($anchor, $replacement.TrimEnd()))
-git -C $Donor diff --check
+git -C $Donor -c core.whitespace=cr-at-eol diff --check
 exit $LASTEXITCODE

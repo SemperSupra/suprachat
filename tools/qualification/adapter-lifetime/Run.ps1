@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or !$IsWindows) { throw 'DISPOSABLE_WINDOWS_REQUIRED' }
 
 $project = Join-Path $PSScriptRoot 'AdapterLifetime.csproj'
-dotnet build $project -c Release -p:TargetFrameworks=net10.0
+dotnet build $project -c Release
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $fixture = Join-Path $PSScriptRoot 'bin/Release/net10.0/AdapterLifetime.dll'
 $null = New-Item -ItemType Directory -Path $Output
