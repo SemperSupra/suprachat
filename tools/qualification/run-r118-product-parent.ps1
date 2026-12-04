@@ -7,11 +7,10 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or !$IsWindows) { throw 'DISPOSABLE_WINDOWS_REQUIRED' }
 
 $baseline = '4c108b8e8ae7e6b4b1a40e7aafab10f74ae787f1'
-$former = '9052622ae8ea21286b6350871b65d193f2ad4c05'
-$paths = 'SupraChat/MainWindow.axaml', 'SupraChat/MainWindow.axaml.cs'
+$patchPath = Join-Path $PSScriptRoot 'r119-detach-only.patch'
 $observerScript = (Resolve-Path -LiteralPath $Observer).Path
 $null = New-Item -ItemType Directory -Force -Path (Join-Path $Output 'evidence')
-git fetch origin $baseline $former
+git fetch origin $baseline
 if ($LASTEXITCODE) { throw 'Pinned source fetch failed.' }
 
 foreach ($layout in 'stable','replaceable') {
@@ -19,8 +18,8 @@ foreach ($layout in 'stable','replaceable') {
     git worktree add --detach $source $baseline
     if ($LASTEXITCODE) { throw "Worktree creation failed for $layout." }
     if ($layout -eq 'replaceable') {
-        git -C $source restore --source=$former -- $paths
-        if ($LASTEXITCODE) { throw 'Former layout restore failed.' }
+        git -C $source apply $patchPath
+        if ($LASTEXITCODE) { throw 'Detach-only patch failed.' }
     }
     dotnet publish (Join-Path $source 'SupraChat/SupraChat.csproj') -c Release -r win-x64 --self-contained true -o (Join-Path $Output "app-$layout")
     if ($LASTEXITCODE) { throw "Publish failed for $layout." }
@@ -67,7 +66,7 @@ $rows = for ($index = 0; $index -lt $arms.Count; $index++) {
 }
 [ordered]@{
     baseline = $baseline
-    replaceableWindowFiles = $former
+    treatmentPatchSha256 = (Get-FileHash -LiteralPath $patchPath).Hash
     observer = '48d5ad1411eb6bc31ee15fdb0914e66fdb3011d2'
     image = $env:ImageVersion
     trials = @($rows)
@@ -83,4 +82,4 @@ if (@($rows | Where-Object { $_.layout -eq 'stable' -and !$_.stablePassed }).Cou
 if (@($rows | Where-Object { $_.layout -eq 'replaceable' -and $_.detachCount -lt 1 }).Count -gt 0) {
     throw 'INCONCLUSIVE: replaceable arm failed to demonstrate detachment.'
 }
-Write-Host 'R118_PRODUCT_PARENT_COMPARISON_PASS trials=4'
+Write-Host 'R119_DETACH_ONLY_COMPARISON_PASS trials=4'

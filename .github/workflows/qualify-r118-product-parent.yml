@@ -1,9 +1,10 @@
-name: Qualify R118 product parent comparison
+name: Qualify R119 detach-only comparison
 on:
   pull_request:
     paths:
       - '.github/workflows/qualify-r118-product-parent.yml'
       - 'tools/qualification/run-r118-product-parent.ps1'
+      - 'tools/qualification/r119-detach-only.patch'
 permissions:
   contents: read
 jobs:
