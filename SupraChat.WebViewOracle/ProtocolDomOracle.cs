@@ -18,6 +18,28 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
     public static string FailureStage { get; private set; } = "setup";
     private readonly WebApplication _app;
     private readonly ConcurrentDictionary<string, bool> _requests = new();
+    private sealed class WireCounters
+    {
+        public int Expected;
+        public int Submitted;
+        public int Aborted;
+        public string WriteDisposition = "pending";
+    }
+    private readonly ConcurrentDictionary<string, WireCounters> _wire = new();
+    private WireCounters Counters(string turn) => _wire.GetOrAdd(turn, _ => new WireCounters());
+    private static string FailureCategory(string? failure) => failure switch
+    {
+        "net::ERR_CONTENT_LENGTH_MISMATCH" => "length-mismatch",
+        "net::ERR_INCOMPLETE_CHUNKED_ENCODING" => "incomplete-chunk",
+        "net::ERR_CONNECTION_RESET" => "connection-reset",
+        "net::ERR_CONNECTION_CLOSED" => "connection-closed",
+        "net::ERR_ABORTED" => "aborted",
+        "net::ERR_FAILED" => "failed",
+        "net::ERR_TIMED_OUT" => "timed-out",
+        "net::ERR_INVALID_HTTP_RESPONSE" => "invalid-http",
+        null or "" => "unspecified",
+        _ => "other"
+    };
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _written = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _completed = new();
     private TaskCompletionSource Written(string turn) => _written.GetOrAdd(turn, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -47,7 +69,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
     {
         var parts = ctx.Request.Path.Value!.Trim('/').Split('/');
         if (ctx.Connection.RemoteIpAddress is not { } address || !IPAddress.IsLoopback(address) ||
-            parts.Length != 2 || parts[0] is not ("A" or "B" or "C"))
+            parts.Length != 2 || parts[0] is not ("A" or "B" or "C" or "D" or "E"))
         { ctx.Response.StatusCode = 404; return; }
         var turn = parts[0];
         ctx.Response.Headers.CacheControl = "no-store";
@@ -67,17 +89,41 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         if (request != RequestText(turn) || !_requests.TryAdd(turn, true))
         { ctx.Response.StatusCode = 400; return; }
 
+        var wire = Counters(turn);
+        using var onAbort = ctx.RequestAborted.Register(() => Interlocked.Exchange(ref wire.Aborted, 1));
         ctx.Response.OnCompleted(() => { Completed(turn).TrySetResult(); return Task.CompletedTask; });
         ctx.Response.ContentType = "application/x-synthetic-framed-json; charset=utf-8";
-        ctx.Response.ContentLength = Encoding.UTF8.GetByteCount(Body(turn));
-        await ctx.Response.WriteAsync(First(turn), ctx.RequestAborted);
-        await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
-        if (turn != "C")
+        wire.Expected = Encoding.UTF8.GetByteCount(Body(turn));
+        ctx.Response.ContentLength = wire.Expected;
+        async Task Write(string chunk)
         {
-            await _release.Task.WaitAsync(TimeSpan.FromSeconds(15), ctx.RequestAborted);
-            await ctx.Response.WriteAsync(Last(turn), ctx.RequestAborted);
+            await ctx.Response.WriteAsync(chunk, ctx.RequestAborted);
+            Interlocked.Add(ref wire.Submitted, Encoding.UTF8.GetByteCount(chunk));
         }
-        Written(turn).TrySetResult();
+        try
+        {
+            await Write(First(turn));
+            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+            if (turn == "E")
+            {
+                // Known negative: declare a full response, deliver only the
+                // first record, then abort. Never claim transport delivery.
+                wire.WriteDisposition = "intentional-short-abort";
+                ctx.Abort();
+                return;
+            }
+            if (turn != "C")
+            {
+                if (turn is "A" or "B")
+                    await _release.Task.WaitAsync(TimeSpan.FromSeconds(15), ctx.RequestAborted);
+                await Write(Last(turn));
+            }
+            wire.WriteDisposition = "writes-returned";
+            Written(turn).TrySetResult();
+        }
+        catch (OperationCanceledException) { wire.WriteDisposition = "cancelled"; throw; }
+        catch (TimeoutException) { wire.WriteDisposition = "release-timeout"; throw; }
+        catch (Exception) { wire.WriteDisposition = "fault"; throw; }
     }
 
     private const string Html = """
@@ -130,7 +176,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         public required string Turn { get; init; }
         public required Task<IResponse> Response { get; init; }
         public required TaskCompletionSource Finished { get; init; }
-        public required TaskCompletionSource Failed { get; init; }
+        public required TaskCompletionSource<string> Failed { get; init; }
         public required TaskCompletionSource ContextFinished { get; init; }
         public required TaskCompletionSource<bool> RequestBytes { get; init; }
     }
@@ -140,7 +186,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         var target = new Uri(_origin, turn + "/stream").AbsoluteUri;
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var requestBytes = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var contextFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Observe actual outbound bytes at the request event, not just later
         // response-associated metadata. Only retain an equality bit.
@@ -156,7 +202,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         };
         page.RequestFailed += (_, request) =>
         {
-            if (request.Url == target && request.Method == "POST") failed.TrySetResult();
+            if (request.Url == target && request.Method == "POST") failed.TrySetResult(FailureCategory(request.Failure));
         };
         page.Context.RequestFinished += (_, request) =>
         {
@@ -194,9 +240,17 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         catch (Exception) { return "fault"; }
     }
 
+    private string WireEvidence(BrowserWitness witness)
+    {
+        var wire = Counters(witness.Turn);
+        return $":expected={wire.Expected}:submitted={Volatile.Read(ref wire.Submitted)}" +
+            $":aborted={Volatile.Read(ref wire.Aborted)}:write={wire.WriteDisposition}" +
+            $":failure={(witness.Failed.Task.IsCompletedSuccessfully ? witness.Failed.Task.Result : "not-observed")}";
+    }
+
     private async Task VerifyBytesAsync(BrowserWitness witness)
     {
-        var stage = witness.Turn == "C" ? "partial" : "paired-" + witness.Turn;
+        var stage = witness.Turn switch { "C" => "partial", "D" => "positive-control", _ => "paired-" + witness.Turn };
         FailureStage = stage + "-response-observed";
         var response = await witness.Response;
         Need(response.Status == 200, "status-mismatch");
@@ -228,7 +282,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         var evidence = $":sw={serverWritten.Result}:sc={serverCompleted.Result}" +
             $":pf={pageFinished.Result}:cf={contextFinished.Result}" +
             $":rf={responseFinished.Result}:body={bodyEqual.Result}" +
-            (witness.Failed.Task.IsCompletedSuccessfully ? ":request-failed=yes" : ":request-failed=no");
+            (witness.Failed.Task.IsCompletedSuccessfully ? ":request-failed=yes" : ":request-failed=no") + WireEvidence(witness);
         FailureStage = stage + "-transport-finished" + evidence;
         Need(pageFinished.Result == "observed" && !witness.Failed.Task.IsCompleted,
             "browser-request-finished-not-observed");
@@ -237,6 +291,32 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
             "server-completion-not-observed");
         FailureStage = stage + "-response-body-equality" + evidence;
         Need(bodyEqual.Result == "equal", "browser-response-mismatch");
+    }
+
+    private async Task RunWireControlsAsync(IBrowserContext context)
+    {
+        // Identical endpoint and framing, no A/B release barrier. One correct
+        // response and one intentional short/abort negative; both actual.
+        var goodPage = await context.NewPageAsync();
+        var badPage = await context.NewPageAsync();
+        var good = Observe(goodPage, "D");
+        var bad = Observe(badPage, "E");
+        FailureStage = "wire-controls-navigation";
+        await Task.WhenAll(goodPage.GotoAsync(new Uri(_origin, "D/page").AbsoluteUri),
+            badPage.GotoAsync(new Uri(_origin, "E/page").AbsoluteUri));
+        await VerifyBytesAsync(good);
+        FailureStage = "wire-positive-state" + WireEvidence(good);
+        await WaitTextAsync(goodPage.Locator("#phase"), "protocol-complete");
+        Need(await goodPage.Locator("#composer").IsDisabledAsync(), "positive-control-premature-ready");
+        var reason = await ProbeAsync(bad.Failed.Task);
+        FailureStage = "wire-negative" + WireEvidence(bad) + ":negative-witness=" + reason;
+        Need(reason == "observed" && !bad.Finished.Task.IsCompleted &&
+            Counters("E").Submitted < Counters("E").Expected &&
+            Counters("E").WriteDisposition == "intentional-short-abort", "negative-wire-control-not-failed");
+        await WaitTextAsync(badPage.Locator("#phase"), "error");
+        Need(await badPage.Locator("#composer").IsDisabledAsync(), "negative-control-ready");
+        await goodPage.CloseAsync();
+        await badPage.CloseAsync();
     }
 
     private static async Task WaitTextAsync(ILocator node, string expected)
@@ -257,6 +337,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         FailureStage = "fixture-setup";
         await using var fixture = new ProtocolDomOracle();
         await using var context = await browser.NewContextAsync();
+        await fixture.RunWireControlsAsync(context);
         var pageA = await context.NewPageAsync();
         var pageB = await context.NewPageAsync();
         var a = fixture.Observe(pageA, "A");
@@ -303,7 +384,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         Need(await pageC.Locator("#composer").IsDisabledAsync() &&
              await pageC.Locator("#render").IsDisabledAsync(), "partial-stream-ready");
         Console.WriteLine("R3_PROTOCOL_DOM_ORACLE_PASS owned_loopback_http=true actual_browser=true " +
-            "request_response_byte_pairs=3 overlapping_streams=2 ready_after_render=2 partial_ready_denied=1 " +
+            "request_response_byte_pairs=4 overlapping_streams=2 ready_after_render=2 partial_ready_denied=1 short_abort_control=1 " +
             "raw_export=false native_host_attested=false");
     }
 
