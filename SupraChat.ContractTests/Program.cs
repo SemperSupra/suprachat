@@ -5,6 +5,17 @@ using Avalonia.Automation.Provider;
 using SupraChat;
 using SupraChat.Core;
 
+if (args.Length == 1 && args[0] == "--synthetic-mission-process-fixture")
+{
+    MissionEffectFenceChecks.RunProcessFixture();
+    return;
+}
+if (args.Length == 1 && args[0] == "--synthetic-mission-validator-fixture")
+{
+    MissionEffectFenceChecks.RunValidatorFixture();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--synthetic-jsonrpc-control-fixture")
 {
     await GovernedControlChecks.RunRpcFixtureAsync();
@@ -86,6 +97,7 @@ Console.WriteLine("Startup lifecycle diagnostic producer checks PASS (bounded ca
 BrokerContractTests.Run();
 MissionUnderstandingChecks.Run();
 MissionEffectFenceChecks.Run();
+await MissionEffectFenceChecks.RunProcessChecksAsync();
 SupraChat.ContractTests.SharedSessionAdversarialChecks.Run();
 
 var attempt = SiwcProtocol.CreateAuthorization(
