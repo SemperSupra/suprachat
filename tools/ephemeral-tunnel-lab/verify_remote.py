@@ -49,9 +49,13 @@ def negatives(base, token):
     require(status == 200 and obj.get("error", {}).get("code") == -32601,
             "unregistered remote tool was not refused")
 
-def run(url, local, token):
-    require(url.startswith("https://") and url.endswith(".trycloudflare.com"),
-            "refuse non-Quick-Tunnel URL")
+def run(url, local, token, local_only=False):
+    if local_only:
+        require(local=="http://127.0.0.1:18761" and url==local,
+                "refuse foreign local endpoint")
+    else:
+        require(url.startswith("https://") and url.endswith(".trycloudflare.com"),
+                "refuse non-Quick-Tunnel URL")
     ready, _ = send(local, token, "initialize", 1)
     require(ready == 200, "local fixture failed initialization")
     for i in range(24):
@@ -144,9 +148,11 @@ def run(url, local, token):
     return {
 
       "schema": "oec-ephemeral-tunnel-receipt/v1",
-      "evidence_class": "DIRECT_PUBLIC_HTTPS_SYNTHETIC_FIXTURE",
+      "evidence_class": ("DIRECT_EPHEMERAL_LOOPBACK_SYNTHETIC_FIXTURE"
+                         if local_only else "DIRECT_PUBLIC_HTTPS_SYNTHETIC_FIXTURE"),
       "runner_os": platform.system().lower(),
-      "transport": "quick_tunnel_https_json_no_sse",
+      "transport": ("ephemeral_loopback_http_json_no_sse"
+                    if local_only else "quick_tunnel_https_json_no_sse"),
       "mcp_initialization": "PASS",
       "tool_discovery": "PASS",
       "live_process_nonce_match": "PASS",
@@ -165,21 +171,57 @@ def run(url, local, token):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--url", required=True)
+    p.add_argument("--url")
+    p.add_argument("--local-only", action="store_true")
     p.add_argument("--local", default="http://127.0.0.1:18761")
     p.add_argument("--receipt", required=True)
     args = p.parse_args()
     token = os.environ.get("OEC_LAB_TOKEN", "")
     require(len(token) >= 48, "missing runner-local token")
-    result = run(args.url, args.local, token)
+    require(bool(args.local_only) != bool(args.url),
+            "choose exactly one local-only or remote URL")
+    result = run(args.local if args.local_only else args.url,
+                 args.local, token, args.local_only)
     with open(args.receipt, "w", encoding="utf-8") as out:
         json.dump(result, out, indent=2, sort_keys=True)
         out.write("\n")
-    print("QUALIFIED_EPHEMERAL_QUICK_TUNNEL_HTTPS_MCP_ONLY auth_negatives=3 secrets=false sse=false")
+    print(("QUALIFIED_EPHEMERAL_LOOPBACK_MCP_ONLY" if args.local_only else
+           "QUALIFIED_EPHEMERAL_QUICK_TUNNEL_HTTPS_MCP_ONLY") +
+          " auth_negatives=3 secrets=false sse=false")
 
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        print("EPHEMERAL_TUNNEL_QUALIFICATION_FAILED: sanitized; inspect bounded runner-local traces", file=sys.stderr)
+    except Exception as exc:
+        # Fixed allowlist of our own source-defined failure descriptions;
+        # never print upstream errors, arbitrary payloads, URL or bearer.
+        safe = {
+            "refuse non-Quick-Tunnel URL", "refuse foreign local endpoint",
+            "choose exactly one local-only or remote URL",
+            "local fixture failed initialization",
+            "Quick Tunnel public HTTPS request never initialized",
+            "unexpected remote tool catalog",
+            "HTTPS remote did not reach this same live runner instance",
+            "evidence scope overclaimed",
+            "remote challenge digest mismatch",
+            "remote invalid bearer did not fail closed",
+            "remote browser-origin did not fail closed",
+            "unregistered remote tool was not refused",
+            "separate fixture host credential missing",
+            "fresh turn did not begin unknown", "UI submit missing",
+            "UI-ready missing", "UI ready fabricated host waiting",
+            "client forged host-awaiting transition",
+            "fixture-host transition rejected",
+            "host delivered misclassified as awaiting input",
+            "final synthetic turn not observable",
+            "duplicate changed state", "ID collision not refused",
+            "missing sequence accepted", "extra private event fields accepted",
+            "second synthetic turn was contaminated",
+            "host token separation failed on second turn",
+            "turn read failed",
+            "missing runner-local token",
+        }
+        reason = str(exc) if isinstance(exc, RuntimeError) and str(exc) in safe else "UNCLASSIFIED_" + type(exc).__name__
+        print("EPHEMERAL_TUNNEL_QUALIFICATION_FAILED cause_class=" +
+              reason.replace(" ", "_"), file=sys.stderr)
         sys.exit(1)
