@@ -5,11 +5,30 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
+import socket
+import ssl
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A disposable bearer is still a credential. Never send it to a new URL
+    # because a server supplied a Location header.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def exact_quick_tunnel(url):
+    try:
+        p = urllib.parse.urlsplit(url)
+        return (p.scheme == "https" and
+                bool(re.fullmatch(r"[a-z0-9-]+[.]trycloudflare[.]com", p.netloc)) and
+                p.path == "" and not p.query and not p.fragment)
+    except ValueError:
+        return False
 
 def send(base, token, method, ident, params=None, origin=None):
     message = {"jsonrpc": "2.0", "id": ident, "method": method}
@@ -27,14 +46,82 @@ def send(base, token, method, ident, params=None, origin=None):
         headers["Origin"] = origin
     req = urllib.request.Request(base + "/mcp", data=data, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=7) as res:
-            return res.status, json.loads(res.read(8192))
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=7) as res:
+            payload = json.loads(res.read(8192))
+            if not isinstance(payload, dict):
+                raise ValueError("non-object response")
+            return res.status, payload
     except urllib.error.HTTPError as err:
         try:
             payload = json.loads(err.read(8192))
         except ValueError:
             payload = {}
-        return err.code, payload
+        return err.code, payload if isinstance(payload, dict) else {}
+
+# Fixed categories only: never retain hostnames, raw reason strings, response
+# bodies, exception messages or the bearer in a qualification receipt.
+def classify_initialize(status, obj):
+    if status == 200:
+        result = obj.get("result") if isinstance(obj, dict) else None
+        return ("initialized" if isinstance(result, dict) and
+                result.get("protocolVersion") == "2025-06-18" and
+                obj.get("jsonrpc") == "2.0" and obj.get("id") == 2
+                else "rpc_shape_or_version")
+    if 300 <= status <= 399:
+        return "redirect_refused"
+    if status in (401, 403):
+        return "auth_refused"
+    if status == 429:
+        return "rate_limited"
+    if status == 404:
+        return "not_found"
+    if status in (502, 503, 504, 530):
+        return "edge_or_origin_unavailable"
+    if 500 <= status <= 599:
+        return "other_server_error"
+    return "unexpected_http_status"
+
+def classify_exception(exc):
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return "certificate_refused"
+    if isinstance(reason, ssl.SSLError):
+        return "tls_error"
+    if isinstance(reason, socket.gaierror):
+        return "dns_error"
+    if isinstance(reason, TimeoutError):
+        return "timeout"
+    if isinstance(reason, ConnectionError):
+        return "connection_error"
+    if isinstance(reason, ValueError):
+        return "invalid_json"
+    return "other_io_error"
+
+TRANSIENT = frozenset({"rate_limited", "not_found", "edge_or_origin_unavailable",
+    "other_server_error", "dns_error", "timeout", "connection_error", "other_io_error"})
+
+def probe_initialize(url, token, attempts=12, pause=time.sleep, sender=send):
+    if not 1 <= attempts <= 12:
+        raise ValueError("invalid bounded initialization attempts")
+    counts = {}
+    for i in range(attempts):
+        try:
+            status, obj = sender(url, token, "initialize", 2)
+            category = classify_initialize(status, obj)
+        except (OSError, ValueError) as exc:
+            category = classify_exception(exc)
+        counts[category] = counts.get(category, 0) + 1
+        if category == "initialized" or category not in TRANSIENT:
+            break
+        if i + 1 < attempts:
+            pause(2)
+    return {"attempts": sum(counts.values()), "categories": counts,
+            "terminal_category": category, "initialized": category == "initialized"}
+
+class InitializationFailure(RuntimeError):
+    def __init__(self, observation):
+        super().__init__("Quick Tunnel public HTTPS request never initialized")
+        self.observation = observation
 
 def require(ok, message):
     if not ok:
@@ -54,20 +141,14 @@ def run(url, local, token, local_only=False):
         require(local=="http://127.0.0.1:18761" and url==local,
                 "refuse foreign local endpoint")
     else:
-        require(url.startswith("https://") and url.endswith(".trycloudflare.com"),
-                "refuse non-Quick-Tunnel URL")
-    ready, _ = send(local, token, "initialize", 1)
-    require(ready == 200, "local fixture failed initialization")
-    for i in range(24):
-        try:
-            status, init = send(url, token, "initialize", 2)
-            if status == 200 and init.get("result", {}).get("protocolVersion") == "2025-06-18":
-                break
-        except (OSError, TimeoutError, ValueError):
-            pass
-        time.sleep(2)
-    else:
-        raise RuntimeError("Quick Tunnel public HTTPS request never initialized")
+        require(exact_quick_tunnel(url), "refuse non-Quick-Tunnel URL")
+    ready, local_init = send(local, token, "initialize", 1)
+    require(ready == 200 and local_init.get("result", {}).get("protocolVersion") == "2025-06-18"
+            and local_init.get("jsonrpc") == "2.0" and local_init.get("id") == 1,
+            "local fixture failed initialization")
+    initialization = probe_initialize(url, token, attempts=1 if local_only else 12)
+    if not initialization["initialized"]:
+        raise InitializationFailure(initialization)
     status, listing = send(url, token, "tools/list", 3)
     names = [x.get("name") for x in listing.get("result", {}).get("tools", [])]
     require(status == 200 and set(names) == {"lab.observe", "lab.digest", "lab.turn.record", "lab.turn.read"},
@@ -154,6 +235,7 @@ def run(url, local, token, local_only=False):
       "transport": ("ephemeral_loopback_http_json_no_sse"
                     if local_only else "quick_tunnel_https_json_no_sse"),
       "mcp_initialization": "PASS",
+      "initialization_observations": initialization,
       "tool_discovery": "PASS",
       "live_process_nonce_match": "PASS",
       "challenge_digest_roundtrip": "PASS",
@@ -180,8 +262,20 @@ def main():
     require(len(token) >= 48, "missing runner-local token")
     require(bool(args.local_only) != bool(args.url),
             "choose exactly one local-only or remote URL")
-    result = run(args.local if args.local_only else args.url,
-                 args.local, token, args.local_only)
+    try:
+        result = run(args.local if args.local_only else args.url,
+                     args.local, token, args.local_only)
+    except InitializationFailure as exc:
+        # Keep the negative durable even when the real tunnel never initializes.
+        with open(args.receipt, "w", encoding="utf-8") as out:
+            json.dump({"schema": "oec-ephemeral-tunnel-receipt/v1",
+                       "evidence_class": "INITIALIZATION_NOT_QUALIFIED",
+                       "mcp_initialization": "FAIL",
+                       "initialization_observations": exc.observation,
+                       "secrets_or_endpoints_exported": False,
+                       "chatgpt_internal_visibility": False}, out, indent=2, sort_keys=True)
+            out.write("\n")
+        raise
     with open(args.receipt, "w", encoding="utf-8") as out:
         json.dump(result, out, indent=2, sort_keys=True)
         out.write("\n")
