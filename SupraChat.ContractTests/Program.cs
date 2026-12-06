@@ -85,6 +85,7 @@ Console.WriteLine("Startup lifecycle diagnostic producer checks PASS (bounded ca
 
 BrokerContractTests.Run();
 MissionUnderstandingChecks.Run();
+MissionEffectFenceChecks.Run();
 SupraChat.ContractTests.SharedSessionAdversarialChecks.Run();
 
 var attempt = SiwcProtocol.CreateAuthorization(
