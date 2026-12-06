@@ -99,6 +99,7 @@ MissionUnderstandingChecks.Run();
 MissionEffectFenceChecks.Run();
 await MissionEffectFenceChecks.RunProcessChecksAsync();
 RuntimeCapacityProjectionChecks.Run();
+ConvergenceCrossProjectionChecks.Run();
 SupraChat.ContractTests.SharedSessionAdversarialChecks.Run();
 
 var attempt = SiwcProtocol.CreateAuthorization(
