@@ -13,8 +13,8 @@ Everything SupraChat-specific lives below that root:
 - `suprachat/` — canonical public product/source/CI
 - `suprachat-private/` — private DLE/oracle/evidence
 - `_suprachat-cowork-context/` — local exported issue context
-- `SUPRACHAT-COWORK.md` — generated workspace receipt
-- `SUPRACHAT-LOCAL-ACTOR.txt` — generated local-actor resume baton
+- `_suprachat-cowork-context/SUPRACHAT-COWORK.md` — generated workspace receipt
+- `_suprachat-cowork-context/SUPRACHAT-LOCAL-ACTOR.txt` — generated local-actor resume baton
 
 ## Prepare or reconcile
 
@@ -25,7 +25,7 @@ Windows PowerShell 5.1 or PowerShell 7:
 ./tools/local/Enter-SupraChatCowork.ps1 -Mode Apply
 ```
 
-The script uses SSH Git remotes, preserves dirty or non-default existing worktrees, fetches current remote state, and exports durable issue context when GitHub CLI is available.
+The script uses SSH Git remotes, preserves dirty or non-default existing worktrees, fetches current remote state, and exports durable issue context when GitHub CLI is available. It prints the generated paths and preserves existing handoff files at the workspace root.
 
 It does not reset, clean, rebase, or force-check out local work.
 

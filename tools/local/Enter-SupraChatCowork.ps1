@@ -74,13 +74,14 @@ function Get-WorkspaceRoot {
 function Get-WorkspacePlan {
     param([string]$WorkspaceRoot)
 
+    $contextPath = Join-Path $WorkspaceRoot '_suprachat-cowork-context'
     return [ordered]@{
         Root = $WorkspaceRoot
         PublicPath = Join-Path $WorkspaceRoot 'suprachat'
         PrivatePath = Join-Path $WorkspaceRoot 'suprachat-private'
-        ContextPath = Join-Path $WorkspaceRoot '_suprachat-cowork-context'
-        ManifestPath = Join-Path $WorkspaceRoot 'SUPRACHAT-COWORK.md'
-        PromptPath = Join-Path $WorkspaceRoot 'SUPRACHAT-LOCAL-ACTOR.txt'
+        ContextPath = $contextPath
+        ManifestPath = Join-Path $contextPath 'SUPRACHAT-COWORK.md'
+        PromptPath = Join-Path $contextPath 'SUPRACHAT-LOCAL-ACTOR.txt'
         PublicSsh = 'git@github.com:SemperSupra/suprachat.git'
         PrivateSsh = 'git@github.com:SemperSupra/suprachat-private.git'
     }
@@ -357,6 +358,10 @@ function Invoke-SelfTest {
 
     if ((Split-Path -Leaf $plan.PublicPath) -ne 'suprachat') { $failures.Add('Public path wrong.') }
     if ((Split-Path -Leaf $plan.PrivatePath) -ne 'suprachat-private') { $failures.Add('Private path wrong.') }
+    if ((Split-Path -Parent $plan.ManifestPath) -ne $plan.ContextPath -or
+        (Split-Path -Parent $plan.PromptPath) -ne $plan.ContextPath) {
+        $failures.Add('Generated coworking files must stay in the context directory.')
+    }
     if ($plan.PublicSsh -ne 'git@github.com:SemperSupra/suprachat.git') { $failures.Add('Public remote wrong.') }
     if ($plan.PrivateSsh -ne 'git@github.com:SemperSupra/suprachat-private.git') { $failures.Add('Private remote wrong.') }
     if (-not [IO.Path]::IsPathRooted($plan.Root)) { $failures.Add('Root is not absolute.') }
