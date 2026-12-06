@@ -6,6 +6,7 @@ import(
  "net/http"
  "net/http/httptest"
  "reflect"
+ "strconv"
  "strings"
  "testing"
 )
@@ -99,4 +100,100 @@ func TestRejectRedirectBeforeReleasingToken(t *testing.T){
  c:=Client{Root:srv.URL,Token:"SYNTHETIC_TOKEN_CANARY",HTTP:srv.Client()}
  if _,e:=c.Collect(context.Background(),"SemperSupra/suprachat",mainSHA);e==nil{t.Fatal("redirect accepted")}
  select{case <-followed:t.Fatal("redirect followed and forwarded authority");default:}
+}
+
+func TestCollectReadsMultipleOpenPRPages(t *testing.T) {
+	const total = 133
+	srv := pagedService(t, total, "")
+	defer srv.Close()
+	c := Client{Root: srv.URL, HTTP: srv.Client()}
+	report, err := c.Collect(context.Background(), "SemperSupra/suprachat", mainSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.PRs) != total || report.Counts["EXACT_BLOBS_MANUAL_SUPERSESSION_REVIEW"] != total {
+		t.Fatalf("incomplete page coverage: got %d PRs", len(report.PRs))
+	}
+	for index, pr := range report.PRs {
+		if pr.Number != index+1 {
+			t.Fatalf("expected PR %d, got %d", index+1, pr.Number)
+		}
+	}
+}
+
+func TestOpenPRPaginationFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		total     int
+		wantError string
+	}{
+		{"exact-bound", maxOpenPRs, ""},
+		{"over-budget", maxOpenPRs + 1, "open PR limit exceeded"},
+		{"duplicate", 133, "duplicate open PR"},
+		{"null-later-page", 133, "invalid open PR page"},
+		{"denied-later-page", 133, "HTTP 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := pagedService(t, tc.total, tc.name)
+			defer srv.Close()
+			c := Client{Root: srv.URL, HTTP: srv.Client()}
+			prs, err := c.listOpenPRs(context.Background(), "SemperSupra/suprachat")
+			if tc.wantError == "" {
+				if err != nil || len(prs) != tc.total {
+					t.Fatalf("expected %d PRs, got %d: %v", tc.total, len(prs), err)
+				}
+			} else if prs != nil || err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("wanted refusal %q and no partial list, got %v", tc.wantError, err)
+			}
+		})
+	}
+}
+
+func pagedService(t *testing.T, total int, variant string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("mutation attempted")
+			http.Error(w, "method refused", http.StatusMethodNotAllowed)
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/pulls"):
+			query := r.URL.Query()
+			page, err := strconv.Atoi(query.Get("page"))
+			if err != nil || page < 1 || page > maxOpenPRs/openPRPageSize+1 ||
+				query.Get("per_page") != strconv.Itoa(openPRPageSize) || query.Get("state") != "open" ||
+				query.Get("sort") != "created" || query.Get("direction") != "asc" {
+				t.Error("invalid page request")
+				http.Error(w, "page refused", http.StatusBadRequest)
+				return
+			}
+			if page == 2 && variant == "null-later-page" {
+				fmt.Fprint(w, "null")
+				return
+			}
+			if page == 2 && variant == "denied-later-page" {
+				http.Error(w, "denied", http.StatusForbidden)
+				return
+			}
+			first := (page-1)*openPRPageSize + 1
+			last := min(page*openPRPageSize, total)
+			pulls := []PR{}
+			for number := first; number <= last; number++ {
+				pr := PR{Number: number}
+				pr.Head.SHA = mainSHA
+				if page == 2 && number == first && variant == "duplicate" {
+					pr.Number--
+				}
+				pulls = append(pulls, pr)
+			}
+			_ = json.NewEncoder(w).Encode(pulls)
+		case strings.Contains(r.URL.Path, "/git/trees/"):
+			fmt.Fprintf(w, `{"truncated":false,"tree":[{"path":"file/exact.go","sha":"%s","type":"blob"}]}`, exactSHA)
+		case strings.HasSuffix(r.URL.Path, "/files"):
+			fmt.Fprintf(w, `[{"filename":"file/exact.go","sha":"%s","status":"modified"}]`, exactSHA)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
 }
