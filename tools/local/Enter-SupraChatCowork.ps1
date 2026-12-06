@@ -74,13 +74,14 @@ function Get-WorkspaceRoot {
 function Get-WorkspacePlan {
     param([string]$WorkspaceRoot)
 
+    $contextPath = Join-Path $WorkspaceRoot '_suprachat-cowork-context'
     return [ordered]@{
         Root = $WorkspaceRoot
         PublicPath = Join-Path $WorkspaceRoot 'suprachat'
         PrivatePath = Join-Path $WorkspaceRoot 'suprachat-private'
-        ContextPath = Join-Path $WorkspaceRoot '_suprachat-cowork-context'
-        ManifestPath = Join-Path $WorkspaceRoot 'SUPRACHAT-COWORK.md'
-        PromptPath = Join-Path $WorkspaceRoot 'SUPRACHAT-LOCAL-ACTOR.txt'
+        ContextPath = $contextPath
+        ManifestPath = Join-Path $contextPath 'SUPRACHAT-COWORK.md'
+        PromptPath = Join-Path $contextPath 'SUPRACHAT-LOCAL-ACTOR.txt'
         PublicSsh = 'git@github.com:SemperSupra/suprachat.git'
         PrivateSsh = 'git@github.com:SemperSupra/suprachat-private.git'
     }
@@ -357,6 +358,10 @@ function Invoke-SelfTest {
 
     if ((Split-Path -Leaf $plan.PublicPath) -ne 'suprachat') { $failures.Add('Public path wrong.') }
     if ((Split-Path -Leaf $plan.PrivatePath) -ne 'suprachat-private') { $failures.Add('Private path wrong.') }
+    if ((Split-Path -Parent $plan.ManifestPath) -ne $plan.ContextPath -or
+        (Split-Path -Parent $plan.PromptPath) -ne $plan.ContextPath) {
+        $failures.Add('Generated coworking files must stay in the context directory.')
+    }
     if ($plan.PublicSsh -ne 'git@github.com:SemperSupra/suprachat.git') { $failures.Add('Public remote wrong.') }
     if ($plan.PrivateSsh -ne 'git@github.com:SemperSupra/suprachat-private.git') { $failures.Add('Private remote wrong.') }
     if (-not [IO.Path]::IsPathRooted($plan.Root)) { $failures.Add('Root is not absolute.') }
@@ -374,6 +379,49 @@ function Invoke-SelfTest {
     if ($baton -notmatch 'max-parallel=2') { $failures.Add('Public CI concurrency limit absent.') }
     if ($baton -notmatch 'human-owner highest-priority') { $failures.Add('Owner-preemption rule absent.') }
     if ($baton -notmatch 'per-task branch and oracle') { $failures.Add('Task isolation rule absent.') }
+
+    $preserveRoot = Join-Path ([IO.Path]::GetTempPath()) ('SupraChat Cowork Preserve ' + [Guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Force -Path $preserveRoot | Out-Null
+        $preservePlan = Get-WorkspacePlan -WorkspaceRoot $preserveRoot
+        New-Item -ItemType Directory -Force -Path $preservePlan.ContextPath | Out-Null
+
+        $rootManifest = Join-Path $preserveRoot 'SUPRACHAT-COWORK.md'
+        $rootPrompt = Join-Path $preserveRoot 'SUPRACHAT-LOCAL-ACTOR.txt'
+        [IO.File]::WriteAllText($rootManifest, "sentinel-manifest-line1`r`nsentinel-manifest-line2`n", [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($rootPrompt, "sentinel-prompt-line1`n", [Text.UTF8Encoding]::new($false))
+        $manifestBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($rootManifest))
+        $promptBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($rootPrompt))
+
+        $repoStub = [ordered]@{
+            Branch = 'main'
+            Head = '0000000000000000000000000000000000000000'
+            OriginMain = '0000000000000000000000000000000000000000'
+            MatchesOriginMain = $true
+            Dirty = $false
+        }
+        Write-CoworkFiles -Plan $preservePlan -Public $repoStub -Private $repoStub
+
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($rootManifest)) -ne $manifestBefore) {
+            $failures.Add('Pre-existing root SUPRACHAT-COWORK.md was modified.')
+        }
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($rootPrompt)) -ne $promptBefore) {
+            $failures.Add('Pre-existing root SUPRACHAT-LOCAL-ACTOR.txt was modified.')
+        }
+        if (-not (Test-Path -LiteralPath $preservePlan.ManifestPath -PathType Leaf) -or
+            [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $preservePlan.ManifestPath -Raw))) {
+            $failures.Add('Context SUPRACHAT-COWORK.md was not generated.')
+        }
+        if (-not (Test-Path -LiteralPath $preservePlan.PromptPath -PathType Leaf) -or
+            (Get-Content -LiteralPath $preservePlan.PromptPath -Raw) -notmatch 'independent READY batches') {
+            $failures.Add('Context SUPRACHAT-LOCAL-ACTOR.txt was not generated or usable.')
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $preserveRoot) {
+            Remove-Item -LiteralPath $preserveRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 
     if ($failures.Count -gt 0) {
         throw ('SelfTest failed: ' + ($failures -join ' '))
