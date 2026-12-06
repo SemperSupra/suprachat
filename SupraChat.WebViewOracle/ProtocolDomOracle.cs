@@ -48,12 +48,14 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
     private readonly Uri _origin;
     private readonly bool _hold;
     private readonly bool _pair;
+    private readonly int _fixedHoldMs;
     private readonly TaskCompletionSource _arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _arrivalCount;
-    private ProtocolDomOracle(bool hold = false, bool pair = false)
+    private ProtocolDomOracle(bool hold = false, bool pair = false, int fixedHoldMs = 0)
     {
         _hold = hold;
         _pair = pair;
+        _fixedHoldMs = fixedHoldMs;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
@@ -127,6 +129,8 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
             {
                 if (_hold && turn is ("A" or "B"))
                     await _release.Task.WaitAsync(TimeSpan.FromSeconds(15), ctx.RequestAborted);
+                else if (_fixedHoldMs > 0 && turn is ("A" or "B"))
+                    await Task.Delay(_fixedHoldMs, ctx.RequestAborted);
                 await Write(Last(turn));
             }
             wire.WriteDisposition = "writes-returned";
@@ -141,16 +145,18 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         <!doctype html><html lang="en"><title>Owned protocol fixture</title>
         <body><h1>Owned synthetic fixture</h1>
         <p id="first" role="status">waiting</p><p id="phase">waiting</p><p id="diagnostic">none</p>
+        <p id="byte-count">0</p><p id="byte-digest">none</p><button id="start" disabled>Start fixture</button>
         <button id="render" disabled>Render</button><output id="result"></output>
         <textarea id="composer" aria-label="Composer" disabled></textarea>
         <script>
-        (async () => {
+        async function runFixture() {
           const turn=location.pathname.split('/')[1];
           const first=document.getElementById('first'), phase=document.getElementById('phase');
           const render=document.getElementById('render'), result=document.getElementById('result');
           const composer=document.getElementById('composer');
           const diagnostic=document.getElementById('diagnostic');
           let pending='', text='', seq=0, done=false, step='fetch';
+          const bytes = new Uint8Array(1024); let byteCount=0;
           function drain() {
             for (;;) {
               const i=pending.indexOf('\n\n'); if(i<0) return;
@@ -170,16 +176,25 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
             step='reader'; const reader=response.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true});
             for (;;) {
               step='read'; const item=await reader.read(); if(item.done) break;
+              if(byteCount+item.value.byteLength>bytes.byteLength)throw Error('fixture');
+              bytes.set(item.value,byteCount);byteCount+=item.value.byteLength;
               step='parse'; pending+=decoder.decode(item.value,{stream:true}); drain();
             }
             step='eof'; pending+=decoder.decode(); drain();
+            const digest=await crypto.subtle.digest('SHA-256',bytes.slice(0,byteCount));
+            document.getElementById('byte-count').textContent=String(byteCount);
+            document.getElementById('byte-digest').textContent=Array.from(new Uint8Array(digest), b=>b.toString(16).padStart(2,'0')).join('');
             if(pending||!done) throw Error('fixture');
             diagnostic.textContent='complete';
             phase.textContent='protocol-complete';render.disabled=false;
             render.addEventListener('click',()=>{result.textContent=text;composer.disabled=false;
               render.disabled=true;phase.textContent='ui-ready';},{once:true});
           } catch {diagnostic.textContent=step;phase.textContent='error';render.disabled=true;composer.disabled=true;}
-        })();
+        }
+        if(location.search==="?start=after-load") {
+          const start=document.getElementById("start");start.disabled=false;
+          start.addEventListener("click",()=>{start.disabled=true;void runFixture();},{once:true});
+        } else {void runFixture();}
         </script></body></html>
         """;
 
@@ -262,6 +277,32 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         {
             var value = await witness.Page.Locator("#diagnostic").TextContentAsync(new() { Timeout = 1000 });
             return value is "none" or "fetch" or "reader" or "read" or "parse" or "eof" or "complete" ? value : "other";
+        }
+        catch { return "unobserved"; }
+    }
+
+    // Actual bytes delivered to the owned Fetch reader, independently hashed
+    // inside the page before parser disposition. This does not attest physical
+    // wire delivery or CDP response-body custody. Only equality is exported.
+    private static async Task<string> AppBytesAsync(BrowserWitness witness)
+    {
+        try
+        {
+            var bytes = Encoding.UTF8.GetBytes(Body(witness.Turn));
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (timer.Elapsed < TimeSpan.FromSeconds(2))
+            {
+                var observed = await witness.Page.Locator("#byte-digest").TextContentAsync(new() { Timeout = 1000 });
+                if (observed is not null && observed != "none")
+                {
+                    var count = await witness.Page.Locator("#byte-count").TextContentAsync(new() { Timeout = 1000 });
+                    return observed == digest && count == bytes.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        ? "equal" : "mismatch";
+                }
+                await Task.Delay(20);
+            }
+            return "unobserved";
         }
         catch { return "unobserved"; }
     }
@@ -387,55 +428,53 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         Need(false, "dom-text-not-observed");
     }
 
-    private static async Task<string> RunCellAsync(IBrowser browser, bool pair, bool hold)
+    private static async Task<string> RunCellAsync(IBrowser browser, string holdMode, bool afterLoad, bool extraCdp)
     {
-        var cell = (pair ? "paired" : "single") + "-" + (hold ? "held" : "immediate");
+        var cell = holdMode + (afterLoad ? "-after-load" : "-inline") + (extraCdp ? "-extra-cdp" : "-default-observer");
+        var hold = holdMode == "visible";
+        var delay = holdMode == "fixed250" ? 250 : 0;
         FailureStage = "setup";
         try
         {
-            await using var fixture = new ProtocolDomOracle(hold, pair);
+            await using var fixture = new ProtocolDomOracle(hold, false, delay);
             await using var context = await browser.NewContextAsync();
-            var a = fixture.Observe(await context.NewPageAsync(), "A");
-            var participants = pair
-                ? new[] { a, fixture.Observe(await context.NewPageAsync(), "B") } : new[] { a };
-            foreach (var w in participants) await fixture.AttachCdpAsync(w);
+            var w = fixture.Observe(await context.NewPageAsync(), "A");
+            if (extraCdp) await fixture.AttachCdpAsync(w);
             try
             {
                 FailureStage = "navigation";
-                await Task.WhenAll(participants.Select(w =>
-                    w.Page.GotoAsync(new Uri(fixture._origin, w.Turn + "/page").AbsoluteUri)));
-                foreach (var w in participants)
-                {
-                    FailureStage = "first-visible-" + w.Turn;
-                    await WaitTextAsync(w.Page.Locator("#first"), Text(w.Turn));
-                    if (hold) Need(!w.Finished.Task.IsCompleted, "held-completed-before-release");
-                    Need(await w.Page.Locator("#composer").IsDisabledAsync(), "premature-ready");
-                }
+                await w.Page.GotoAsync(new Uri(fixture._origin, "A/page" + (afterLoad ? "?start=after-load" : "")).AbsoluteUri);
+                if (afterLoad) await w.Page.Locator("#start").ClickAsync(new() { Timeout = 3000 });
+                FailureStage = "first-visible";
+                await WaitTextAsync(w.Page.Locator("#first"), Text("A"));
+                if (hold) Need(!w.Finished.Task.IsCompleted, "held-completed-before-release");
+                Need(await w.Page.Locator("#composer").IsDisabledAsync(), "premature-ready");
             }
             finally { fixture._release.TrySetResult(); }
 
-            // Preserve a separate verdict for each participant rather than
-            // skipping B just because A failed. Same fixture for both arms.
-            var outcomes = new List<string>();
-            foreach (var w in participants)
+            string strict;
+            try
             {
-                try
-                {
-                    FailureStage = "wire-" + w.Turn;
-                    await fixture.VerifyBytesAsync(w);
-                    FailureStage = "protocol-state-" + w.Turn;
-                    await WaitTextAsync(w.Page.Locator("#phase"), "protocol-complete");
-                    Need(await w.Page.Locator("#composer").IsDisabledAsync(), "protocol-end-fabricated-ui-ready");
-                    FailureStage = "render-" + w.Turn;
-                    await w.Page.Locator("#render").ClickAsync(new() { Timeout = 3000 });
-                    await WaitTextAsync(w.Page.Locator("#phase"), "ui-ready");
-                    await WaitTextAsync(w.Page.Locator("#result"), Text(w.Turn));
-                    Need(await w.Page.Locator("#composer").IsEnabledAsync(), "render-not-observed");
-                    outcomes.Add(w.Turn + "=pass");
-                }
-                catch { outcomes.Add(w.Turn + "=fail:" + FailureStage); }
+                await fixture.VerifyBytesAsync(w);
+                strict = "pass";
             }
-            return cell + "[" + string.Join(";", outcomes) + "]";
+            catch { strict = "fail:" + FailureStage; }
+            var appBytes = await AppBytesAsync(w);
+            string rendered;
+            try
+            {
+                FailureStage = "protocol-state";
+                await WaitTextAsync(w.Page.Locator("#phase"), "protocol-complete");
+                Need(await w.Page.Locator("#composer").IsDisabledAsync(), "protocol-end-fabricated-ui-ready");
+                FailureStage = "render";
+                await w.Page.Locator("#render").ClickAsync(new() { Timeout = 3000 });
+                await WaitTextAsync(w.Page.Locator("#phase"), "ui-ready");
+                await WaitTextAsync(w.Page.Locator("#result"), Text("A"));
+                Need(await w.Page.Locator("#composer").IsEnabledAsync(), "render-not-observed");
+                rendered = "pass";
+            }
+            catch { rendered = "fail:" + FailureStage; }
+            return cell + "[strict=" + strict + ";app-bytes=" + appBytes + ";render=" + rendered + "]";
         }
         catch { return cell + "[fail:" + FailureStage + "]"; }
     }
@@ -462,12 +501,20 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
                  await pageC.Locator("#render").IsDisabledAsync(), "partial-stream-ready");
         }
         var cells = new List<string>();
-        foreach (var (pair, hold) in new[] { (false, false), (true, true), (true, false), (false, true) })
-            cells.Add(await RunCellAsync(browser, pair, hold));
-        FailureStage = "factorial:" + string.Join("|", cells);
-        Need(cells.All(cell => !cell.Contains("fail:", StringComparison.Ordinal)), "factorial-cell-failed");
-        Console.WriteLine("R3_PROTOCOL_DOM_ORACLE_PASS owned_loopback_http=true actual_browser=true factorial_cells=4 " +
-            "request_response_byte_pairs=8 short_abort_control=1 partial_ready_denied=1 raw_export=false native_host_attested=false");
+        // Matched single-stream comparisons: fixed delay vs first-visible
+        // barrier, inline vs explicit post-load start, and extra CDP session
+        // vs Playwright's default internal observer. No claim of CDP-free.
+        foreach (var (mode, after, cdp) in new[] {
+            ("immediate", false, true), ("visible", true, false),
+            ("fixed250", false, true), ("visible", false, true),
+            ("fixed250", true, true), ("visible", true, true),
+            ("visible", false, false) })
+            cells.Add(await RunCellAsync(browser, mode, after, cdp));
+        FailureStage = "r3e:" + string.Join("|", cells);
+        Need(cells.All(cell => !cell.Contains("fail:", StringComparison.Ordinal) &&
+            cell.Contains("app-bytes=equal", StringComparison.Ordinal)), "independent-witness-disagreement");
+        Console.WriteLine("R3_PROTOCOL_DOM_ORACLE_PASS owned_loopback_http=true actual_browser=true client_boundary_cells=7 " +
+            "short_abort_control=1 partial_ready_denied=1 raw_export=false native_host_attested=false");
     }
 
     public async ValueTask DisposeAsync()
