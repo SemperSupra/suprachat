@@ -5,6 +5,17 @@ using Avalonia.Automation.Provider;
 using SupraChat;
 using SupraChat.Core;
 
+if (args.Length == 1 && args[0] == "--synthetic-mission-process-fixture")
+{
+    MissionEffectFenceChecks.RunProcessFixture();
+    return;
+}
+if (args.Length == 1 && args[0] == "--synthetic-mission-validator-fixture")
+{
+    MissionEffectFenceChecks.RunValidatorFixture();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--synthetic-jsonrpc-control-fixture")
 {
     await GovernedControlChecks.RunRpcFixtureAsync();
@@ -84,6 +95,10 @@ finally
 Console.WriteLine("Startup lifecycle diagnostic producer checks PASS (bounded categorical evidence only)");
 
 BrokerContractTests.Run();
+MissionUnderstandingChecks.Run();
+MissionEffectFenceChecks.Run();
+await MissionEffectFenceChecks.RunProcessChecksAsync();
+RuntimeCapacityProjectionChecks.Run();
 SupraChat.ContractTests.SharedSessionAdversarialChecks.Run();
 
 var attempt = SiwcProtocol.CreateAuthorization(
@@ -761,6 +776,10 @@ var appXamlPath = Path.Combine("SupraChat", "App.axaml");
 Require(File.ReadAllText(appXamlPath).Contains("RequestedThemeVariant=\"Default\"", StringComparison.Ordinal),
     "application must follow the platform theme/high-contrast preference");
 
+ConversationLifecycleChecks.Run();
+InteractionCorrelationChecks.Run();
+ConversationInteractionJoinChecks.Run();
+TurnScopedTraceCorrelationChecks.Run();
 await TrafficTraceChecks.RunAsync();
 await OwnedTransportTraceChecks.RunAsync();
 await GovernedControlChecks.RunAsync();
