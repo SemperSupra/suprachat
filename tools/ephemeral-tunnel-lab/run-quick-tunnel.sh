@@ -16,6 +16,14 @@ command -v python3 >/dev/null
 command -v curl >/dev/null
 command -v go >/dev/null
 command -v sha256sum >/dev/null
+mkdir -p evidence
+startup_failure() {
+  local stage="$1" log="$2" code="${3:-}"
+  local args=(--receipt evidence/quick-tunnel-receipt.json --log "$log" --stage "$stage")
+  if [[ -n "$code" ]]; then args+=(--exit-code "$code"); fi
+  python3 ./startup_receipt.py "${args[@]}"
+  exit 1
+}
 
 # Fixed upstream artifact, separately verified against published release checksum.
 cloudflared_sha="3bfc539f45d2620c71debb7a86be0efa737ed5ccbad9eb85c787116900e5c586"
@@ -38,7 +46,7 @@ for _ in $(seq 1 30); do
     "http://127.0.0.1:18761/healthz" >/dev/null 2>&1; then ready=1;break; fi
   sleep 1
 done
-if [[ "$ready" != 1 ]]; then echo "LOCAL_FIXTURE_START_FAILED" >&2;exit 1;fi
+if [[ "$ready" != 1 ]]; then startup_failure local_fixture_failed "$workspace/server.log";fi
 
 "$workspace/cloudflared" tunnel --url "http://127.0.0.1:18761" --no-autoupdate \
   --loglevel info > "$workspace/tunnel.log" 2>&1 &
@@ -46,13 +54,15 @@ tunnel_pid=$!
 quick_url=""
 for _ in $(seq 1 70); do
   if ! kill -0 "$tunnel_pid" 2>/dev/null; then
-    echo "QUICK_TUNNEL_START_FAILED (private log withheld)" >&2;exit 1
+    status=0
+    wait "$tunnel_pid" || status=$?
+    tunnel_pid=""
+    startup_failure tunnel_exited_before_url "$workspace/tunnel.log" "$status"
   fi
   quick_url="$(grep -Eo 'https://[a-zA-Z0-9-]+[.]trycloudflare[.]com' "$workspace/tunnel.log" | head -n 1 || true)"
   if [[ -n "$quick_url" ]]; then break; fi
   sleep 1
 done
-if [[ -z "$quick_url" ]];then echo "QUICK_TUNNEL_URL_DISCOVERY_FAILED" >&2;exit 1;fi
-mkdir -p evidence
+if [[ -z "$quick_url" ]];then startup_failure url_discovery_timeout "$workspace/tunnel.log";fi
 python3 ./verify_remote.py --url "$quick_url" --receipt evidence/quick-tunnel-receipt.json
 echo "EPHEMERAL_TUNNEL_TEARDOWN_SCHEDULED"
