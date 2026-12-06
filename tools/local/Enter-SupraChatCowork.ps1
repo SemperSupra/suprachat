@@ -172,6 +172,8 @@ function Ensure-Repository {
 
     Assert-Origin -GitPath $GitPath -RepositoryPath $RepositoryPath -ExpectedOrigin $SshUrl
     Invoke-Git -GitPath $GitPath -Arguments @('fetch','--prune','origin') -WorkingDirectory $RepositoryPath
+    # Existing single-branch clones may omit main from their configured fetch.
+    Invoke-Git -GitPath $GitPath -Arguments @('fetch','origin','+refs/heads/main:refs/remotes/origin/main') -WorkingDirectory $RepositoryPath
 }
 
 function Test-GitHubSsh {
@@ -224,9 +226,13 @@ function Get-RepoSnapshot {
         [string]$RepositoryPath
     )
 
+    $head = Get-GitText -GitPath $GitPath -Arguments @('rev-parse','HEAD') -WorkingDirectory $RepositoryPath
+    $originMain = Get-GitText -GitPath $GitPath -Arguments @('rev-parse','--verify','refs/remotes/origin/main') -WorkingDirectory $RepositoryPath
     return [ordered]@{
         Branch = Get-GitText -GitPath $GitPath -Arguments @('rev-parse','--abbrev-ref','HEAD') -WorkingDirectory $RepositoryPath
-        Head = Get-GitText -GitPath $GitPath -Arguments @('rev-parse','HEAD') -WorkingDirectory $RepositoryPath
+        Head = $head
+        OriginMain = $originMain
+        MatchesOriginMain = $head -eq $originMain
         Dirty = -not [string]::IsNullOrWhiteSpace((Get-GitText -GitPath $GitPath -Arguments @('status','--porcelain') -WorkingDirectory $RepositoryPath))
     }
 }
@@ -251,10 +257,16 @@ function Resolve-ParallelWorksetRelative {
 }
 
 function Get-BatchBaton {
-    param([System.Collections.IDictionary]$Plan)
+    param(
+        [System.Collections.IDictionary]$Plan,
+        [System.Collections.IDictionary]$Private
+    )
 
     # The baton is a pointer, never a substitute for the private DLE.
-    $relative = Resolve-ParallelWorksetRelative -PrivateRoot $Plan.PrivatePath
+    $relative = $null
+    if ($Private -and $Private.MatchesOriginMain -and -not $Private.Dirty) {
+        $relative = Resolve-ParallelWorksetRelative -PrivateRoot $Plan.PrivatePath
+    }
     if ($relative) {
         $activeWorkset = Join-Path $Plan.PrivatePath $relative
         $cardInstruction = 'After DLE reconciliation, validate the candidate pool: python tools/qualification/validate_parallel_workset.py "' + $activeWorkset + '"; then run the R49 Go read-only wave selector from tools/parallel-wave-selector: go run . -manifest "' + $activeWorkset + '" -public-slots 2 -local-slots 0. The selection is a proposal, not execution authority.'
@@ -265,11 +277,12 @@ function Get-BatchBaton {
     }
     return (@(
         'Resume SupraChat from GitHub DLE, not this conversation.',
-        ('Public: ' + $Plan.PublicPath),
-        ('Private: ' + $Plan.PrivatePath),
-        'Read both AGENTS.md, public docs/PARALLEL_WORKING.md, private issue #2, and private worksets/active-parallel-workset.json (or its linked proposal branch).',
+        ('Public primary checkout: ' + $Plan.PublicPath),
+        ('Private primary checkout: ' + $Plan.PrivatePath),
+        'Use the manifest to compare local HEAD and fetched origin/main. Select clean worktrees at the revisions reconciled in private issue #2. Preserve divergent and dirty checkouts.',
+        'Read both AGENTS.md files, public docs/PARALLEL_WORKING.md, and private issue #2. Read worksets/active-parallel-workset.json or its linked proposal when available.',
         ('Selected private workset file: ' + $activeWorkset),
-        'Reconcile live #152/#195/#206/#211/#215, #19/#38/#39, exact PR heads, Actions receipts, and dirty worktrees before actions.',
+        'Reconcile the current owning issues, exact PR heads, Actions receipts, and dirty worktrees before actions.',
         'Select 2-4 independent READY batches (disjoint write paths, per-task branch and oracle); never serialize by habit. max-parallel=2 per public GHA workflow.',
         'For each weaker actor, assign one bounded file-path allowlist, objective, fixture, one negative case, and exact PASS oracle. No scope expansion or recursion.',
         $cardInstruction,
@@ -304,6 +317,8 @@ function Write-CoworkFiles {
         $Plan.PublicPath,
         ('Branch: ' + $Public.Branch),
         ('HEAD: ' + $Public.Head),
+        ('Fetched origin/main: ' + $Public.OriginMain),
+        ('HEAD matches origin/main: ' + $Public.MatchesOriginMain),
         ('Dirty: ' + $Public.Dirty),
         '',
         '## Private DLE working tree',
@@ -311,15 +326,17 @@ function Write-CoworkFiles {
         $Plan.PrivatePath,
         ('Branch: ' + $Private.Branch),
         ('HEAD: ' + $Private.Head),
+        ('Fetched origin/main: ' + $Private.OriginMain),
+        ('HEAD matches origin/main: ' + $Private.MatchesOriginMain),
         ('Dirty: ' + $Private.Dirty),
         '',
         '## Durable context',
         '',
         $Plan.ContextPath,
         '',
-        'Public architecture umbrella: #7; concurrent human control #195; bounded #19/#38/#39/#51. Read live acceptance gates.',
+        'Use the public owner issues in the current private checkpoint. Exported issue JSON includes live state, including closed historical issues.',
         'Active private execution/DLE authority: SemperSupra/suprachat-private#2.',
-        'A local actor must read both AGENTS.md files, docs/PARALLEL_WORKING.md, private active-parallel-workset.json and live issue context.',
+        'Read both AGENTS.md files, docs/PARALLEL_WORKING.md, and live issue context. Read the optional private active-parallel-workset.json when available.',
         'Reconcile live GitHub state before acting. Do not reconstruct chat history.',
         'Choose the maximal safe set of independent READY batches; preserve human/automation/agent parity,',
         'and write exact PR/head/CI receipts for each independent lane plus the next baton to the private DLE.',
@@ -327,7 +344,7 @@ function Write-CoworkFiles {
         'Human SIWC/OAuth authorization remains a human boundary. Never copy credential material into DLE state.'
     ) -join [Environment]::NewLine
 
-    $prompt = Get-BatchBaton -Plan $Plan
+    $prompt = Get-BatchBaton -Plan $Plan -Private $Private
 
     $manifest | Set-Content -LiteralPath $Plan.ManifestPath -Encoding UTF8
     $prompt | Set-Content -LiteralPath $Plan.PromptPath -Encoding UTF8
@@ -453,5 +470,5 @@ $privateSnapshot = Get-RepoSnapshot -GitPath $gitPath -RepositoryPath $plan.Priv
 Write-CoworkFiles -Plan $plan -Public $publicSnapshot -Private $privateSnapshot
 
 Write-Host ''
-Write-Host 'PASS: SupraChat local coworking workspace is reconciled without modifying existing worktrees.'
+Write-Host 'PASS: Refreshed SupraChat coworking context without modifying existing worktrees. See the manifest for checkout alignment.'
 Write-Host ('Actor baton: ' + $plan.PromptPath)
