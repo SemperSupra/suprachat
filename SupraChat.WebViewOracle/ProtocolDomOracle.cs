@@ -124,19 +124,29 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         public required string Turn { get; init; }
         public required Task<IResponse> Response { get; init; }
         public required TaskCompletionSource Finished { get; init; }
+        public required TaskCompletionSource<bool> RequestBytes { get; init; }
     }
 
     private BrowserWitness Observe(IPage page, string turn)
     {
         var target = new Uri(_origin, turn + "/stream").AbsoluteUri;
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requestBytes = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Observe actual outbound bytes at the request event, not just later
+        // response-associated metadata. Only retain an equality bit.
+        page.Request += (_, request) =>
+        {
+            if (request.Url == target && request.Method == "POST")
+                requestBytes.TrySetResult(request.PostDataBuffer is { } data &&
+                    data.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(RequestText(turn))));
+        };
         page.RequestFinished += (_, request) =>
         {
             if (request.Url == target && request.Method == "POST") finished.TrySetResult();
         };
         var response = page.WaitForResponseAsync(r => r.Url == target && r.Request.Method == "POST",
             new() { Timeout = 15000 });
-        return new() { Page = page, Turn = turn, Response = response, Finished = finished };
+        return new() { Page = page, Turn = turn, Response = response, Finished = finished, RequestBytes = requestBytes };
     }
 
     private static void Need(bool condition, string category)
@@ -146,12 +156,26 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
 
     private async Task VerifyBytesAsync(BrowserWitness witness)
     {
+        var stage = witness.Turn == "C" ? "partial" : "paired-" + witness.Turn;
+        FailureStage = stage + "-response-observed";
         var response = await witness.Response;
-        await witness.Finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Need(response.Status == 200 && response.Request.PostData == RequestText(witness.Turn),
-            "browser-request-mismatch");
+        Need(response.Status == 200, "status-mismatch");
+        FailureStage = stage + "-outbound-bytes";
+        Need(await witness.RequestBytes.Task.WaitAsync(TimeSpan.FromSeconds(5)),
+            "browser-request-event-mismatch");
+        FailureStage = stage + "-response-request-metadata";
+        // Some browser adapters do not retain request data on response objects.
+        // If present, independently compare; the request event must match above.
+        if (response.Request.PostDataBuffer is { } later)
+            Need(later.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(RequestText(witness.Turn))),
+                "browser-request-metadata-mismatch");
+        FailureStage = stage + "-server-request";
         Need(_requests.ContainsKey(witness.Turn), "server-request-witness-missing");
+        FailureStage = stage + "-transport-finished";
+        await witness.Finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        FailureStage = stage + "-response-body-read";
         var observed = await response.BodyAsync();
+        FailureStage = stage + "-response-body-equality";
         Need(observed.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Body(witness.Turn))),
             "browser-response-mismatch");
     }
