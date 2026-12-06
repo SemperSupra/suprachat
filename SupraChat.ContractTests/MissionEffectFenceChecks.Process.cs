@@ -64,7 +64,7 @@ internal static partial class MissionEffectFenceChecks
                 RedirectStandardError = true, CreateNoWindow = true };
             start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
             start.ArgumentList.Add(mode);
-            Process = Process.Start(start) ?? throw new InvalidOperationException("fixture-process-start");
+            Process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("fixture-process-start");
             _errors = Process.StandardError.ReadToEndAsync();
         }
         public async Task SendAsync<T>(T value)
@@ -142,9 +142,13 @@ internal static partial class MissionEffectFenceChecks
 
         // Both actual subprocesses release candidate results, but only the
         // current exact owner binding may apply a side effect.
+        using var validator = new Child("--synthetic-mission-validator-fixture");
+        Check(!validator.Process.HasExited && validator.Process.Id != first.Process.Id &&
+            validator.Process.Id != second.Process.Id, "Separate verifier process not witnessed");
         await Task.WhenAll(first.ReleaseAsync(), second.ReleaseAsync());
         var proposals = await Task.WhenAll(first.ReadAsync<ChildProposal>(ct), second.ReadAsync<ChildProposal>(ct));
-        await Task.WhenAll(first.FinishAsync(ct), second.FinishAsync(ct));
+        await first.FinishAsync(ct);
+        await second.FinishAsync(ct);
         Check(proposals[0].Pid == ar.Pid && proposals[1].Pid == br.Pid,
             "Result producer did not match observed process");
         a = a with { Checkback = ar.Events }; b = b with { Checkback = br.Events };
@@ -161,7 +165,6 @@ internal static partial class MissionEffectFenceChecks
         // result, not the producer's self-report; its synthetic identity is
         // admitted by this test owner, not inferred from a PID or role string.
         var actual = recovered.Inspect(id)!.Title;
-        using var validator = new Child("--synthetic-mission-validator-fixture");
         await validator.SendAsync(new ValidationInput(actual, b.Intent.Terms.ObjectiveSha256));
         var vr = await validator.ReadAsync<ValidationReply>(ct);
         await validator.FinishAsync(ct);
