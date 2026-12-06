@@ -222,17 +222,20 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         var bodyEqual = ProbeBodyAsync(response, witness.Turn);
         await Task.WhenAll(serverWritten, serverCompleted, pageFinished, contextFinished,
             responseFinished, bodyEqual);
-        Console.WriteLine($"R3_COMPLETION_WITNESS turn={witness.Turn} server_write={serverWritten.Result} " +
-            $"server_complete={serverCompleted.Result} page_finish={pageFinished.Result} " +
-            $"context_finish={contextFinished.Result} response_finish={responseFinished.Result} " +
-            $"body={bodyEqual.Result} request_failed={witness.Failed.Task.IsCompletedSuccessfully}");
-        FailureStage = stage + "-transport-finished";
+        // The Windows comparison launcher starts a hidden process. Console
+        // text was not observable in its failing CI receipt. Carry only the
+        // fixed categories into the existing receipt's phase on any failure.
+        var evidence = $":sw={serverWritten.Result}:sc={serverCompleted.Result}" +
+            $":pf={pageFinished.Result}:cf={contextFinished.Result}" +
+            $":rf={responseFinished.Result}:body={bodyEqual.Result}" +
+            (witness.Failed.Task.IsCompletedSuccessfully ? ":request-failed=yes" : ":request-failed=no");
+        FailureStage = stage + "-transport-finished" + evidence;
         Need(pageFinished.Result == "observed" && !witness.Failed.Task.IsCompleted,
             "browser-request-finished-not-observed");
-        FailureStage = stage + "-server-completion";
+        FailureStage = stage + "-server-completion" + evidence;
         Need(serverWritten.Result == "observed" && serverCompleted.Result == "observed",
             "server-completion-not-observed");
-        FailureStage = stage + "-response-body-equality";
+        FailureStage = stage + "-response-body-equality" + evidence;
         Need(bodyEqual.Result == "equal", "browser-response-mismatch");
     }
 
