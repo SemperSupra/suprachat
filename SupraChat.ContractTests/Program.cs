@@ -762,6 +762,7 @@ Require(File.ReadAllText(appXamlPath).Contains("RequestedThemeVariant=\"Default\
     "application must follow the platform theme/high-contrast preference");
 
 await TrafficTraceChecks.RunAsync();
+InteractionCorrelationChecks.Run();
 await OwnedTransportTraceChecks.RunAsync();
 await GovernedControlChecks.RunAsync();
 await DurableCancellationChecks.RunAsync();
