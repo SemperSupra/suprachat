@@ -101,6 +101,8 @@ internal static class TurnScopedTraceCorrelationChecks
         Reject(() => Project(scopes: new[] { Bind(0, binding with { SessionId = Guid.NewGuid() }) }));
         Reject(() => Project(scopes: new[] { new TurnTraceScope(Guid.NewGuid(), binding, 1) }));
         Reject(() => Project(page: trace with { Events = new[] { events[0], events[0] } }));
+        Reject(() => Project(s with { Observation = observation with {
+            Origin = ConversationEvidenceOrigin.Browser, Signal = ConversationSignal.HostAwaitingInput } }));
         Reject(() => Project(tolerance: 0));
         Reject(() => Project(s with { Observation = observation with {
             Binding = binding with { SessionId = Guid.NewGuid() } } }));
