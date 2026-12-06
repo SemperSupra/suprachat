@@ -141,7 +141,7 @@ internal static class ConversationInteractionJoinChecks
         var ready = Observe(ConversationEvidenceOrigin.Browser, browser, 1, ConversationSignal.UiComposerReady);
         var matching = new TurnObservationScope(ready, 1, trace.Events[0].EventId);
         var result = Project(new[] { matching });
-        Check(result.BrowserReadiness == CurrentBrowserReadiness.ReadyObserved &&
+        Check(result.BrowserReadiness == CurrentBrowserReadiness.LatestReadyObserved &&
             result.LatestBrowserObservationId == ready.EventId &&
             result.Turn.AwaitingInputEvidence == ConversationWaitEvidence.BrowserUiOnly &&
             result.Correlations.Single().Match == TurnTraceMatch.ExplicitScopedReferenceUnattested &&
@@ -155,7 +155,7 @@ internal static class ConversationInteractionJoinChecks
             "Missing per-event calibration assumed");
         var active = Observe(ConversationEvidenceOrigin.Browser, browser, 2, ConversationSignal.UiActivityVisible);
         result = Project(new[] { matching });
-        Check(result.BrowserReadiness == CurrentBrowserReadiness.NotReadyObserved &&
+        Check(result.BrowserReadiness == CurrentBrowserReadiness.ReadyNotEstablished &&
             result.LatestBrowserObservationId == active.EventId && result.Correlations.Count == 2,
             "Historical composer-ready event overrode later activity");
         Reject(() => Project(suppliedState: state with { UiPhase = ConversationUiPhase.ComposerReady }));
@@ -167,7 +167,7 @@ internal static class ConversationInteractionJoinChecks
         Observe(ConversationEvidenceOrigin.Host, host, 5, ConversationSignal.HostAwaitingInput);
         result = Project();
         Check(result.Turn.AwaitingInputEvidence == ConversationWaitEvidence.HostAdmissionAsserted &&
-            result.BrowserReadiness == CurrentBrowserReadiness.NotReadyObserved,
+            result.BrowserReadiness == CurrentBrowserReadiness.ReadyNotEstablished,
             "Host waiting fabricated browser readiness");
         Check(Project(page: trace with { CaptureGap = true }).TraceCaptureGap,
             "Transport gap concealed");
