@@ -172,6 +172,8 @@ function Ensure-Repository {
 
     Assert-Origin -GitPath $GitPath -RepositoryPath $RepositoryPath -ExpectedOrigin $SshUrl
     Invoke-Git -GitPath $GitPath -Arguments @('fetch','--prune','origin') -WorkingDirectory $RepositoryPath
+    # Existing single-branch clones may omit main from their configured fetch.
+    Invoke-Git -GitPath $GitPath -Arguments @('fetch','origin','+refs/heads/main:refs/remotes/origin/main') -WorkingDirectory $RepositoryPath
 }
 
 function Test-GitHubSsh {
