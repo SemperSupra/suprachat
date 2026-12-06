@@ -764,6 +764,7 @@ Require(File.ReadAllText(appXamlPath).Contains("RequestedThemeVariant=\"Default\
 ConversationLifecycleChecks.Run();
 InteractionCorrelationChecks.Run();
 ConversationInteractionJoinChecks.Run();
+TurnScopedTraceCorrelationChecks.Run();
 await TrafficTraceChecks.RunAsync();
 await OwnedTransportTraceChecks.RunAsync();
 await GovernedControlChecks.RunAsync();
