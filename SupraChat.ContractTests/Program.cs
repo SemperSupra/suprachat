@@ -84,6 +84,7 @@ finally
 Console.WriteLine("Startup lifecycle diagnostic producer checks PASS (bounded categorical evidence only)");
 
 BrokerContractTests.Run();
+MissionUnderstandingChecks.Run();
 SupraChat.ContractTests.SharedSessionAdversarialChecks.Run();
 
 var attempt = SiwcProtocol.CreateAuthorization(
