@@ -75,6 +75,11 @@ internal static class Program
         var complete = title == "fixture-complete-observed";
         _phase = "playwright-settle";
         await Task.Delay(500);
+        if (complete && counts.Valid)
+        {
+            _phase = "protocol-dom-oracle";
+            await ProtocolDomOracle.RunAsync(browser);
+        }
         Save("playwright-chromium", complete && counts.Valid, "observed", counts, complete, browser.Version);
     }
 
