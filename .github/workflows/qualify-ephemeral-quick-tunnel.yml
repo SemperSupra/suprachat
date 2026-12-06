@@ -45,7 +45,7 @@ jobs:
           go-version-file: tools/ephemeral-tunnel-lab/go.mod
           cache: false
       - name: Run offline initialization classification and redirect controls
-        run: python3 -m unittest discover -s tools/ephemeral-tunnel-lab -p test_verify_remote.py -v
+        run: python3 -m unittest discover -s tools/ephemeral-tunnel-lab -p 'test_*.py' -v
       - name: Run actual ephemeral loopback MCP event path
         shell: bash
         run: bash tools/ephemeral-tunnel-lab/run-local-mcp.sh
