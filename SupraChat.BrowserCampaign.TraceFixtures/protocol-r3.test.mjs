@@ -116,6 +116,7 @@ async function fixture(t){
   assert.equal(keygen.status,0,"disposable TLS fixture certificate");
   const cert=readFileSync(certPath),key=readFileSync(keyPath);
   const witnessed=new Map();let concurrent=0,maxConcurrent=0;
+  let releasePair;const pair=new Promise(resolve=>{releasePair=resolve;});
   const server=https.createServer({cert,key},async(req,res)=>{
     const chunks=[];let total=0;
     for await(const part of req){
@@ -132,6 +133,10 @@ async function fixture(t){
       responseBytes:response.length});
     concurrent++;maxConcurrent=Math.max(concurrent,maxConcurrent);
     try{
+      if(req.url==="/A"||req.url==="/B"){
+        if(witnessed.has("/A")&&witnessed.has("/B"))releasePair();
+        await pair;
+      }
       res.writeHead(200,{"content-type":"text/event-stream","cache-control":"no-store"});
       // Explicitly split source bytes (including inside UTF-8 where possible).
       const multibyte=response.findIndex(byte=>byte>=0xc0);
