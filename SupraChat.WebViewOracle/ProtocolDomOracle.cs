@@ -1,0 +1,210 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Playwright;
+
+namespace SupraChat.WebViewOracle;
+
+// Actual disposable Chromium plus an owned HTTP fixture. Never points at a
+// provider or reuses a signed-in profile. The earlier R3 test owns TLS proof.
+internal sealed class ProtocolDomOracle : IAsyncDisposable
+{
+    private const string Sentinel = "synthetic-r3-payload-only";
+    private readonly WebApplication _app;
+    private readonly ConcurrentDictionary<string, bool> _requests = new();
+    private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Uri _origin;
+    private ProtocolDomOracle()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
+        _app = builder.Build();
+        _app.Run(ServeAsync);
+        _app.StartAsync().GetAwaiter().GetResult();
+        _origin = new Uri(_app.Urls.Single().TrimEnd('/') + "/");
+    }
+
+    private static string Text(string turn) => turn + " Grüße ไทย " + Sentinel;
+    private static string RequestText(string turn) => "{\"turn\":\"" + turn + "\"}";
+    private static string First(string turn) => System.Text.Json.JsonSerializer.Serialize(new
+        { turn, seq = 1, kind = "delta", text = Text(turn) }) + "\n\n";
+    private static string Last(string turn) => System.Text.Json.JsonSerializer.Serialize(new
+        { turn, seq = 2, kind = "done" }) + "\n\n";
+    private static string Body(string turn) => First(turn) + (turn == "C" ? "" : Last(turn));
+
+    private async Task ServeAsync(HttpContext ctx)
+    {
+        var parts = ctx.Request.Path.Value!.Trim('/').Split('/');
+        if (ctx.Connection.RemoteIpAddress is not { } address || !IPAddress.IsLoopback(address) ||
+            parts.Length != 2 || parts[0] is not ("A" or "B" or "C"))
+        { ctx.Response.StatusCode = 404; return; }
+        var turn = parts[0];
+        ctx.Response.Headers.CacheControl = "no-store";
+        if (parts[1] == "page" && ctx.Request.Method == "GET")
+        {
+            ctx.Response.ContentType = "text/html; charset=utf-8";
+            ctx.Response.Headers["Content-Security-Policy"] =
+                "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'";
+            await ctx.Response.WriteAsync(Html, ctx.RequestAborted);
+            return;
+        }
+        if (parts[1] != "stream" || ctx.Request.Method != "POST" ||
+            ctx.Request.ContentLength is not (>= 1 and <= 128))
+        { ctx.Response.StatusCode = 400; return; }
+        using var input = new StreamReader(ctx.Request.Body, Encoding.UTF8);
+        var request = await input.ReadToEndAsync(ctx.RequestAborted);
+        if (request != RequestText(turn) || !_requests.TryAdd(turn, true))
+        { ctx.Response.StatusCode = 400; return; }
+
+        ctx.Response.ContentType = "application/x-synthetic-framed-json; charset=utf-8";
+        ctx.Response.ContentLength = Encoding.UTF8.GetByteCount(Body(turn));
+        await ctx.Response.WriteAsync(First(turn), ctx.RequestAborted);
+        await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+        if (turn != "C")
+        {
+            await _release.Task.WaitAsync(TimeSpan.FromSeconds(15), ctx.RequestAborted);
+            await ctx.Response.WriteAsync(Last(turn), ctx.RequestAborted);
+        }
+    }
+
+    private const string Html = """
+        <!doctype html><html lang="en"><title>Owned protocol fixture</title>
+        <body><h1>Owned synthetic fixture</h1>
+        <p id="first" role="status">waiting</p><p id="phase">waiting</p>
+        <button id="render" disabled>Render</button><output id="result"></output>
+        <textarea id="composer" aria-label="Composer" disabled></textarea>
+        <script>
+        (async () => {
+          const turn=location.pathname.split('/')[1];
+          const first=document.getElementById('first'), phase=document.getElementById('phase');
+          const render=document.getElementById('render'), result=document.getElementById('result');
+          const composer=document.getElementById('composer');
+          let pending='', text='', seq=0, done=false;
+          function drain() {
+            for (;;) {
+              const i=pending.indexOf('\n\n'); if(i<0) return;
+              const obj=JSON.parse(pending.slice(0,i)); pending=pending.slice(i+2);
+              if(done||obj.turn!==turn||obj.seq!==seq+1) throw Error('fixture');
+              seq=obj.seq;
+              if(obj.kind==='delta'&&seq===1&&typeof obj.text==='string'){
+                text=obj.text; first.textContent=text; phase.textContent='streaming';
+              } else if(obj.kind==='done'&&seq===2) {done=true;phase.textContent='end-seen';}
+              else throw Error('fixture');
+            }
+          }
+          try {
+            const response=await fetch('stream',{method:'POST',
+              headers:{'content-type':'application/json'},body:JSON.stringify({turn})});
+            if(!response.ok) throw Error('fixture');
+            const reader=response.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true});
+            for (;;) {
+              const item=await reader.read(); if(item.done) break;
+              pending+=decoder.decode(item.value,{stream:true}); drain();
+            }
+            pending+=decoder.decode(); drain();
+            if(pending||!done) throw Error('fixture');
+            phase.textContent='protocol-complete';render.disabled=false;
+            render.addEventListener('click',()=>{result.textContent=text;composer.disabled=false;
+              render.disabled=true;phase.textContent='ui-ready';},{once:true});
+          } catch {phase.textContent='error';render.disabled=true;composer.disabled=true;}
+        })();
+        </script></body></html>
+        """;
+
+    private sealed class BrowserWitness
+    {
+        public required IPage Page { get; init; }
+        public required string Turn { get; init; }
+        public required Task<IResponse> Response { get; init; }
+        public required TaskCompletionSource Finished { get; init; }
+    }
+
+    private BrowserWitness Observe(IPage page, string turn)
+    {
+        var target = new Uri(_origin, turn + "/stream").AbsoluteUri;
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        page.RequestFinished += (_, request) =>
+        {
+            if (request.Url == target && request.Method == "POST") finished.TrySetResult();
+        };
+        var response = page.WaitForResponseAsync(r => r.Url == target && r.Request.Method == "POST",
+            new() { Timeout = 15000 });
+        return new() { Page = page, Turn = turn, Response = response, Finished = finished };
+    }
+
+    private static void Need(bool condition, string category)
+    {
+        if (!condition) throw new InvalidOperationException("protocol-dom:" + category);
+    }
+
+    private async Task VerifyBytesAsync(BrowserWitness witness)
+    {
+        var response = await witness.Response;
+        await witness.Finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Need(response.Status == 200 && response.Request.PostData == RequestText(witness.Turn),
+            "browser-request-mismatch");
+        Need(_requests.ContainsKey(witness.Turn), "server-request-witness-missing");
+        var observed = await response.BodyAsync();
+        Need(observed.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Body(witness.Turn))),
+            "browser-response-mismatch");
+    }
+
+    public static async Task RunAsync(IBrowser browser)
+    {
+        await using var fixture = new ProtocolDomOracle();
+        await using var context = await browser.NewContextAsync();
+        var pageA = await context.NewPageAsync();
+        var pageB = await context.NewPageAsync();
+        var a = fixture.Observe(pageA, "A");
+        var b = fixture.Observe(pageB, "B");
+        try
+        {
+            await Task.WhenAll(pageA.GotoAsync(new Uri(fixture._origin, "A/page").AbsoluteUri),
+                pageB.GotoAsync(new Uri(fixture._origin, "B/page").AbsoluteUri));
+            foreach (var w in new[] { a, b })
+            {
+                await Assertions.Expect(w.Page.Locator("#first")).ToHaveTextAsync(Text(w.Turn),
+                    new() { Timeout = 10000 });
+                Need(!w.Finished.Task.IsCompleted, "network-finished-before-first-visible");
+                Need(await w.Page.Locator("#composer").IsDisabledAsync(), "premature-ready");
+            }
+        }
+        finally { fixture._release.TrySetResult(); }
+
+        foreach (var w in new[] { a, b })
+        {
+            await fixture.VerifyBytesAsync(w);
+            await Assertions.Expect(w.Page.Locator("#phase")).ToHaveTextAsync("protocol-complete");
+            Need(await w.Page.Locator("#composer").IsDisabledAsync(), "protocol-end-fabricated-ui-ready");
+            await w.Page.Locator("#render").ClickAsync();
+            await Assertions.Expect(w.Page.Locator("#phase")).ToHaveTextAsync("ui-ready");
+            await Assertions.Expect(w.Page.Locator("#result")).ToHaveTextAsync(Text(w.Turn));
+            Need(await w.Page.Locator("#composer").IsEnabledAsync(), "render-not-observed");
+        }
+
+        // Real closed HTTP response without application end marker. Network
+        // completion is witnessed, but actual browser readiness remains false.
+        var pageC = await context.NewPageAsync();
+        var c = fixture.Observe(pageC, "C");
+        await pageC.GotoAsync(new Uri(fixture._origin, "C/page").AbsoluteUri);
+        await fixture.VerifyBytesAsync(c);
+        await Assertions.Expect(pageC.Locator("#phase")).ToHaveTextAsync("error");
+        Need(await pageC.Locator("#composer").IsDisabledAsync() &&
+             await pageC.Locator("#render").IsDisabledAsync(), "partial-stream-ready");
+        Console.WriteLine("R3_PROTOCOL_DOM_ORACLE_PASS owned_loopback_http=true actual_browser=true " +
+            "request_response_byte_pairs=3 overlapping_streams=2 ready_after_render=2 partial_ready_denied=1 " +
+            "raw_export=false native_host_attested=false");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _release.TrySetResult();
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+    }
+}
