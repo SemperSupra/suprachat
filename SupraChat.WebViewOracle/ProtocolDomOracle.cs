@@ -18,6 +18,10 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
     public static string FailureStage { get; private set; } = "setup";
     private readonly WebApplication _app;
     private readonly ConcurrentDictionary<string, bool> _requests = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> _written = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> _completed = new();
+    private TaskCompletionSource Written(string turn) => _written.GetOrAdd(turn, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+    private TaskCompletionSource Completed(string turn) => _completed.GetOrAdd(turn, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
     private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Uri _origin;
     private ProtocolDomOracle()
@@ -63,6 +67,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         if (request != RequestText(turn) || !_requests.TryAdd(turn, true))
         { ctx.Response.StatusCode = 400; return; }
 
+        ctx.Response.OnCompleted(() => { Completed(turn).TrySetResult(); return Task.CompletedTask; });
         ctx.Response.ContentType = "application/x-synthetic-framed-json; charset=utf-8";
         ctx.Response.ContentLength = Encoding.UTF8.GetByteCount(Body(turn));
         await ctx.Response.WriteAsync(First(turn), ctx.RequestAborted);
@@ -72,6 +77,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
             await _release.Task.WaitAsync(TimeSpan.FromSeconds(15), ctx.RequestAborted);
             await ctx.Response.WriteAsync(Last(turn), ctx.RequestAborted);
         }
+        Written(turn).TrySetResult();
     }
 
     private const string Html = """
@@ -124,6 +130,8 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         public required string Turn { get; init; }
         public required Task<IResponse> Response { get; init; }
         public required TaskCompletionSource Finished { get; init; }
+        public required TaskCompletionSource Failed { get; init; }
+        public required TaskCompletionSource ContextFinished { get; init; }
         public required TaskCompletionSource<bool> RequestBytes { get; init; }
     }
 
@@ -132,6 +140,8 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         var target = new Uri(_origin, turn + "/stream").AbsoluteUri;
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var requestBytes = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var contextFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Observe actual outbound bytes at the request event, not just later
         // response-associated metadata. Only retain an equality bit.
         page.Request += (_, request) =>
@@ -144,14 +154,44 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         {
             if (request.Url == target && request.Method == "POST") finished.TrySetResult();
         };
+        page.RequestFailed += (_, request) =>
+        {
+            if (request.Url == target && request.Method == "POST") failed.TrySetResult();
+        };
+        page.Context.RequestFinished += (_, request) =>
+        {
+            if (request.Url == target && request.Method == "POST") contextFinished.TrySetResult();
+        };
         var response = page.WaitForResponseAsync(r => r.Url == target && r.Request.Method == "POST",
             new() { Timeout = 15000 });
-        return new() { Page = page, Turn = turn, Response = response, Finished = finished, RequestBytes = requestBytes };
+        return new() { Page = page, Turn = turn, Response = response, Finished = finished, Failed = failed, ContextFinished = contextFinished, RequestBytes = requestBytes };
     }
 
     private static void Need(bool condition, string category)
     {
         if (!condition) throw new InvalidOperationException("protocol-dom:" + category);
+    }
+
+    // Independent bounded witnesses. A missing page event is not evidence that
+    // the server or browser failed to finish. Still require all original checks
+    // for a PASS; never replace the event with DOM readiness or a timeout.
+    private static async Task<string> ProbeAsync(Task task)
+    {
+        try { await task.WaitAsync(TimeSpan.FromSeconds(10)); return "observed"; }
+        catch (TimeoutException) { return "timeout"; }
+        catch (OperationCanceledException) { return "cancelled"; }
+        catch (Exception) { return "fault"; }
+    }
+    private static async Task<string> ProbeBodyAsync(IResponse response, string turn)
+    {
+        try
+        {
+            var bytes = await response.BodyAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            return bytes.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Body(turn))) ? "equal" : "mismatch";
+        }
+        catch (TimeoutException) { return "timeout"; }
+        catch (OperationCanceledException) { return "cancelled"; }
+        catch (Exception) { return "fault"; }
     }
 
     private async Task VerifyBytesAsync(BrowserWitness witness)
@@ -171,13 +211,29 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
                 "browser-request-metadata-mismatch");
         FailureStage = stage + "-server-request";
         Need(_requests.ContainsKey(witness.Turn), "server-request-witness-missing");
+        FailureStage = stage + "-completion-witnesses";
+        // Start all independent observations before awaiting any one. No raw
+        // response text, URL, timing identifier or exception text is emitted.
+        var serverWritten = ProbeAsync(Written(witness.Turn).Task);
+        var serverCompleted = ProbeAsync(Completed(witness.Turn).Task);
+        var pageFinished = ProbeAsync(witness.Finished.Task);
+        var contextFinished = ProbeAsync(witness.ContextFinished.Task);
+        var responseFinished = ProbeAsync(response.FinishedAsync());
+        var bodyEqual = ProbeBodyAsync(response, witness.Turn);
+        await Task.WhenAll(serverWritten, serverCompleted, pageFinished, contextFinished,
+            responseFinished, bodyEqual);
+        Console.WriteLine($"R3_COMPLETION_WITNESS turn={witness.Turn} server_write={serverWritten.Result} " +
+            $"server_complete={serverCompleted.Result} page_finish={pageFinished.Result} " +
+            $"context_finish={contextFinished.Result} response_finish={responseFinished.Result} " +
+            $"body={bodyEqual.Result} request_failed={witness.Failed.Task.IsCompletedSuccessfully}");
         FailureStage = stage + "-transport-finished";
-        await witness.Finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        FailureStage = stage + "-response-body-read";
-        var observed = await response.BodyAsync();
+        Need(pageFinished.Result == "observed" && !witness.Failed.Task.IsCompleted,
+            "browser-request-finished-not-observed");
+        FailureStage = stage + "-server-completion";
+        Need(serverWritten.Result == "observed" && serverCompleted.Result == "observed",
+            "server-completion-not-observed");
         FailureStage = stage + "-response-body-equality";
-        Need(observed.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Body(witness.Turn))),
-            "browser-response-mismatch");
+        Need(bodyEqual.Result == "equal", "browser-response-mismatch");
     }
 
     private static async Task WaitTextAsync(ILocator node, string expected)
