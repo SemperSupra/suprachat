@@ -26,8 +26,9 @@ chmod 700 "$workspace/cloudflared"
 go build -trimpath -o "$workspace/lab-mcp" ./cmd/lab-mcp
 
 # No secrets, raw payloads, or temporary URL in public logs or public artifacts.
-export OEC_LAB_TOKEN
+export OEC_LAB_TOKEN OEC_LAB_HOST_TOKEN
 OEC_LAB_TOKEN="$(python3 -c 'import secrets;print(secrets.token_hex(32))')"
+OEC_LAB_HOST_TOKEN="$(python3 -c 'import secrets;print(secrets.token_hex(32))')"
 "$workspace/lab-mcp" > "$workspace/server.log" 2>&1 &
 server_pid=$!
 ready=0

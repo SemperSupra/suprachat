@@ -66,7 +66,7 @@ def run(url, local, token):
         raise RuntimeError("Quick Tunnel public HTTPS request never initialized")
     status, listing = send(url, token, "tools/list", 3)
     names = [x.get("name") for x in listing.get("result", {}).get("tools", [])]
-    require(status == 200 and set(names) == {"lab.observe", "lab.digest"},
+    require(status == 200 and set(names) == {"lab.observe", "lab.digest", "lab.turn.record", "lab.turn.read"},
             "unexpected remote tool catalog")
     status, local_obs = send(local, token, "tools/call", 4, {"name": "lab.observe", "arguments": {}})
     status2, remote_obs = send(url, token, "tools/call", 5, {"name": "lab.observe", "arguments": {}})
@@ -87,7 +87,62 @@ def run(url, local, token):
             and result.get("evidence_class") == "SYNTHETIC_REMOTE_ROUNDTRIP",
             "remote challenge digest mismatch")
     negatives(url, token)
+    host_token = os.environ.get("OEC_LAB_HOST_TOKEN", "")
+    require(len(host_token) >= 48 and host_token != token, "separate fixture host credential missing")
+    def record(turn, event_id, sequence, event, credential=token):
+        return send(url, credential, "tools/call", 100 + sequence,
+                    {"name":"lab.turn.record","arguments":{
+                        "turn":turn,"event_id":event_id,"sequence":sequence,"event":event}})
+    def read(turn="A"):
+        status, response = send(url, token, "tools/call", 200,
+                    {"name":"lab.turn.read","arguments":{"turn":turn}})
+        require(status == 200 and "result" in response, "turn read failed")
+        return response["result"]["structuredContent"]
+    start = read()
+    require(start["host_phase"] == "unknown" and not start["awaiting_user"] and start["event_count"] == 0,
+            "fresh turn did not begin unknown")
+    status, obj = record("A","ui1",1,"ui.input_submitted")
+    require(status == 200 and "result" in obj, "UI submit missing")
+    status, obj = record("A","ui2",2,"ui.composer_ready")
+    require(status == 200 and "result" in obj, "UI-ready missing")
+    require(read()["ui_phase"]=="composer_ready" and not read()["awaiting_user"],
+            "UI ready fabricated host waiting")
+    status, obj = record("A","fakehost",3,"host.awaiting_user")
+    require(status == 200 and obj.get("error",{}).get("code") == -32602,
+            "client forged host-awaiting transition")
+    host_events=["host.input_accepted","host.processing_started",
+                 "host.generation_completed","host.reply_delivered","host.awaiting_user"]
+    for ix, event in enumerate(host_events,1):
+        status, obj = record("A",f"host{ix}",ix,event,host_token)
+        require(status == 200 and obj.get("result"), "fixture-host transition rejected")
+        if ix == 4:
+            require(not obj["result"]["structuredContent"]["awaiting_user"],
+                    "host delivered misclassified as awaiting input")
+    final=read()
+    require(final["awaiting_user"] and final["host_phase"]=="awaiting_user"
+            and final["event_count"]==7 and final["host_attestation"]=="NOT_A_REAL_CHATGPT_HOST",
+            "final synthetic turn not observable")
+    status, duplicate=record("A","ui2",2,"ui.composer_ready")
+    require(status == 200 and duplicate.get("result",{}).get("structuredContent",{}).get("disposition")=="DUPLICATE"
+            and read()["event_count"]==7, "duplicate changed state")
+    status, forged=record("A","host5",3,"ui.composer_ready")
+    require(status == 200 and forged.get("error",{}).get("code")==-32602,
+            "ID collision not refused")
+    status, gap=record("A","ui-gap",5,"ui.composer_ready")
+    require(status == 200 and gap.get("error",{}).get("code")==-32602,
+            "missing sequence accepted")
+    status, leak=send(url, token, "tools/call", 340, {"name":"lab.turn.record","arguments":{
+                    "turn":"A","event_id":"private-text","sequence":3,
+                    "event":"ui.assistant_first_visible","prompt":"not allowed"}})
+    require(status==200 and leak.get("error",{}).get("code")==-32602,
+            "extra private event fields accepted")
+    require(read("B")["host_phase"]=="unknown" and read("B")["event_count"]==0,
+            "second synthetic turn was contaminated")
+    status, spoof = record("B","nohost",1,"host.input_accepted",token)
+    require(status==200 and spoof.get("error",{}).get("code")==-32602,
+            "host token separation failed on second turn")
     return {
+
       "schema": "oec-ephemeral-tunnel-receipt/v1",
       "evidence_class": "DIRECT_PUBLIC_HTTPS_SYNTHETIC_FIXTURE",
       "runner_os": platform.system().lower(),
@@ -99,6 +154,11 @@ def run(url, local, token):
       "unauthorized_401": "PASS",
       "origin_403": "PASS",
       "unknown_tool_refusal": "PASS",
+      "synthetic_conversation_lifecycle": "PASS",
+      "ui_only_cannot_assert_host": "PASS",
+      "independent_fixture_host_role": "PASS",
+      "duplicate_and_sequence_refusal": "PASS",
+      "cross_turn_isolation": "PASS",
       "secrets_or_endpoints_exported": False,
       "chatgpt_internal_visibility": False,
     }
