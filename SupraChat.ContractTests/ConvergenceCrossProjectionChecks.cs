@@ -1,7 +1,9 @@
 using SupraChat.Core;
 
-// End-to-end synthetic cross-projection oracle joining R2b, R7, and R9 types
-// on one shared session/operation without inventing a parallel ledger.
+// Synthetic cross-projection composition oracle joining R2b, R7, and R9 types
+// on one shared session. R2b (ConversationTurnBinding) has its own turn-side
+// AttemptId and remains SESSION_ONLY_NOT_TURN_CAUSAL; R7 and R9 enforce their
+// supplied exact OperationBinding without inventing a parallel ledger.
 internal static class ConvergenceCrossProjectionChecks
 {
     private static int _checks;
@@ -57,8 +59,14 @@ internal static class ConvergenceCrossProjectionChecks
             "Cross-projection result was not accepted");
         op = validated.State;
 
-        // 2. Join R2b (AttemptScopedConversationJoin), R7 (MissionUnderstandingProjection),
-        //    and R9 (RuntimeCapacityProjection) on the same OperationBinding.
+        // Second same-session operation with a distinct AttemptId (still running, unvalidated).
+        var secondBinding = opBinding with { OperationId = Guid.NewGuid(), AttemptId = Guid.NewGuid() };
+        var op2Start = OperationLifecycle.Apply(OperationLifecycle.Initial(secondBinding),
+            new(secondBinding, 1, OperationEventKind.Started, now), secondBinding);
+        Check(op2Start.Applied, "Second same-session operation did not start");
+        var op2 = op2Start.State;
+
+        // 2. Compose R2b (session-scoped), R7 (operation-bound), and R9 (operation-bound).
         var turnState = ConversationLifecycleProjection.Initial(turnBinding);
         var browserId = Guid.NewGuid();
         var browserObs = new ConversationTurnObservation(Guid.NewGuid(), turnBinding,
@@ -77,11 +85,23 @@ internal static class ConvergenceCrossProjectionChecks
             "Synthetic trace observation failed");
         var trace = normalizer.Read(capability);
 
+        var uncalibratedScope = new[] { new TurnObservationScope(browserObs, null) };
         var r2b = AttemptScopedConversationJoin.Project(turnState, trace,
-            Array.Empty<TurnObservationScope>(), Array.Empty<TurnTraceScope>(),
-            new[] { op }, TimeSpan.FromSeconds(10));
+            uncalibratedScope, Array.Empty<TurnTraceScope>(),
+            new[] { op, op2 }, TimeSpan.FromSeconds(10));
         Check(r2b.OperationScope == "SESSION_ONLY_NOT_TURN_CAUSAL" && !r2b.CanAuthorizeEffects,
             "R2b readout widened beyond session-only scope");
+        Check(r2b.Correlations.Count == 1 && !r2b.Correlations[0].CanAssertCausality &&
+              r2b.Correlations[0].Match is TurnTraceMatch.NoScopedCandidate or TurnTraceMatch.ClockUncalibrated,
+            "Uncalibrated/unscoped trace fabricated causal correlation");
+        Check(r2b.SessionOperations.Count == 2 &&
+              r2b.SessionOperations.Any(v => v.OperationId == opBinding.OperationId &&
+                  v.AttemptId == opBinding.AttemptId && v.Phase == OperationPhase.Completed &&
+                  v.ValidatorDisposition == OperationAcceptance.Accepted && v.NeedsFurtherReconciliation) &&
+              r2b.SessionOperations.Any(v => v.OperationId == secondBinding.OperationId &&
+                  v.AttemptId == secondBinding.AttemptId && v.Phase == OperationPhase.Running &&
+                  v.ValidatorDisposition == OperationAcceptance.NotEvaluated && v.NeedsFurtherReconciliation),
+            "R2b failed to preserve distinct same-session operation/attempt identities and dispositions");
 
         var terms = new MissionIntentTerms(Digest('a'), Digest('b'), Digest('c'), Digest('d'), 1);
         var intent = new MissionIntentSnapshot(opBinding, 2, terms);
@@ -111,11 +131,17 @@ internal static class ConvergenceCrossProjectionChecks
         var r9 = RuntimeCapacityProjection.Project(runtimeScope, op, now.AddSeconds(1),
             TimeSpan.FromSeconds(10), harness, transportClosed, backendBusy);
         Check(r9.ContextPressure == RuntimePressure.HeadroomObserved &&
+              r9.BackendStatus == RuntimeBackendStatus.Busy &&
               !r9.CanReleaseBackendCredit && !r9.CanAuthorizeReincarnation && !r9.CanAuthorizeEffects,
             "R9 inferred credit release or effect authorization from client-closed/backend-busy");
 
         // 3. Negative controls across all three projections:
-        // (a) Same-session wrong attempt rejected.
+        // (a) Wrong-session operation rejected by R2b; wrong-attempt rejected by R7/R9.
+        var wrongSessionOp = OperationLifecycle.Initial(opBinding with { SessionId = Guid.NewGuid() });
+        Reject(() => AttemptScopedConversationJoin.Project(turnState, trace,
+            uncalibratedScope, Array.Empty<TurnTraceScope>(),
+            new[] { wrongSessionOp }, TimeSpan.FromSeconds(10)),
+            "Wrong-session operation accepted by R2b");
         var wrongAttemptBinding = opBinding with { AttemptId = Guid.NewGuid() };
         var wrongScope = runtimeScope with { Binding = wrongAttemptBinding };
         Reject(() => RuntimeCapacityProjection.Project(wrongScope, op, now.AddSeconds(1),
@@ -123,11 +149,20 @@ internal static class ConvergenceCrossProjectionChecks
         Reject(() => MissionUnderstandingProjection.Project(intent with { Binding = wrongAttemptBinding },
             checkback, op, effectLink), "Same-session wrong attempt accepted by R7");
 
-        // (b) Stale intent revision rejected / not promoted.
+        // (b) Stale intent revision and rejected validation never promote acceptance.
         var staleLink = effectLink with { IntentRevision = 1 };
         var staleR7 = MissionUnderstandingProjection.Project(intent, checkback, op, staleLink);
         Check(staleR7.Effect != MissionEffectEvidence.ValidatorAcceptedForSuppliedLink,
             "Stale intent revision promoted to ValidatorAcceptedForSuppliedLink");
+        var rejectedOp = OperationLifecycle.ValidateResult(completed.State,
+            new OperationValidationObservation(opBinding, 3, now.AddMilliseconds(10),
+                validatorId, resultSha, evidenceSha, false),
+            new OperationValidationAdmission(opBinding, executorId, validatorId, resultSha, true));
+        Check(rejectedOp.Applied && rejectedOp.State.Acceptance == OperationAcceptance.Rejected,
+            "Negative validation was not recorded as Rejected");
+        var rejectedR7 = MissionUnderstandingProjection.Project(intent, checkback, rejectedOp.State, effectLink);
+        Check(rejectedR7.Effect == MissionEffectEvidence.ValidatorRejectedForSuppliedLink,
+            "Rejected validation misrepresented in R7");
 
         // (c) Stale actor incarnation / engine epoch rejected.
         var staleIncarnationStamp = new RuntimeObservationStamp(
