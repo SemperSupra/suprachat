@@ -100,8 +100,93 @@ internal static class ConversationInteractionJoinChecks
         Check(gap.CaptureGap && gap.Completeness == "UNKNOWN", "Capture gap not preserved");
         Check(gap.ExternalTaskStatusUnspecified(), "Task lifecycle was falsely completed");
         Console.WriteLine($"SupraChat conversation/UI integrated checks PASS ({_checks} checks; synthetic only)");
+        RunAttemptScoped();
     }
 
     private static bool ExternalTaskStatusUnspecified(this ConversationInteractionReadout view) =>
         view.UnreconciledExternalOperations == 0 && !view.CanAuthorizeEffects;
+    private static void RunAttemptScoped()
+    {
+        var before = _checks;
+        var binding = new ConversationTurnBinding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var otherAttempt = binding with { AttemptId = Guid.NewGuid() };
+        var browser = Guid.NewGuid(); var host = Guid.NewGuid();
+        var t = DateTimeOffset.UtcNow;
+        using var normalizer = new TraceNormalizer(capacityPerSession: 8, maxSessions: 1);
+        var capability = normalizer.CreateSession(binding.SessionId);
+        normalizer.SetCapture(capability, TraceCaptureMode.Metadata);
+        foreach (var kind in new[] { TraceEventKind.Request, TraceEventKind.Completed })
+            Check(normalizer.TryObserve(capability, new TraceObservation(TraceSurface.Synthetic,
+                TraceAdapter.Fixture, TraceDirection.Local, kind)), "Trace fixture rejected");
+        var raw = normalizer.Read(capability);
+        var trace = raw with { Events = raw.Events.Select((e, i) => e with { WallTimeUtc = t.AddMilliseconds(i) }).ToArray() };
+        var scopes = new[] { new TurnTraceScope(trace.Events[0].EventId, binding, 1),
+            new TurnTraceScope(trace.Events[1].EventId, otherAttempt, 1) };
+        var state = ConversationLifecycleProjection.Initial(binding);
+        ConversationTurnObservation Observe(ConversationEvidenceOrigin origin, Guid producer, long sequence,
+            ConversationSignal signal, DateTimeOffset? time = null)
+        {
+            var o = new ConversationTurnObservation(Guid.NewGuid(), binding, producer, sequence, origin, signal, time ?? t);
+            var next = ConversationLifecycleProjection.Apply(state, o, new(binding, producer, origin, true));
+            Check(next.Applied, "Fixture turn history rejected");
+            state = next.State;
+            return o;
+        }
+        AttemptScopedConversationReadout Project(TurnObservationScope[]? inputs = null, TracePage? page = null,
+            ConversationTurnState? suppliedState = null) =>
+            AttemptScopedConversationJoin.Project(suppliedState ?? state, page ?? trace,
+                inputs ?? Array.Empty<TurnObservationScope>(), scopes, Array.Empty<OperationLifecycleState>(),
+                TimeSpan.FromMilliseconds(20));
+        Check(Project().BrowserReadiness == CurrentBrowserReadiness.NotObserved, "Missing browser state invented");
+        var ready = Observe(ConversationEvidenceOrigin.Browser, browser, 1, ConversationSignal.UiComposerReady);
+        var matching = new TurnObservationScope(ready, 1, trace.Events[0].EventId);
+        var result = Project(new[] { matching });
+        Check(result.BrowserReadiness == CurrentBrowserReadiness.ReadyObserved &&
+            result.LatestBrowserObservationId == ready.EventId &&
+            result.Turn.AwaitingInputEvidence == ConversationWaitEvidence.BrowserUiOnly &&
+            result.Correlations.Single().Match == TurnTraceMatch.ExplicitScopedReferenceUnattested &&
+            !result.NativeHostDeliveryVerified, "Same-attempt UI observation overclaimed");
+        Check(Project(new[] { matching with { ExplicitTraceEventId = trace.Events[1].EventId } })
+            .Correlations.Single().Match == TurnTraceMatch.ExplicitReferenceWrongAttempt,
+            "Same-turn different-attempt trace accepted");
+        Reject(() => Project(new[] { matching with { Observation = ready with { Binding = otherAttempt } } }));
+        Reject(() => Project(new[] { matching, matching }));
+        Check(Project().Correlations.Single().Match == TurnTraceMatch.ClockUncalibrated,
+            "Missing per-event calibration assumed");
+        var active = Observe(ConversationEvidenceOrigin.Browser, browser, 2, ConversationSignal.UiActivityVisible);
+        result = Project(new[] { matching });
+        Check(result.BrowserReadiness == CurrentBrowserReadiness.NotReadyObserved &&
+            result.LatestBrowserObservationId == active.EventId && result.Correlations.Count == 2,
+            "Historical composer-ready event overrode later activity");
+        Reject(() => Project(suppliedState: state with { UiPhase = ConversationUiPhase.ComposerReady }));
+        // Host generation, delivery and awaiting are still independent of UI.
+        Observe(ConversationEvidenceOrigin.Host, host, 1, ConversationSignal.HostInputAccepted);
+        Observe(ConversationEvidenceOrigin.Host, host, 2, ConversationSignal.HostProcessingStarted);
+        Observe(ConversationEvidenceOrigin.Host, host, 3, ConversationSignal.HostGenerationCompleted);
+        Observe(ConversationEvidenceOrigin.Host, host, 4, ConversationSignal.HostReplyDelivered);
+        Observe(ConversationEvidenceOrigin.Host, host, 5, ConversationSignal.HostAwaitingInput);
+        result = Project();
+        Check(result.Turn.AwaitingInputEvidence == ConversationWaitEvidence.HostAdmissionAsserted &&
+            result.BrowserReadiness == CurrentBrowserReadiness.NotReadyObserved,
+            "Host waiting fabricated browser readiness");
+        Check(Project(page: trace with { CaptureGap = true }).TraceCaptureGap,
+            "Transport gap concealed");
+        var beforeGap = state;
+        Observe(ConversationEvidenceOrigin.Browser, browser, 4, ConversationSignal.UiComposerReady);
+        Check(Project().BrowserReadiness == CurrentBrowserReadiness.Indeterminate,
+            "Missing producer sequence gave definite ready");
+        state = beforeGap;
+        Observe(ConversationEvidenceOrigin.Browser, Guid.NewGuid(), 1, ConversationSignal.UiComposerReady);
+        Check(Project().BrowserReadiness == CurrentBrowserReadiness.Indeterminate,
+            "Competing browser producers collapsed into one current phase");
+        state = beforeGap;
+        Observe(ConversationEvidenceOrigin.Browser, browser, 3, ConversationSignal.UiComposerReady, t.AddSeconds(-1));
+        Check(Project().BrowserReadiness == CurrentBrowserReadiness.Indeterminate,
+            "Clock regression gave definite ready");
+        Check(!Project().CanAuthorizeEffects && Project().OperationScope == "SESSION_ONLY_NOT_TURN_CAUSAL" &&
+            Project().ToJson().GetProperty("schema").GetString() == "suprachat-conversation-interaction-join/v2",
+            "Machine-facing projection lost boundary");
+        Console.WriteLine($"SupraChat R2b attempt-scoped conversation join PASS ({_checks-before} checks; synthetic only)");
+    }
+
 }
