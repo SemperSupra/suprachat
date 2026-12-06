@@ -48,7 +48,8 @@ public static class TurnScopedTraceCorrelation
         if (o is null || !ValidBinding(o.Binding) || o.EventId == Guid.Empty ||
             o.ProducerId == Guid.Empty || o.ProducerSequence <= 0 ||
             o.ObservedAtUtc.Offset != TimeSpan.Zero || !Enum.IsDefined(o.Origin) ||
-            !Enum.IsDefined(o.Signal) || !ValidError(source.ClockErrorMilliseconds) ||
+            !Enum.IsDefined(o.Signal) || !ValidSignalOrigin(o.Origin, o.Signal) ||
+            !ValidError(source.ClockErrorMilliseconds) ||
             source.ExplicitTraceEventId == Guid.Empty ||
             trace.SchemaVersion != "suprachat-trace/v1" || trace.SessionId != o.Binding.SessionId ||
             trace.Events is null || trace.Events.Count > 1000 || scopes.Count > 1000 ||
@@ -128,6 +129,17 @@ public static class TurnScopedTraceCorrelation
         if (Math.Max(0, delta - error) > tolerance) return Window.Outside;
         return delta + error <= tolerance ? Window.Definite : Window.Possible;
     }
+    private static bool ValidSignalOrigin(ConversationEvidenceOrigin origin, ConversationSignal signal) =>
+        origin switch
+        {
+            ConversationEvidenceOrigin.Browser => signal is >= ConversationSignal.UiInputSubmitted
+                and <= ConversationSignal.UiErrorVisible,
+            ConversationEvidenceOrigin.Host => signal is >= ConversationSignal.HostInputAccepted
+                and <= ConversationSignal.HostFailed,
+            ConversationEvidenceOrigin.Assistant => signal is >= ConversationSignal.AssistantObserveDiscover
+                and <= ConversationSignal.AssistantReplyPrepared,
+            _ => false
+        };
     private static bool ValidBinding(ConversationTurnBinding? b) => b is not null &&
         b.SessionId != Guid.Empty && b.TurnId != Guid.Empty && b.AttemptId != Guid.Empty;
     private static bool ValidError(double? e) => e is null ||
