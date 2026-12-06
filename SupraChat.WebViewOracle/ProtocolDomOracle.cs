@@ -14,6 +14,8 @@ namespace SupraChat.WebViewOracle;
 internal sealed class ProtocolDomOracle : IAsyncDisposable
 {
     private const string Sentinel = "synthetic-r3-payload-only";
+    // Fixed source-authored stage only; never include exception text or payload.
+    public static string FailureStage { get; private set; } = "setup";
     private readonly WebApplication _app;
     private readonly ConcurrentDictionary<string, bool> _requests = new();
     private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -154,8 +156,22 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
             "browser-response-mismatch");
     }
 
+    private static async Task WaitTextAsync(ILocator node, string expected)
+    {
+        // Match the existing oracle\'s host-side polling: no assertion eval/polling
+        // in a CSP-constrained document, and never print observed text.
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(8))
+        {
+            if (await node.TextContentAsync(new() { Timeout = 1000 }) == expected) return;
+            await Task.Delay(40);
+        }
+        Need(false, "dom-text-not-observed");
+    }
+
     public static async Task RunAsync(IBrowser browser)
     {
+        FailureStage = "fixture-setup";
         await using var fixture = new ProtocolDomOracle();
         await using var context = await browser.NewContextAsync();
         var pageA = await context.NewPageAsync();
@@ -164,12 +180,13 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         var b = fixture.Observe(pageB, "B");
         try
         {
+            FailureStage = "paired-navigation";
             await Task.WhenAll(pageA.GotoAsync(new Uri(fixture._origin, "A/page").AbsoluteUri),
                 pageB.GotoAsync(new Uri(fixture._origin, "B/page").AbsoluteUri));
             foreach (var w in new[] { a, b })
             {
-                await Assertions.Expect(w.Page.Locator("#first")).ToHaveTextAsync(Text(w.Turn),
-                    new() { Timeout = 10000 });
+                FailureStage = "paired-first-visible-" + w.Turn;
+                await WaitTextAsync(w.Page.Locator("#first"), Text(w.Turn));
                 Need(!w.Finished.Task.IsCompleted, "network-finished-before-first-visible");
                 Need(await w.Page.Locator("#composer").IsDisabledAsync(), "premature-ready");
             }
@@ -178,22 +195,28 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
 
         foreach (var w in new[] { a, b })
         {
+            FailureStage = "paired-wire-" + w.Turn;
             await fixture.VerifyBytesAsync(w);
-            await Assertions.Expect(w.Page.Locator("#phase")).ToHaveTextAsync("protocol-complete");
+            FailureStage = "paired-protocol-state-" + w.Turn;
+            await WaitTextAsync(w.Page.Locator("#phase"), "protocol-complete");
             Need(await w.Page.Locator("#composer").IsDisabledAsync(), "protocol-end-fabricated-ui-ready");
-            await w.Page.Locator("#render").ClickAsync();
-            await Assertions.Expect(w.Page.Locator("#phase")).ToHaveTextAsync("ui-ready");
-            await Assertions.Expect(w.Page.Locator("#result")).ToHaveTextAsync(Text(w.Turn));
+            FailureStage = "paired-render-" + w.Turn;
+            await w.Page.Locator("#render").ClickAsync(new() { Timeout = 3000 });
+            await WaitTextAsync(w.Page.Locator("#phase"), "ui-ready");
+            await WaitTextAsync(w.Page.Locator("#result"), Text(w.Turn));
             Need(await w.Page.Locator("#composer").IsEnabledAsync(), "render-not-observed");
         }
 
         // Real closed HTTP response without application end marker. Network
         // completion is witnessed, but actual browser readiness remains false.
+        FailureStage = "partial-navigation";
         var pageC = await context.NewPageAsync();
         var c = fixture.Observe(pageC, "C");
         await pageC.GotoAsync(new Uri(fixture._origin, "C/page").AbsoluteUri);
+        FailureStage = "partial-wire";
         await fixture.VerifyBytesAsync(c);
-        await Assertions.Expect(pageC.Locator("#phase")).ToHaveTextAsync("error");
+        FailureStage = "partial-state";
+        await WaitTextAsync(pageC.Locator("#phase"), "error");
         Need(await pageC.Locator("#composer").IsDisabledAsync() &&
              await pageC.Locator("#render").IsDisabledAsync(), "partial-stream-ready");
         Console.WriteLine("R3_PROTOCOL_DOM_ORACLE_PASS owned_loopback_http=true actual_browser=true " +
