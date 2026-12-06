@@ -14,6 +14,7 @@ jobs:
   mcp-contract:
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-26]
     runs-on: ${{ matrix.os }}
@@ -43,6 +44,8 @@ jobs:
         with:
           go-version-file: tools/ephemeral-tunnel-lab/go.mod
           cache: false
+      - name: Run offline initialization classification and redirect controls
+        run: python3 -m unittest discover -s tools/ephemeral-tunnel-lab -p test_verify_remote.py -v
       - name: Run actual ephemeral loopback MCP event path
         shell: bash
         run: bash tools/ephemeral-tunnel-lab/run-local-mcp.sh
