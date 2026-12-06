@@ -69,7 +69,7 @@ public static class ConversationInteractionJoin
 
 // R2b: join the actual R1 turn history to the R2 per-event correlation.
 // Session-scoped jobs remain separate; this is a read-only observation view.
-public enum CurrentBrowserReadiness { NotObserved, ReadyObserved, NotReadyObserved, Indeterminate }
+public enum CurrentBrowserReadiness { NotObserved, LatestReadyObserved, ReadyNotEstablished, Indeterminate }
 public sealed record AttemptScopedConversationReadout(
     ConversationTurnReadout Turn, CurrentBrowserReadiness BrowserReadiness,
     Guid? LatestBrowserObservationId, IReadOnlyList<TurnTraceReadout> Correlations,
@@ -78,6 +78,7 @@ public sealed record AttemptScopedConversationReadout(
     public string Schema => "suprachat-conversation-interaction-join/v2";
     public string Provenance => "EXTERNAL_SOURCE_AND_SCOPE_ADMISSION_REQUIRED";
     public string OperationScope => "SESSION_ONLY_NOT_TURN_CAUSAL";
+    public string ReadinessScope => "LATEST_SUPPLIED_OBSERVATION_NOT_LIVE_ATTESTATION";
     public string Completeness => "UNKNOWN";
     public bool CanAuthorizeEffects => false;
     public bool NativeHostDeliveryVerified => false;
@@ -149,7 +150,7 @@ public static class AttemptScopedConversationJoin
             turn.CaptureGap || turn.ClockAmbiguous || browser.Select(o => o.ProducerId).Distinct().Count() != 1
                 ? CurrentBrowserReadiness.Indeterminate :
             last.Signal == ConversationSignal.UiComposerReady
-                ? CurrentBrowserReadiness.ReadyObserved : CurrentBrowserReadiness.NotReadyObserved;
+                ? CurrentBrowserReadiness.LatestReadyObserved : CurrentBrowserReadiness.ReadyNotEstablished;
         return new(turn, readiness, last?.EventId, correlations, session.Operations, session.TraceCaptureGap ||
             trace.Events.Any(e => e.CaptureGap));
     }
