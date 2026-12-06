@@ -82,7 +82,8 @@ internal static class Program
             _phase = "protocol-dom-oracle";
             await ProtocolDomOracle.RunAsync(browser);
         }
-        Save("playwright-chromium", complete && counts.Valid, "observed", counts, complete, browser.Version);
+        var phase = _phase == "protocol-dom-oracle" ? _phase + ":" + ProtocolDomOracle.FailureStage : "observed";
+        Save("playwright-chromium", complete && counts.Valid, phase, counts, complete, browser.Version);
     }
 
     private static void RunMicrosoftHost()
