@@ -102,7 +102,7 @@ internal static partial class MissionEffectFenceChecks
         var ct = deadline.Token;
         SessionLedgerCheckpoint? checkpoint = null;
         var ledger = new SharedSessionLedger(persist: c => checkpoint = c);
-        var id = ledger.Open("r7-open", "human", "initial").Session!.Id;
+        var id = ledger.Open("r7-process-fixture-open", "human", "initial").Session!.Id;
         var actorA = Guid.NewGuid(); var actorB = Guid.NewGuid();
         var grantA = new SessionLedgerAdmission(true, actorA.ToString("N"), "agent", id, Guid.NewGuid().ToString("N"));
         var grantB = new SessionLedgerAdmission(true, actorB.ToString("N"), "agent", id, Guid.NewGuid().ToString("N"));
