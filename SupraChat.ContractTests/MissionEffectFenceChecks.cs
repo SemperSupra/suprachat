@@ -6,7 +6,7 @@ using SupraChat.Core;
 // metadata effect owner. No new ledger, provider effect, or authenticated grant.
 // The test maps an intent revision to an exact ledger version; production
 // integration needs an owner-accepted, durable intent-to-version mapping.
-internal static class MissionEffectFenceChecks
+internal static partial class MissionEffectFenceChecks
 {
     private static int _checks;
     private static void Check(bool success, string reason)
