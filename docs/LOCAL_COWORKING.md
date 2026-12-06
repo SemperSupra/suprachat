@@ -10,8 +10,8 @@ Default root:
 
 Everything SupraChat-specific lives below that root:
 
-- `suprachat/` — canonical public product/source/CI
-- `suprachat-private/` — private DLE/oracle/evidence
+- `suprachat/` — primary checkout of the public product repository
+- `suprachat-private/` — primary checkout of the private DLE and evidence repository
 - `_suprachat-cowork-context/` — local exported issue context
 - `_suprachat-cowork-context/SUPRACHAT-COWORK.md` — generated workspace receipt
 - `_suprachat-cowork-context/SUPRACHAT-LOCAL-ACTOR.txt` — generated local-actor resume baton
@@ -31,9 +31,9 @@ It does not reset, clean, rebase, or force-check out local work.
 
 ## Actor start
 
-Start the local actor in the public `suprachat` working tree and give it the generated `SUPRACHAT-LOCAL-ACTOR.txt` baton. The actor must read both repositories' `AGENTS.md` files and reconcile live GitHub state before acting.
+Start from the latest reconciled checkpoint in [private DLE issue #2](https://github.com/SemperSupra/suprachat-private/issues/2). Verify live refs and select clean worktrees at the reconciled public and private revisions. Start the actor in the selected public worktree and read both repositories' `AGENTS.md` files at those revisions. The primary checkouts may be on other branches or hold local work.
 
-Private DLE issue state, not chat reconstruction, is the continuation authority.
+Generated `_suprachat-cowork-context/SUPRACHAT-COWORK.md`, `_suprachat-cowork-context/SUPRACHAT-LOCAL-ACTOR.txt`, and JSON files are snapshots. Check their revisions and instructions against the live issue before using them to resume.
 
 Human SIWC/OAuth approval remains a human boundary. Do not copy tokens, cookies, authorization codes, browser-profile secrets, or credential material into repository state, issue comments, or CI artifacts.
 
