@@ -1,0 +1,99 @@
+name: Qualify synthetic Tool Belt selection authority
+on:
+  pull_request:
+    paths:
+      - 'tools/qualification/toolbelt-selection-authority/**'
+      - '.github/workflows/qualify-toolbelt-selection-authority.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 14edb7406be24829d97c69febf4ade95f4e652e6
+          path: _toolbelt_donor
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: d72223407f0bcab79360c96d6872d18255f6f1d4
+          path: _protocol_donor
+          persist-credentials: false
+      - name: Run bounded synthetic selection characterization
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          donor="$GITHUB_WORKSPACE/_toolbelt_donor"
+          proto="$GITHUB_WORKSPACE/_protocol_donor"
+          test "$(git -C "$donor" rev-parse HEAD)" = 14edb7406be24829d97c69febf4ade95f4e652e6
+          test "$(git -C "$proto" rev-parse HEAD)" = d72223407f0bcab79360c96d6872d18255f6f1d4
+          test "$(git -C "$donor" hash-object experiments/belt-12service-isolated/gateway.yaml)" = 4499c88553e93a5d2814cded15f2d91ca14a7051
+          test "$(git -C "$donor" hash-object experiments/belt-12service-isolated/serve_isolated.py)" = 38bd6678ba04482d506f2ebdb4f3c6aabf026fc2
+          test "$(git -C "$donor" hash-object experiments/belt-12service-doe/fixture_12.py)" = ec0a7f15782108e5c8e4241ea8bad0b07b7b0f2a
+          test "$(git -C "$donor" hash-object experiments/effect-owner-reconcile/reconciler.py)" = 2605f215a318789eec2ba50bce15cec8e9e43516
+          test "$(git -C "$proto" hash-object experiments/mcp-jwt-authz/modern_mcp.py)" = 04f983e32a881233d35c1927146cee616d9992be
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/r12-selection.XXXXXXXX")"
+          export PYTHONPATH="$proto/experiments/mcp-jwt-authz"
+          export PYTHONDONTWRITEBYTECODE=1
+          cleanup() {
+            local rc=$?
+            set +e
+            docker rm -f r12-gateway r12-upstreams >/dev/null 2>&1 || true
+            docker network rm r12-selection >/dev/null 2>&1 || true
+            rm -rf -- "$work"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          cd "$work"
+          python3 "$PYTHONPATH/make_issuer.py" >/dev/null
+          chmod 600 private.pem token-*.txt
+          chmod 644 jwks.json
+          mkdir state
+          chmod 777 state
+          owner_digest="$(python3 -c 'import hashlib; print(hashlib.sha256(b"r12-synthetic-owner").hexdigest())')"
+          docker network create --driver bridge r12-selection >/dev/null
+          docker run -d --name r12-upstreams --network r12-selection --network-alias belt-12-upstreams \
+            --mount "type=bind,source=$donor/experiments,target=/exp,readonly" \
+            --mount "type=bind,source=$work/state,target=/state" \
+            python:3.12-slim python3 /exp/belt-12service-isolated/serve_isolated.py --work-dir /state --owner-digest "$owner_digest" >/dev/null
+          ready=0
+          for i in $(seq 1 30); do
+            if docker exec r12-upstreams python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:39312/health', timeout=1)" >/dev/null 2>&1; then ready=1; break; fi
+            sleep 0.5
+          done
+          test "$ready" = 1
+          image="cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
+          docker pull "$image" >/dev/null
+          docker image inspect --format '{{.Id}} {{.Architecture}}' "$image"
+          docker inspect --format '{{.Image}}' r12-upstreams
+          docker run -d --name r12-gateway --network r12-selection -p 127.0.0.1:39200:39200 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,source=$donor/experiments/belt-12service-isolated/gateway.yaml,target=/config.yaml,readonly" \
+            --mount "type=bind,source=$work/jwks.json,target=/keys/jwks.json,readonly" \
+            "$image" -f /config.yaml >/dev/null
+          ready=0
+          for i in $(seq 1 30); do
+            code="$(curl --silent --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:39200/mcp || true)"
+            if [[ "$code" == 401 || "$code" == 403 || "$code" == 405 ]]; then ready=1; break; fi
+            docker inspect -f '{{.State.Running}}' r12-gateway | grep -qx true
+            sleep 1
+          done
+          test "$ready" = 1
+          python3 "$GITHUB_WORKSPACE/tools/qualification/toolbelt-selection-authority/probe.py" "$RUNNER_TEMP/r12-selection.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r12-selection-receipt
+          path: ${{ runner.temp }}/r12-selection.json
+          retention-days: 7
+          if-no-files-found: warn
