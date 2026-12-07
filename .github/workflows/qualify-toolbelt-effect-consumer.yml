@@ -1,0 +1,37 @@
+name: Qualify Tool Belt effect consumer boundary
+on:
+  pull_request:
+    paths:
+      - 'tools/qualification/toolbelt-effect-consumer/**'
+      - '.github/workflows/qualify-toolbelt-effect-consumer.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-consumer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 318af12346ae891135a11339145fda7baa722ade
+          path: _toolbelt_donor
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Exercise actual pinned native receiver and durable restart
+        run: python3 tools/qualification/toolbelt-effect-consumer/native_receiver.py --donor _toolbelt_donor --out "$RUNNER_TEMP/r10-receiver.json"
+      - name: Qualify consumer boundary using existing native lifecycle reducer
+        run: dotnet run --project tools/qualification/toolbelt-effect-consumer/ConsumerBoundary.csproj -c Release -- "$RUNNER_TEMP/r10-receiver.json"
+      - name: Retain synthetic receiver receipt only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r10-receiver-boundary
+          path: ${{ runner.temp }}/r10-receiver.json
+          if-no-files-found: ignore
+          retention-days: 7
