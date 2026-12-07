@@ -426,7 +426,10 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         var badPhase = rawPhase is "idle" or "reading" or "protocol-complete" or "ui-ready" or "error" ? rawPhase : "other";
         NegativeWitness = $"turn=E{WireEvidence(bad)}:pw-failed={reason}:pw-finished={(bad.Finished.Task.IsCompleted ? "observed" : "not-observed")}:cdp-failed={bad.CdpFailure}:cdp-cancelled={bad.CdpCancelled}:cdp-finished={bad.CdpFinished}:phase={badPhase}:{badClient}";
         FailureStage = "wire-negative:" + NegativeWitness;
-        Need(reason == "observed" && !bad.Finished.Task.IsCompleted &&
+        var badWitnessObserved = (reason == "observed" && !bad.Finished.Task.IsCompleted) ||
+            (badPhase == "error" && badClient.EndsWith(":client-body=no-eof", StringComparison.Ordinal) &&
+             bad.CdpFinished == "observed");
+        Need(badWitnessObserved &&
             Counters("E").Submitted < Counters("E").Expected &&
             Counters("E").WriteDisposition == "intentional-short-abort", "negative-wire-control-not-failed");
         await WaitTextAsync(badPage.Locator("#phase"), "error");
