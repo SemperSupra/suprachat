@@ -15,6 +15,11 @@ namespace SupraChat.Automation;
 public sealed class W9DurableSessionStore : IDisposable
 {
     private const string StoreSchema = "suprachat-w9-w6-checkpoint/v1";
+    private static readonly JsonSerializerOptions CheckpointJsonOptions = new()
+    {
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false
+    };
     private readonly FileStream _ownerLock;
     private readonly SqliteConnection _db;
     private readonly string? _testFault;
@@ -152,6 +157,20 @@ public sealed class W9DurableSessionStore : IDisposable
         }
     }
 
+    // A verified digest authenticates the bytes relative to the row, not their schema.
+    // Refuse unknown or duplicate members before an older writer can drop them.
+    private static SessionLedgerCheckpoint? DecodeCheckpoint(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<SessionLedgerCheckpoint>(json, CheckpointJsonOptions);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("CHECKPOINT_JSON_INVALID");
+        }
+    }
+
     public SessionLedgerCheckpoint? Load()
     {
         if (_migrationSealed) throw new InvalidOperationException("MIGRATED_STORE_REQUIRES_NEW_HOST");
@@ -168,7 +187,7 @@ public sealed class W9DurableSessionStore : IDisposable
         if (!CryptographicOperations.FixedTimeEquals(
               Encoding.ASCII.GetBytes(sha), Encoding.ASCII.GetBytes(computed)))
             throw new InvalidDataException("SNAPSHOT_DIGEST_MISMATCH");
-        var parsed = JsonSerializer.Deserialize<SessionLedgerCheckpoint>(content);
+        var parsed = DecodeCheckpoint(content);
         if (parsed is null) throw new InvalidDataException("EMPTY_LEDGER_CHECKPOINT");
         return parsed;
     }
@@ -242,7 +261,7 @@ public sealed class W9DurableSessionStore : IDisposable
         if (Encoding.UTF8.GetByteCount(original)>2_000_000 ||
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(original)))!=expectedDigest)
             throw new InvalidDataException("MIGRATION_DIGEST_MISMATCH");
-        var legacy=JsonSerializer.Deserialize<SessionLedgerCheckpoint>(original)
+        var legacy=DecodeCheckpoint(original)
             ?? throw new InvalidDataException("MIGRATION_EMPTY_LEGACY");
         // Reuse the authoritative ledger's existing validation, including v2
         // cancellation stages. Do not reinterpret or recreate first outcomes.
@@ -421,7 +440,7 @@ public sealed class W9DurableSessionStore : IDisposable
         if (legacy is null || Encoding.UTF8.GetByteCount(legacy)>2_000_000 ||
             !CanonicalDigest(digest) || Hash(legacy)!=digest)
             throw new InvalidDataException("RECOVERY_INNER_DIGEST_MISMATCH");
-        var checkpoint=JsonSerializer.Deserialize<SessionLedgerCheckpoint>(legacy)
+        var checkpoint=DecodeCheckpoint(legacy)
             ?? throw new InvalidDataException("RECOVERY_EMPTY_CHECKPOINT");
         _ = new SharedSessionLedger(checkpoint);
         if (_recoverySchema == ProviderStoreSchema)

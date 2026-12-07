@@ -4,6 +4,8 @@ on:
     paths:
       - 'SupraChat.Automation/W9DurableSessionStore.cs'
       - 'SupraChat.W9RecoveryRoundtripTests/**'
+      - 'SupraChat.ProviderContracts/**'
+      - 'tools/r88/web-provider-binding/SyntheticWorkspaceRouting.cs'
       - '.github/workflows/qualify-r72-w9-recovery-roundtrip.yml'
 permissions:
   contents: read
