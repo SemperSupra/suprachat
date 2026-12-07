@@ -17,6 +17,8 @@ jobs:
   windows-browser-comparison:
     runs-on: windows-2025
     timeout-minutes: 15
+    env:
+      R3F_EXPERIMENT: ${{ github.head_ref == 'rdte/protocol-dom-negative-witness-r3f' || github.ref_name == 'rdte/protocol-dom-negative-witness-r3f' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-dotnet@v5
@@ -26,11 +28,43 @@ jobs:
         shell: pwsh
         run: dotnet build SupraChat.WebViewOracle -c Release
       - name: Install pinned Playwright Chromium
+        if: env.R3F_EXPERIMENT != 'true'
         shell: pwsh
         run: |
           ./SupraChat.WebViewOracle/bin/Release/net10.0-windows/playwright.ps1 install chromium
           if ($LASTEXITCODE -ne 0) { throw 'Oracle browser installation failed.' }
       - name: Compare independent clients on the same loopback fixture
+        if: env.R3F_EXPERIMENT != 'true'
         shell: pwsh
         run: ./tools/local/Compare-SupraChatWebViewOracle.ps1 -OutputDirectory (Join-Path $PWD 'out/independent-browser-comparison')
-      # No real profiles, first-party traffic, raw event arrays, or artifact uploads.
+      - name: Provision exact official headless Chromium pair
+        if: env.R3F_EXPERIMENT == 'true'
+        shell: pwsh
+        run: |
+          $pins = [ordered]@{
+            '153.0.8010.12' = '7aec872f3090e639c4237467624ea863c20fe2878914c93a6556bdbb52aa6c4c'
+            '157.0.8103.15' = 'a5ed0da7287d21739a5869eddc1161d9848c571743ab11545f9b71d4a1cba3bc'
+          }
+          foreach ($version in $pins.Keys) {
+            $destination = Join-Path $env:RUNNER_TEMP "r3f-$version"
+            New-Item -ItemType Directory -Path $destination | Out-Null
+            $zip = Join-Path $destination 'shell.zip'
+            $url = "https://storage.googleapis.com/chrome-for-testing-public/$version/win64/chrome-headless-shell-win64.zip"
+            curl.exe --fail --silent --show-error --retry 2 --max-time 120 --output $zip $url
+            if ($LASTEXITCODE -ne 0) { throw 'R3F_UNKNOWN_OFFICIAL_DOWNLOAD' }
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $pins[$version]) {
+              throw 'R3F_UNKNOWN_ARCHIVE_HASH'
+            }
+            tar.exe -xf $zip -C $destination
+            if ($LASTEXITCODE -ne 0) { throw 'R3F_UNKNOWN_ARCHIVE_EXTRACTION' }
+            Write-Output "R3F_OFFICIAL_ARCHIVE version=$version sha256=$($pins[$version])"
+          }
+      - name: Compare affected and fixed Chromium on the same loopback fixture
+        if: env.R3F_EXPERIMENT == 'true'
+        shell: pwsh
+        run: |
+          $affected = Join-Path $env:RUNNER_TEMP 'r3f-153.0.8010.12/chrome-headless-shell-win64/chrome-headless-shell.exe'
+          $fixed = Join-Path $env:RUNNER_TEMP 'r3f-157.0.8103.15/chrome-headless-shell-win64/chrome-headless-shell.exe'
+          dotnet ./SupraChat.WebViewOracle/bin/Release/net10.0-windows/SupraChat.WebViewOracle.dll --r3f $affected $fixed
+          if ($LASTEXITCODE -ne 0) { throw 'R3F_DIFFERENTIAL_UNQUALIFIED' }
+      # Fixed synthetic receipt categories only. No raw event arrays or artifact uploads.
