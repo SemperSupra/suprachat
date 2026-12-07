@@ -401,7 +401,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         return transport;
     }
 
-    private async Task RunWireControlsAsync(IBrowserContext context)
+    private async Task RunWireControlsAsync(IBrowserContext context, bool inspectR3f, bool allowFetchFinishDisagreement)
     {
         // Identical endpoint and framing, no A/B release barrier. One correct
         // response and one intentional short/abort negative; both actual.
@@ -409,7 +409,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         var badPage = await context.NewPageAsync();
         var good = Observe(goodPage, "D");
         var bad = Observe(badPage, "E");
-        await AttachCdpAsync(bad);
+        if (inspectR3f) await AttachCdpAsync(bad);
         FailureStage = "wire-controls-navigation";
         await Task.WhenAll(goodPage.GotoAsync(new Uri(_origin, "D/page").AbsoluteUri),
             badPage.GotoAsync(new Uri(_origin, "E/page").AbsoluteUri));
@@ -424,14 +424,31 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         string? rawPhase = null;
         try { rawPhase = await badPage.Locator("#phase").TextContentAsync(new() { Timeout = 1000 }); } catch { }
         var badPhase = rawPhase is "idle" or "reading" or "protocol-complete" or "ui-ready" or "error" ? rawPhase : "other";
-        NegativeWitness = $"turn=E{WireEvidence(bad)}:pw-failed={reason}:pw-finished={(bad.Finished.Task.IsCompleted ? "observed" : "not-observed")}:cdp-failed={bad.CdpFailure}:cdp-cancelled={bad.CdpCancelled}:cdp-finished={bad.CdpFinished}:phase={badPhase}:{badClient}";
+        // Keep the ordinary comparator's failure-event gate. The R3f version
+        // experiment alone may admit the specifically observed Fetch/network
+        // disagreement, never an arbitrary missing or contradictory witness.
+        var failedSeen = bad.Failed.Task.IsCompleted;
+        var finishedSeen = bad.Finished.Task.IsCompletedSuccessfully;
+        var cdpFailed = bad.CdpFailure;
+        var cdpFinished = bad.CdpFinished;
+        var wire = Counters("E");
+        var submitted = Volatile.Read(ref wire.Submitted);
+        var shortAbort = wire.Expected == Encoding.UTF8.GetByteCount(Body("E")) &&
+            submitted == Encoding.UTF8.GetByteCount(First("E")) && submitted < wire.Expected &&
+            wire.WriteDisposition == "intentional-short-abort";
+        var transportFailureObserved = reason == "observed" &&
+            bad.Failed.Task.IsCompletedSuccessfully && !finishedSeen &&
+            (!inspectR3f || (cdpFailed != "off" && cdpFailed != "not-observed" &&
+                             cdpFinished == "not-observed"));
+        var fetchFinishDisagreement = inspectR3f && allowFetchFinishDisagreement &&
+            reason == "timeout" && !failedSeen && finishedSeen &&
+            cdpFailed == "not-observed" && cdpFinished == "observed" &&
+            badPhase == "error" && badClient == "client=fetch:client-bytes=0:client-body=no-eof";
+        var disposition = !shortAbort ? "UNQUALIFIED" : transportFailureObserved ? "TRANSPORT_FAILURE" :
+            fetchFinishDisagreement ? "FETCH_FAILURE_TRANSPORT_FINISHED" : "UNQUALIFIED";
+        NegativeWitness = $"turn=E{WireEvidence(bad)}:pw-failed={reason}:pw-finished={(finishedSeen ? "observed" : "not-observed")}:cdp-failed={cdpFailed}:cdp-cancelled={bad.CdpCancelled}:cdp-finished={cdpFinished}:phase={badPhase}:{badClient}:e-disposition={disposition}";
         FailureStage = "wire-negative:" + NegativeWitness;
-        var badWitnessObserved = (reason == "observed" && !bad.Finished.Task.IsCompleted) ||
-            (badPhase == "error" && badClient.EndsWith(":client-body=no-eof", StringComparison.Ordinal) &&
-             bad.CdpFinished == "observed");
-        Need(badWitnessObserved &&
-            Counters("E").Submitted < Counters("E").Expected &&
-            Counters("E").WriteDisposition == "intentional-short-abort", "negative-wire-control-not-failed");
+        Need(shortAbort && (transportFailureObserved || fetchFinishDisagreement), "negative-wire-control-not-failed");
         await WaitTextAsync(badPage.Locator("#phase"), "error");
         Need(await badPage.Locator("#composer").IsDisabledAsync(), "negative-control-ready");
         Need((await ClientEvidenceAsync(bad)).EndsWith(":client-body=no-eof", StringComparison.Ordinal),
@@ -510,7 +527,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         }
     }
 
-    private static async Task RunControlsAsync(IBrowser browser)
+    private static async Task RunControlsAsync(IBrowser browser, bool inspectR3f = false, bool allowFetchFinishDisagreement = false)
     {
         // The preceding screen found that a second request was unnecessary
         // for the failure. Keep one request and the same no-store policy in
@@ -519,7 +536,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         await using (var fixture = new ProtocolDomOracle())
         await using (var context = await browser.NewContextAsync())
         {
-            await fixture.RunWireControlsAsync(context);
+            await fixture.RunWireControlsAsync(context, inspectR3f, allowFetchFinishDisagreement);
             var pageC = await context.NewPageAsync();
             var c = fixture.Observe(pageC, "C");
             await fixture.AttachCdpAsync(c);
@@ -535,10 +552,10 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         }
     }
 
-    internal static async Task<(string Immediate, string Held)> RunVersionBlockAsync(IBrowser browser, bool reverse)
+    internal static async Task<(string Immediate, string Held)> RunVersionBlockAsync(IBrowser browser, bool reverse, bool allowFetchFinishDisagreement)
     {
         NegativeWitness = null;
-        await RunControlsAsync(browser);
+        await RunControlsAsync(browser, inspectR3f: true, allowFetchFinishDisagreement: allowFetchFinishDisagreement);
         await using (var fixture = new ProtocolDomOracle())
         await using (var context = await browser.NewContextAsync())
         {
@@ -590,6 +607,7 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
 
     public static async Task RunAsync(IBrowser browser)
     {
+        NegativeWitness = null;
         await RunControlsAsync(browser);
         ReleaseTreatment[] treatments =
         [

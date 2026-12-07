@@ -67,7 +67,7 @@ internal static class ChromiumVersionOracle
                 return false;
 
             stage = "controls-and-cells";
-            (immediate, held) = await ProtocolDomOracle.RunVersionBlockAsync(browser, reverse);
+            (immediate, held) = await ProtocolDomOracle.RunVersionBlockAsync(browser, reverse, allowFetchFinishDisagreement: pin.Version == Fixed.Version);
             stage = "observed";
             var heldMatches = pin.ExpectsAbort
                 ? ObservedAffectedSignature(held)
