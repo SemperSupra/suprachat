@@ -1,0 +1,13 @@
+# Declared evidence coverage agreement (experimental)
+
+Complement the byte verifier; do not replace Evidence Service or authoritative provider enumeration. The controller supplies an independently approved, SHA-256-pinned obligation set derived from the exact required run/attempt/job and artifact census, including negative and unexecuted outcomes. A separate observer supplies a pinned observation set. Match exact record identity and source, attempt, conclusion, step count and artifact metadata. A zero-step cancellation requires a retained disposition receipt, not invented log or success. Executed jobs require a log receipt in this conservative prototype. Artifact rows do not infer attempt from GitHub artifact metadata. No file acquisition, custody or authority implied.
+
+Input schemas `suprachat-evidence-obligations/v1` and `suprachat-evidence-observations/v1`, each exact `schema` + `records` keys; 1–128 records, <=64 KiB input. Common fields repository (owner/name), head (40 lower hex), run_id, kind (`artifact` or `job`), id (positive integer). Artifact detail `sha256` and `size_bytes`; job detail `attempt`, `conclusion` (terminal), `step_count` (nonnegative int). Observations repeat exact metadata plus `evidence` with `format` (`artifact-zip`, `job-log`, or `job-disposition`), `sha256`, `size_bytes`. For artifact observations evidence digest/size must agree with provider metadata. No archive bytes, log authenticity, custody or independently complete provider enumeration verified by this checker. Never generate the expected set from the observations; two self-consistent incomplete sets could pass. Require separately verified raw bytes, durable custody readback, trusted provider occurrence metadata and completeness, source and descendant reconciliation and owner authority before any supersession. This prototype deliberately returns all four authority/completeness/bytes/durability flags false.
+
+```
+python3 -m unittest -v
+python3 -O -m unittest -v
+python3 check_coverage.py expected.json EXPECTED_SHA256 observed.json OBSERVED_SHA256
+```
+
+17 unit methods (16 negatives), tested ordinary and optimized Python 3.13.5. Additional private/offline rep on eight previously captured public-origin W9 artifact records using rehashed original local archive bytes: exact declared set matched, omission refused. No private inputs in public source, no authoritative overall run completeness claim. A later source-owner integration may compose this bounded checker with existing byte verification and Evidence Service custody metadata rather than creating a second inventory authority.
