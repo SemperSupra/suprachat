@@ -1,0 +1,37 @@
+name: Qualify R17 cross-plane causal boundary
+on:
+  pull_request:
+    paths:
+      - 'tools/qualification/cross-plane-causal-oracle/**'
+      - '.github/workflows/qualify-cross-plane-causal-oracle.yml'
+permissions:
+  contents: read
+jobs:
+  cross-plane-boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 318af12346ae891135a11339145fda7baa722ade
+          path: _toolbelt_donor
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Observe actual pinned owned receiver and restart
+        run: python3 tools/qualification/toolbelt-effect-consumer/native_receiver.py --donor _toolbelt_donor --out "$RUNNER_TEMP/r17-receiver.json"
+      - name: Exercise existing cross-plane reducers against actual negative and owned synthetic positive controls
+        run: dotnet run --project tools/qualification/cross-plane-causal-oracle/CrossPlaneBoundary.csproj -c Release -- "$RUNNER_TEMP/r17-receiver.json"
+      - name: Retain sanitized synthetic receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r17-receiver-boundary
+          path: ${{ runner.temp }}/r17-receiver.json
+          if-no-files-found: ignore
+          retention-days: 7
