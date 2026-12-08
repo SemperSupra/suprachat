@@ -274,23 +274,44 @@ public partial class WorkbenchView : UserControl
             W0Status.Text = "SESSION_SELECTION_REQUIRED";
             return;
         }
+        SessionLedgerResult outcome;
+        long expectedVersion;
         try
         {
             var existing = await _authority.InspectAsync(selected);
-            if (existing is null || _selectedId != selected)
+            if (existing is null || existing.Id != selected || existing.IsArchived || _selectedId != selected)
             {
                 W0Status.Text = "SESSION_SELECTION_STALE";
                 return;
             }
-            _drafts.Forget(selected);
-            W2ClearReview();
-            var outcome = await _authority.CloseAsync("workbench-ui-" + Guid.NewGuid().ToString("N"),
-                existing.Id, existing.Version);
-            _selectedId = null;
-            W0Output.Text = string.Empty;
-            await RefreshAsync(outcome.Applied ? "Session archived; draft buffers cleared." : "Close refused: " + outcome.Status);
+            expectedVersion = existing.Version;
+            outcome = await _authority.CloseAsync("workbench-ui-" + Guid.NewGuid().ToString("N"),
+                existing.Id, expectedVersion);
         }
-        catch (Exception) { W0Status.Text = "OUTCOME_UNKNOWN: close may have committed; reconnect and refresh before retrying."; }
+        catch (Exception)
+        {
+            W0Status.Text = "OUTCOME_UNKNOWN: close may have committed; drafts retained. Reconnect and refresh before retrying.";
+            return;
+        }
+
+        if (!_drafts.ForgetAfterAcceptedClose(selected, expectedVersion, outcome))
+        {
+            W0Status.Text = "CLOSE_NOT_CONFIRMED: drafts retained. Reconnect and refresh before retrying.";
+            return;
+        }
+
+        // Completion for the original session must not erase a different selection or review.
+        if (_selectedId != selected || _drafts.SelectedId is not null)
+        {
+            W0Status.Text = "Original session archived; current selection and other drafts retained. Refresh to reconcile.";
+            return;
+        }
+
+        _selectedId = null;
+        W2ClearReview();
+        W0Output.Text = string.Empty;
+        RefreshDraftFields();
+        await RefreshAsync("Session archived; its draft buffers cleared.");
     }
 
     private async void W0Restore_Click(object? sender, RoutedEventArgs e)
