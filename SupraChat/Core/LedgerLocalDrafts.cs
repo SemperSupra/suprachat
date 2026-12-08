@@ -209,6 +209,27 @@ public sealed class LedgerLocalDrafts : IDisposable
 
     public void DiscardPending() => _pending = null;
 
+    /// <summary>
+    /// Erase only the original session's local buffers after a fresh, exact archive receipt.
+    /// A replay, refusal, missing or mismatched receipt is not a new local erase authority.
+    /// This does not establish current host state after a later concurrent restore.
+    /// </summary>
+    public bool ForgetAfterAcceptedClose(string sessionId, long expectedVersion, SessionLedgerResult? outcome)
+    {
+        ThrowIfDisposed();
+        var archived = outcome?.Session;
+        if (expectedVersion < 0 || expectedVersion == long.MaxValue ||
+            outcome is null || outcome.Schema != SharedSessionLedger.Schema ||
+            !outcome.Applied || outcome.IsReplay || outcome.Status != "APPLIED" ||
+            archived is null || !archived.IsArchived ||
+            !string.Equals(archived.Id, sessionId, StringComparison.Ordinal) ||
+            archived.Version != expectedVersion + 1)
+            return false;
+
+        Forget(sessionId);
+        return true;
+    }
+
     public void Forget(string sessionId)
     {
         ThrowIfDisposed();

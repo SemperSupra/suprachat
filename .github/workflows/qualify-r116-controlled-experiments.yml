@@ -1,0 +1,33 @@
+name: Qualify R116 controlled experiments
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qualify-r116-controlled-experiments.yml'
+      - 'tools/qualification/run-r116-controlled-experiments.sh'
+permissions:
+  contents: read
+jobs:
+  experiment:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        lane: [storage, archive]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch pinned public candidates
+        run: |
+          git fetch origin 1de085fad1686a881702f4095f47344eb0e9e9fd e09f13edbf042f0a7b4504c7d3e863193821f891
+      - uses: actions/setup-dotnet@v5
+        if: matrix.lane == 'storage'
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run paired control and treatment
+        env:
+          LANE: ${{ matrix.lane }}
+        run: bash tools/qualification/run-r116-controlled-experiments.sh "$LANE"
