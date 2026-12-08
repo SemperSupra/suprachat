@@ -106,6 +106,28 @@ internal static class TurnScopedTraceCorrelationChecks
         Reject(() => Project(tolerance: 0));
         Reject(() => Project(s with { Observation = observation with {
             Binding = binding with { SessionId = Guid.NewGuid() } } }));
+        // One normalizer page cannot mix host-run cursors, duplicate host order
+        // or hide a gap. Do not confuse adapter sequence with host sequence.
+        Reject(() => Project(page: trace with { Events = new[] {
+            events[0], events[1] with { HostRunId = Guid.NewGuid() }, events[2] } }));
+        Reject(() => Project(page: trace with { Events = new[] {
+            events[0], events[1] with { GlobalSequence = events[0].GlobalSequence }, events[2] } }));
+        Reject(() => Project(page: trace with { Events = new[] { events[1], events[0], events[2] } }));
+        Reject(() => Project(page: trace with { NextCursor = trace.NextCursor + 1 }));
+        Reject(() => Project(page: trace with { EvictedThroughSequence = events[0].GlobalSequence, TotalEvictedEvents = 1 }));
+        Reject(() => Project(page: trace with { TotalEvictedEvents = 1 }));
+        Reject(() => Project(page: trace with { Events = new[] {
+            events[0], events[1] with { MonotonicOffsetMilliseconds = double.NaN }, events[2] } }));
+        Reject(() => Project(page: trace with { Events = new[] {
+            events[0], events[1] with { MonotonicOffsetMilliseconds = -1 }, events[2] } }));
+        Reject(() => Project(page: trace with { CaptureGap = false, Events = new[] {
+            events[0] with { CaptureGap = true }, events[1], events[2] } }));
+        Reject(() => Project(page: trace with { Mode = TraceCaptureMode.PrivilegedPayload }));
+        var interleaved = events.Select((e, i) => e with {
+            GlobalSequence = 1 + i * 2, SourceSequence = 7, WallTimeUtc = t.AddMilliseconds(-i * 100)
+        }).ToArray();
+        Check(Project(page: trace with { Events = interleaved, NextCursor = 5 }).Match ==
+            TurnTraceMatch.TemporalCandidateUnverified, "Legitimate host sequence gaps, source duplicates or wall-clock regression refused");
         Console.WriteLine($"SupraChat scoped turn/trace correlation PASS ({_checks} checks; synthetic only)");
     }
 }

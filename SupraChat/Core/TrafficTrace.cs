@@ -73,6 +73,49 @@ public sealed record TracePage(
     public string Completeness => "UNKNOWN";
 }
 
+// Structural consistency of one TraceNormalizer page, not producer authentication.
+// Global sequence gaps across sessions and repeated adapter source sequences are valid.
+// A federated collection of runs needs separate, explicitly run-scoped pages.
+internal static class TracePageStructure
+{
+    internal static bool IsConsistent(TracePage page)
+    {
+        if (page.SessionId == Guid.Empty || page.Events is null || page.Events.Count > 1000 ||
+            page.Mode is not (TraceCaptureMode.Off or TraceCaptureMode.Metadata) ||
+            page.NextCursor < 0 || page.EvictedThroughSequence < 0 || page.TotalEvictedEvents < 0 ||
+            page.TotalEvictedEvents > page.EvictedThroughSequence ||
+            (page.TotalEvictedEvents == 0) != (page.EvictedThroughSequence == 0) ||
+            page.NextCursor < page.EvictedThroughSequence)
+            return false;
+
+        Guid run = Guid.Empty;
+        long previous = page.EvictedThroughSequence;
+        double elapsed = 0;
+        var ids = new HashSet<Guid>();
+        foreach (var e in page.Events)
+        {
+            if (e is null || e.SchemaVersion != "suprachat-trace/v1" ||
+                e.SessionId != page.SessionId || e.EventId == Guid.Empty ||
+                e.HostRunId == Guid.Empty || !ids.Add(e.EventId) ||
+                e.GlobalSequence <= previous || e.WallTimeUtc.Offset != TimeSpan.Zero ||
+                !double.IsFinite(e.MonotonicOffsetMilliseconds) ||
+                e.MonotonicOffsetMilliseconds < elapsed ||
+                !Enum.IsDefined(e.EventKind) || !Enum.IsDefined(e.Outcome) ||
+                (e.CaptureGap && !page.CaptureGap))
+                return false;
+            if (run != Guid.Empty && e.HostRunId != run)
+                return false;
+            run = e.HostRunId;
+            previous = e.GlobalSequence;
+            elapsed = e.MonotonicOffsetMilliseconds;
+        }
+
+        // Empty pages have no event-derived run identity. Their cursor is a
+        // caller-supplied continuation, not a witness of a current host run.
+        return page.Events.Count == 0 || page.NextCursor == previous;
+    }
+}
+
 /// <summary>In-process local-operator capability. Not serializable IPC authentication or a W8 principal.</summary>
 public sealed class LocalTraceSession
 {

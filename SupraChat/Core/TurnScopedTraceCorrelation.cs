@@ -56,6 +56,9 @@ public static class TurnScopedTraceCorrelation
             tolerance <= TimeSpan.Zero || tolerance > TimeSpan.FromMinutes(2))
             throw new ArgumentException("UNTRUSTED_TURN_TRACE_SCOPE");
 
+        if (!TracePageStructure.IsConsistent(trace))
+            throw new ArgumentException("UNTRUSTED_TRACE_PAGE");
+
         var events = new Dictionary<Guid, TrafficTraceEvent>();
         foreach (var e in trace.Events)
             if (e is null || e.SchemaVersion != "suprachat-trace/v1" ||

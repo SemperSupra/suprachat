@@ -128,6 +128,33 @@ internal static class InteractionCorrelationChecks
         Check(noUi.UiMatches.Count == 0 && !noUi.UiComposerReadyObserved &&
               noUi.Operations.Count == 1, "No-DOM capture fabricated user interaction.");
 
+        InteractionCorrelationPage ProjectPage(TracePage candidate) => InteractionCorrelation.Project(candidate,
+            Array.Empty<InteractionUiSignal>(), Array.Empty<OperationLifecycleState>(), TimeSpan.FromSeconds(1));
+        Reject(() => ProjectPage(page with { Events = new[] { e with { HostRunId = Guid.Empty } } }));
+        Reject(() => ProjectPage(page with { Events = new[] { e with { MonotonicOffsetMilliseconds = double.PositiveInfinity } } }));
+        Reject(() => ProjectPage(page with { NextCursor = 0 }));
+        Reject(() => ProjectPage(page with { CaptureGap = false, Events = new[] { e with { CaptureGap = true } } }));
+        using var ring = new TraceNormalizer(capacityPerSession: 2, maxSessions: 2);
+        var left = ring.CreateSession(session);
+        var right = ring.CreateSession();
+        ring.SetCapture(left, TraceCaptureMode.Metadata);
+        ring.SetCapture(right, TraceCaptureMode.Metadata);
+        var sample = new TraceObservation(TraceSurface.Synthetic, TraceAdapter.Fixture,
+            TraceDirection.Local, TraceEventKind.Request, SourceSequence: 4);
+        Check(ring.TryObserve(left, sample) && ring.TryObserve(right, sample) &&
+              ring.TryObserve(left, sample) && ring.TryObserve(left, sample),
+            "Interleaved ring fixture failed");
+        var overflow = ring.Read(left);
+        Check(ProjectPage(overflow).TraceCaptureGap && overflow.TotalEvictedEvents == 1,
+            "Legitimate ring loss rejected or hidden");
+        var tail = ring.Read(left, overflow.NextCursor);
+        Check(!ProjectPage(tail).TraceCaptureGap && tail.TotalEvictedEvents == 1 && tail.Events.Count == 0,
+            "Historical eviction incorrectly became new tail loss");
+        var firstPage = ring.Read(left, limit: 1);
+        Check(ProjectPage(firstPage).TraceNextCursor == firstPage.Events.Single().GlobalSequence,
+            "Legitimate pagination rejected");
+        Reject(() => ProjectPage(overflow with { Events = new[] {
+            overflow.Events[0], overflow.Events[1] with { HostRunId = Guid.NewGuid() } } }));
         Console.WriteLine("SupraChat interaction correlation checks PASS (source-bound synthetic metadata only)");
     }
 }
