@@ -1,0 +1,33 @@
+name: Qualify R18 owned effect witness and R19 characterization
+on:
+  pull_request:
+    paths:
+      - 'tools/qualification/cross-plane-effect-witness/**'
+      - '.github/workflows/qualify-cross-plane-effect-witness.yml'
+permissions:
+  contents: read
+jobs:
+  owned-effect-witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 318af12346ae891135a11339145fda7baa722ade
+          path: _toolbelt_donor
+          persist-credentials: false
+      - name: Verify full donor checkout
+        shell: bash
+        run: test "$(git -C _toolbelt_donor rev-parse HEAD)" = 318af12346ae891135a11339145fda7baa722ade
+      - name: Execute actual existing receiver and disposable result witness
+        run: python3 tools/qualification/cross-plane-effect-witness/probe.py --donor _toolbelt_donor
+      - name: Repeat native witness with optimized Python
+        run: python3 -O tools/qualification/cross-plane-effect-witness/probe.py --donor _toolbelt_donor
+      - name: Characterize trusted fixture boundary separately
+        run: |
+          python3 tools/qualification/cross-plane-effect-witness/characterize.py
+          python3 -O tools/qualification/cross-plane-effect-witness/characterize.py
