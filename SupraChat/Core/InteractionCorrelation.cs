@@ -68,6 +68,9 @@ public static class InteractionCorrelation
             maxTimeDelta <= TimeSpan.Zero || maxTimeDelta > TimeSpan.FromMinutes(2))
             throw new ArgumentException("UNSUPPORTED_CORRELATION_SCOPE");
 
+        if (!TracePageStructure.IsConsistent(trace))
+            throw new ArgumentException("UNTRUSTED_TRACE_PAGE");
+
         var traffic = new Dictionary<Guid, TrafficTraceEvent>();
         foreach (var e in trace.Events)
         {
