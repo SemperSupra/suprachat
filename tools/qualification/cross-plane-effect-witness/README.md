@@ -1,0 +1,12 @@
+# R18 owned synthetic effect-witness discrimination
+
+Run only in a disposable Linux environment against the pinned public Tool Belt donor source `318af12346ae891135a11339145fda7baa722ade`. Fetch the donor using normal authorized Git checkout at that exact commit, then run:
+
+```sh
+python3 tools/qualification/cross-plane-effect-witness/probe.py --donor /path/to/disposable/donor
+python3 -O tools/qualification/cross-plane-effect-witness/probe.py --donor /path/to/disposable/donor
+```
+
+The script verifies both exact donor source Git blobs before starting the actual HTTP MCP receiver on owned loopback. A and B are separate synthetic operation attempts, same session/turn, explicitly different turn-attempt/operation-attempt identifiers and epoch/generation. Both actual reconciliation replies report committed; only B's disposable result is written by a separate child process. Readback tests receiver records/history, the explicit fixture admission and operation-specific result bytes; the actual reply alone cannot identify the effect. Controls refuse substitution, stale epochs, duplicate/missing history, corrupt/oversize/missing result, symlink substitution and duplicate JSON keys. Repeat inspection is read-only. Source only, no deployment, no production authority or externally authenticated validator, no live provider, no real credentials. The fixture controller owns both admission and result directory; this is not a general untrusted-state verifier, hardened filesystem sandbox, or proof of effect ordering in production. A historical snapshot is not fresh authority. The parent orchestrates the writer and receiver, so subprocess separation is not independent actor trust. No new product state or durable ledger. Reuse existing R10 receiver machinery in a subsequent integration only after independent review; this experiment deliberately has a small separate disposable harness to expose owner-local records and avoid changing the active R17 candidate.
+
+Actual hosted interactive Linux tests: Python and optimized Python each 70 checks PASS with source-blob-pinned donor files (not a complete donor checkout). Both processes ran concurrently in isolated temporary directories. Probe Git blob a6eb8097b6298cbf2d41e9e06bd1eae50a5e7803, SHA256 446b146a6ad143930a52704cb6653f23c95588d199c6ad55c691fb899a15639b. A future admitted public GHA run must check exact donor commit in addition to the script's two blob pins and reconcile exact candidate tree; no native .NET or product/HIL claim.
