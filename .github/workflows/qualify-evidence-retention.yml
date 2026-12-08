@@ -1,0 +1,25 @@
+name: Qualify evidence retention byte verifier
+on:
+  pull_request:
+    paths:
+      - 'tools/qualification/evidence-retention/**'
+      - '.github/workflows/qualify-evidence-retention.yml'
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  retention:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Synthetic offline verification and negative controls
+        working-directory: tools/qualification/evidence-retention
+        run: |
+          python3 -m unittest -v
+          python3 -O -m unittest -v
