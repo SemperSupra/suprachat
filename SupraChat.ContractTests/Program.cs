@@ -781,6 +781,8 @@ ConversationLifecycleChecks.Run();
 InteractionCorrelationChecks.Run();
 ConversationInteractionJoinChecks.Run();
 TurnScopedTraceCorrelationChecks.Run();
+UsageCorrelationChecks.Run();
+BlackBoxBehaviorChecks.Run();
 await TrafficTraceChecks.RunAsync();
 await OwnedTransportTraceChecks.RunAsync();
 await GovernedControlChecks.RunAsync();

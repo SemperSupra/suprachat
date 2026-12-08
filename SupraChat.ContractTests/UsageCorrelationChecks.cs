@@ -1,0 +1,114 @@
+using SupraChat.Core;
+
+internal static class UsageCorrelationChecks
+{
+    private static int _checks;
+    private static void Check(bool condition, string description)
+    {
+        _checks++;
+        if (!condition) throw new InvalidOperationException(description);
+    }
+    private static void Refused(Action action)
+    {
+        _checks++;
+        try { action(); }
+        catch (ArgumentException) { return; }
+        catch (UnauthorizedAccessException) { return; }
+        throw new InvalidOperationException("Bad usage observation accepted.");
+    }
+    public static void Run()
+    {
+        var session = Guid.NewGuid();
+        var otherSession = Guid.NewGuid();
+        var attempt = Guid.NewGuid();
+        var producer = Guid.NewGuid();
+        var resource = Guid.NewGuid();
+        var correlation = Guid.NewGuid();
+        var timestamp = DateTimeOffset.UtcNow;
+        const string digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        using var normalizer = new TraceNormalizer(capacityPerSession: 4, maxSessions: 2);
+        var capability = normalizer.CreateSession(session);
+        normalizer.SetCapture(capability, TraceCaptureMode.Metadata);
+        Check(normalizer.TryObserve(capability, new TraceObservation(
+            TraceSurface.Synthetic, TraceAdapter.Fixture, TraceDirection.Local,
+            TraceEventKind.Request)), "Synthetic trace observation failed");
+        var trace = normalizer.Read(capability);
+        var seq = trace.Events[0].GlobalSequence;
+        UsageObservation Make(UsageSurface surface, UsageEventKind kind) =>
+            new(Guid.NewGuid(), session, attempt, producer, resource, correlation,
+                surface, kind, timestamp);
+        var selected = Make(UsageSurface.Skill, UsageEventKind.SkillSelectionDeclared);
+        var loaded = Make(UsageSurface.Skill, UsageEventKind.SkillContentRead) with {
+            EvidenceSha256 = digest, TraceGlobalSequence = seq
+        };
+        var requested = Make(UsageSurface.Plugin, UsageEventKind.PluginToolRequested);
+        var returned = Make(UsageSurface.Plugin, UsageEventKind.PluginToolReturned);
+        var ui = Make(UsageSurface.BrowserUi, UsageEventKind.UiComposerReady);
+        var page = UsageCorrelationProjection.Project(session, trace,
+            new[] { selected, loaded, requested, returned, ui });
+        Check(page.Schema == "suprachat-usage-correlation/v1", "Schema drift");
+        Check(page.Events.Count == 5, "Event loss");
+        Check(page.Events.Single(x => x.Observation.EventId == loaded.EventId).TraceMatch ==
+            UsageTraceMatch.TraceReferencePresent, "Exact trace reference lost");
+        Check(page.Events.Single(x => x.Observation.EventId == selected.EventId).TraceMatch ==
+            UsageTraceMatch.NoTraceReference, "Unbound selection invented trace evidence");
+        Check(!page.CanProveSkillRouting && !page.CanAuthorizeEffects &&
+              !page.CanProveProviderInternals && page.Completeness == "UNKNOWN" &&
+              page.EvidenceGrade == "CALLER_SUPPLIED_NOT_ATTESTED",
+              "Observation claimed internal capability/authority");
+        Check(page.Events.Any(x => x.Observation.Kind == UsageEventKind.SkillSelectionDeclared) &&
+              !page.Events.Any(x => x.Observation.Kind == UsageEventKind.SkillApplicationDeclared),
+              "Skill selection promoted to application");
+        Check(page.Events.Any(x => x.Observation.Kind == UsageEventKind.PluginToolReturned) &&
+              !page.Events.Any(x => x.Observation.Kind == UsageEventKind.PluginEffectVerified),
+              "Tool return promoted to verified effect");
+
+        Refused(() => UsageCorrelationProjection.Project(otherSession, trace, new[] { selected }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { SessionId = otherSession } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { AttemptId = Guid.Empty } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { ProducerIncarnation = Guid.Empty } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { ResourceAlias = Guid.Empty } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { CorrelationId = Guid.Empty } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { EventId = Guid.Empty } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected, selected }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { Kind = (UsageEventKind)999 } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { Surface = UsageSurface.Plugin } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { loaded with { EvidenceSha256 = null } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { loaded with { EvidenceSha256 = "PRIVATE-NOT-A-DIGEST" } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { TraceGlobalSequence = 0 } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            new[] { selected with { ObservedAtUtc = timestamp.ToOffset(TimeSpan.FromHours(2)) } }));
+        Refused(() => UsageCorrelationProjection.Project(session, trace,
+            Enumerable.Range(0, 65).Select(_ => Make(UsageSurface.Plugin,
+                UsageEventKind.PluginDiscovered)).ToArray()));
+        var missing = UsageCorrelationProjection.Project(session, trace,
+            new[] { loaded with { TraceGlobalSequence = seq + 200 } });
+        Check(missing.Events[0].TraceMatch == UsageTraceMatch.TraceReferenceAbsent,
+            "Missing trace observation fabricated a join");
+        normalizer.SetCapture(capability, TraceCaptureMode.Off);
+        normalizer.SetCapture(capability, TraceCaptureMode.Metadata);
+        var gap = UsageCorrelationProjection.Project(session, normalizer.Read(capability),
+            new[] { selected });
+        Check(gap.TraceCaptureGap && gap.Completeness == "UNKNOWN",
+            "Capture gap not preserved");
+        Check(page.Events[0].Observation.AttemptId == attempt,
+            "Attempt context changed in correlation");
+        Check(page.Events[0].Observation.ResourceAlias == resource,
+            "Opaque resource alias lost");
+        Check(page.TraceEvictedEvents == 0, "Synthetic history claimed eviction");
+        Console.WriteLine($"SupraChat usage-correlation checks PASS ({_checks} checks; synthetic only)");
+    }
+}
