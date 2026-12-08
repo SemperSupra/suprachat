@@ -23,6 +23,13 @@ CASES = (
     ("invalid_id",200,b'{"success":true,"result":{"id":"not-a-uuid"}}',"provisioning_id",None),
     ("oversize",200,b'x'*(1048577),"provisioning_response_oversize",None),
 )
+def classify_log(stream):
+    # Read a sentinel byte: a truncated prefix cannot establish a unique hint.
+    raw = stream.read(MAX_LOG + 1)
+    if len(raw) > MAX_LOG:
+        return {"category":"unbounded_diagnostic_input","status":None}
+    return classify(raw)
+
 def run_case(binary, case):
     name,status,payload,expected,expected_status = case
     seen = []
@@ -62,8 +69,7 @@ def run_case(binary, case):
             finally:
                 server.shutdown()
                 thread.join(2)
-        with log.open("rb") as stream: raw=stream.read(MAX_LOG)
-        category=classify(raw)
+        with log.open("rb") as stream: category=classify_log(stream)
         passed=(not timed_out and exit_code!=0 and seen==[True] and
                 category=={"category":expected,"status":expected_status})
         return {"case":name,"exit_code":exit_code,"timed_out":timed_out,

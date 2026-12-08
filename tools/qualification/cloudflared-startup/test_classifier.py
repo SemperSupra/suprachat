@@ -1,5 +1,7 @@
+import io
 import unittest
-from classifier import classify
+from classifier import classify, MAX_LOG
+from native_screen import classify_log
 
 class ClassifierChecks(unittest.TestCase):
     def test_exact_status_not_body(self):
@@ -44,5 +46,15 @@ class ClassifierChecks(unittest.TestCase):
         self.assertEqual(classify(b"failed to parse quick tunnel id\nfailed to parse quick tunnel id"),
                          {"category":"provisioning_id","status":None})
         self.assertEqual(classify(b'x'*65536), {"category":"unclassified","status":None})
+
+    def test_native_log_reader_refuses_truncated_prefix(self):
+        hint = b"quick tunnel provisioning failed with status 429\n"
+        exact = hint + b"x" * (MAX_LOG - len(hint))
+        self.assertEqual(classify_log(io.BytesIO(exact)),
+                         {"category":"provisioning_http_status","status":429})
+        self.assertEqual(classify_log(io.BytesIO(exact + b"x")),
+                         {"category":"unbounded_diagnostic_input","status":None})
+        self.assertEqual(classify_log(io.BytesIO(exact + b"\nfailed to parse quick tunnel id")),
+                         {"category":"unbounded_diagnostic_input","status":None})
 
 if __name__=="__main__":unittest.main()

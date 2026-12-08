@@ -145,12 +145,13 @@ Check(discord.Turn.AwaitingInputEvidence == ConversationWaitEvidence.HostAdmissi
 var expected = Encoding.UTF8.GetBytes("owned-synthetic-effect-v1");
 var result = Hash(expected);
 var validator = Guid.NewGuid();
-var completed = OperationLifecycle.Apply(cancel.State, new(opA, 3, OperationEventKind.Completed, now, result), opA);
-Check(completed.Applied && completed.State.Acceptance == OperationAcceptance.NotEvaluated, "Completion collapsed into acceptance");
 var tmp = Path.Combine(Path.GetTempPath(), "suprachat-r17-" + Guid.NewGuid().ToString("N"));
 try
 {
+    // Actual fixture effect precedes its synthetic completion observation.
     File.WriteAllBytes(tmp, expected);
+    var completed = OperationLifecycle.Apply(cancel.State, new(opA, 3, OperationEventKind.Completed, now, result), opA);
+    Check(completed.Applied && completed.State.Acceptance == OperationAcceptance.NotEvaluated, "Completion collapsed into acceptance");
     var observed = File.ReadAllBytes(tmp);
     Check(observed.AsSpan().SequenceEqual(expected) && Hash(observed) == result, "Owned result readback");
     var validation = new OperationValidationObservation(opA, 4, now, validator, result, Hash(observed), true);
