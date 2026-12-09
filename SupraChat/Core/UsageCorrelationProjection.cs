@@ -53,6 +53,10 @@ public static class UsageCorrelationProjection
         // This pure function checks consistency, not caller identity.
         if (admittedSessionId == Guid.Empty || trace.SessionId != admittedSessionId)
             throw new UnauthorizedAccessException("USAGE_TRACE_SESSION_MISMATCH");
+        // Apply the shared page-structure oracle before joining global sequence handles.
+        // This is consistency only, not host/source authentication or causal proof.
+        if (!TracePageStructure.IsConsistent(trace))
+            throw new ArgumentException("UNTRUSTED_TRACE_PAGE", nameof(trace));
         if (observations.Count > MaximumEvents)
             throw new ArgumentOutOfRangeException(nameof(observations), "USAGE_PAGE_TOO_LARGE");
 
