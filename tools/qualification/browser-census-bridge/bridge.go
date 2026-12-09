@@ -22,7 +22,56 @@ const (
 	MaxFeatures      = 200
 )
 
-var featureID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+var featureID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}// Package bridge evaluates public-safe BrowserParity census observations without
+// extending authority, collecting browser state, or launching an actuator.
+// This is an evidence-advisory consumer, not a sensor or a credential broker.
+package bridge
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	CensusSchema     = "browserparity.runtime-capabilities/v1"
+	ProjectionSchema = "suprachat-browser-census-observation/v1"
+	MaxInputBytes    = 96 * 1024
+	MaxFeatures      = 200
+)
+
+)
+var canonicalJSONKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}// Package bridge evaluates public-safe BrowserParity census observations without
+// extending authority, collecting browser state, or launching an actuator.
+// This is an evidence-advisory consumer, not a sensor or a credential broker.
+package bridge
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	CensusSchema     = "browserparity.runtime-capabilities/v1"
+	ProjectionSchema = "suprachat-browser-census-observation/v1"
+	MaxInputBytes    = 96 * 1024
+	MaxFeatures      = 200
+)
+
+)
 var opaqueID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var revisionID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -155,7 +204,9 @@ func validateScope(s Scope, now time.Time, age time.Duration) error {
 }
 
 // checkJSONSyntax rejects duplicate keys, including nested objects. JSON's
-// normal last-key-wins behavior would otherwise hide conflicting evidence.
+// normal last-key-wins and case-insensitive struct-field matching would
+// otherwise hide conflicting evidence. This versioned schema uses only
+// canonical lowercase ASCII snake_case keys.
 func checkJSONSyntax(input []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(input))
 	if err := parseValue(dec, 0); err != nil {
@@ -186,7 +237,7 @@ func parseValue(dec *json.Decoder, depth int) error {
 				return err
 			}
 			key, ok := tok.(string)
-			if !ok || seen[key] {
+			if !ok || !canonicalJSONKey.MatchString(key) || seen[key] {
 				return errors.New("DUPLICATE_OR_INVALID_JSON_KEY")
 			}
 			seen[key] = true
@@ -382,6 +433,16 @@ func ParseScope(input []byte) (Scope, error) {
 	}
 	if err := checkJSONSyntax(input); err != nil {
 		return s, err
+	}
+	// Missing or null gap information is not equivalent to an explicit false.
+	// Do not let Go's zero value manufacture a no-gap observation.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(input, &fields); err != nil {
+		return s, errors.New("UNTRUSTED_SCOPE_FIELDS")
+	}
+	gap := bytes.TrimSpace(fields["capture_gap"])
+	if !bytes.Equal(gap, []byte("true")) && !bytes.Equal(gap, []byte("false")) {
+		return s, errors.New("CAPTURE_GAP_REQUIRED")
 	}
 	dec := json.NewDecoder(bytes.NewReader(input))
 	dec.DisallowUnknownFields()
