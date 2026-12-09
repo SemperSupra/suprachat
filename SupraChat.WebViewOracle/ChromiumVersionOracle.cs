@@ -134,19 +134,70 @@ internal static class ChromiumVersionOracle
         Check("fixed-missing-body", ObservedFixedSignature(
             fixedArm.Replace(":body=equal:", ":body=fault:", StringComparison.Ordinal)), false);
         Check("fixed-truncated", ObservedFixedSignature(fixedArm[..^16]), false);
+        Check("affected-duplicate-field", ObservedAffectedSignature(
+            affected.Replace(":sc=observed:", ":sc=observed:sc=observed:", StringComparison.Ordinal)), false);
+        Check("fixed-extra-field", ObservedFixedSignature(
+            fixedArm.Replace(":body=equal:", ":unexpected=observed:body=equal:", StringComparison.Ordinal)), false);
+        Check("fixed-unbounded-hold", ObservedFixedSignature(
+            fixedArm.Replace("hold-ms=263:", "hold-ms=999999:", StringComparison.Ordinal)), false);
         Console.WriteLine(failures.Count == 0
             ? $"R3F_CLASSIFIER_SYNTHETIC_PASS checks={checkedCases}"
             : $"R3F_CLASSIFIER_SYNTHETIC_FAIL checks={checkedCases} rejected={string.Join(",", failures)}");
         return failures.Count == 0 ? 0 : 1;
     }
 
-    private static bool ObservedFixedSignature(string held) =>
-        held.StartsWith("first-write-250-cdp[pass:", StringComparison.Ordinal);
+    // Exact, bounded categorical signatures. The receipt is source-observed,
+    // not authenticated provider truth. Any missing, duplicated, extra, or
+    // contradictory field refuses this specific differential classification.
+    private static bool ObservedFixedSignature(string held) => SignatureMatches(held, "pass",
+        ("sw", "observed"), ("sc", "observed"), ("pf", "observed"),
+        ("cf", "observed"), ("rf", "observed"), ("body", "equal"),
+        ("request-failed", "no"), ("expected", "145"), ("submitted", "145"),
+        ("aborted", "0"), ("write", "writes-returned"), ("failure", "not-observed"),
+        ("cdp", "not-observed"), ("cancelled", "unknown"), ("client", "complete"),
+        ("client-bytes", "145"), ("client-body", "equal"));
 
     private static bool ObservedAffectedSignature(string held) =>
-        held.StartsWith("first-write-250-cdp[fail:treatment-A-transport-finished:sw=observed:sc=observed:pf=timeout:",
-            StringComparison.Ordinal) &&
-        held.Contains(":body=fault:request-failed=yes:", StringComparison.Ordinal) &&
-        held.Contains(":aborted=0:write=writes-returned:failure=aborted:cdp=aborted:cancelled=yes:", StringComparison.Ordinal) &&
-        held.Contains(":client-body=equal:parser-render=pass:", StringComparison.Ordinal);
+        SignatureMatches(held, "fail:treatment-A-transport-finished",
+            ("sw", "observed"), ("sc", "observed"), ("pf", "timeout"),
+            ("cf", "timeout"), ("rf", "timeout"), ("body", "fault"),
+            ("request-failed", "yes"), ("expected", "145"), ("submitted", "145"),
+            ("aborted", "0"), ("write", "writes-returned"), ("failure", "aborted"),
+            ("cdp", "aborted"), ("cancelled", "yes"), ("client", "complete"),
+            ("client-bytes", "145"), ("client-body", "equal"),
+            ("parser-render", "pass"));
+
+    private static bool SignatureMatches(string held, string outcome,
+        params (string Name, string Value)[] required)
+    {
+        const string prefix = "first-write-250-cdp[";
+        if (held is null || held.Length > 1024 ||
+            !held.StartsWith(prefix, StringComparison.Ordinal) ||
+            !held.EndsWith(']'))
+            return false;
+        var body = held.Substring(prefix.Length, held.Length - prefix.Length - 1);
+        var terms = body.Split(':');
+        var stages = outcome.Split(':');
+        // One dynamic hold field; every other field must have exactly the
+        // fixed source-authored category and occur once.
+        if (terms.Length != stages.Length + required.Length + 1 ||
+            !terms.Take(stages.Length).SequenceEqual(stages, StringComparer.Ordinal))
+            return false;
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = stages.Length; i < terms.Length; i++)
+        {
+            var separator = terms[i].IndexOf('=');
+            if (separator <= 0 || separator == terms[i].Length - 1 ||
+                !fields.TryAdd(terms[i][..separator], terms[i][(separator + 1)..]))
+                return false;
+        }
+        if (fields.Count != required.Length + 1 ||
+            !fields.TryGetValue("hold-ms", out var hold) ||
+            !int.TryParse(hold, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var elapsed) ||
+            elapsed is < 250 or > 1500)
+            return false;
+        return required.All(field => fields.TryGetValue(field.Name, out var actual) &&
+            string.Equals(actual, field.Value, StringComparison.Ordinal));
+    }
 }
