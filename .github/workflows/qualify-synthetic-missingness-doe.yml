@@ -17,3 +17,5 @@ jobs:
           persist-credentials: false
       - name: Replay synthetic observations
         run: python3 tools/qualification/cross-plane-causal-oracle/fixtures/missingness-doe/missingness_doe.py
+      - name: Verify exact counts and synthetic common-mode sensitivity
+        run: python3 tools/qualification/cross-plane-causal-oracle/fixtures/missingness-doe/verify_missingness.py
