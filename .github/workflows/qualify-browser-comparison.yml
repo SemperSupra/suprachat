@@ -37,6 +37,12 @@ jobs:
         if: env.R3F_EXPERIMENT != 'true'
         shell: pwsh
         run: ./tools/local/Compare-SupraChatWebViewOracle.ps1 -OutputDirectory (Join-Path $PWD 'out/independent-browser-comparison')
+      - name: Reject contradictory R3f classifier witnesses offline
+        if: env.R3F_EXPERIMENT == 'true'
+        shell: pwsh
+        run: |
+          dotnet ./SupraChat.WebViewOracle/bin/Release/net10.0-windows/SupraChat.WebViewOracle.dll --r3f-classifier-selftest
+          if ($LASTEXITCODE -ne 0) { throw 'R3F_CLASSIFIER_COUNTEREXAMPLE' }
       - name: Provision exact official headless Chromium pair
         if: env.R3F_EXPERIMENT == 'true'
         shell: pwsh
