@@ -64,6 +64,44 @@ internal static class UsageCorrelationChecks
               !page.Events.Any(x => x.Observation.Kind == UsageEventKind.PluginEffectVerified),
               "Tool return promoted to verified effect");
 
+        // Malformed trace pages must not manufacture a matched usage sequence.
+        // Reuse the same TracePageStructure oracle as the other correlation projections.
+        var firstTraceEvent = trace.Events[0];
+        Refused(() => UsageCorrelationProjection.Project(session,
+            trace with { NextCursor = seq + 1 }, new[] { loaded }));
+        Refused(() => UsageCorrelationProjection.Project(session,
+            trace with { TotalEvictedEvents = 1, EvictedThroughSequence = 0 },
+            new[] { loaded }));
+        Refused(() => UsageCorrelationProjection.Project(session,
+            trace with { Events = new[] { firstTraceEvent with { SessionId = otherSession } } },
+            new[] { loaded }));
+        Refused(() => UsageCorrelationProjection.Project(session,
+            trace with {
+                Events = new[] { firstTraceEvent,
+                    firstTraceEvent with { GlobalSequence = seq + 1 } },
+                NextCursor = seq + 1
+            }, new[] { loaded }));
+        Refused(() => UsageCorrelationProjection.Project(session,
+            trace with {
+                Events = new[] { firstTraceEvent,
+                    firstTraceEvent with { EventId = Guid.NewGuid(), HostRunId = Guid.NewGuid(),
+                        GlobalSequence = seq + 1 } },
+                NextCursor = seq + 1
+            }, new[] { loaded }));
+        Refused(() => UsageCorrelationProjection.Project(session,
+            trace with {
+                Events = new[] { firstTraceEvent with { CaptureGap = true } },
+                CaptureGap = false
+            }, new[] { loaded }));
+        var validInterleaved = trace with {
+            Events = new[] { firstTraceEvent with { GlobalSequence = seq + 2 } },
+            NextCursor = seq + 2
+        };
+        var validInterleavedPage = UsageCorrelationProjection.Project(session,
+            validInterleaved, new[] { loaded with { TraceGlobalSequence = seq + 2 } });
+        Check(validInterleavedPage.Events[0].TraceMatch == UsageTraceMatch.TraceReferencePresent,
+            "Legitimate global trace sequence gaps were rejected");
+
         Refused(() => UsageCorrelationProjection.Project(otherSession, trace, new[] { selected }));
         Refused(() => UsageCorrelationProjection.Project(session, trace,
             new[] { selected with { SessionId = otherSession } }));
