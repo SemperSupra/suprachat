@@ -27,16 +27,28 @@ jobs:
       - name: Build independent synthetic oracle
         shell: pwsh
         run: dotnet build SupraChat.WebViewOracle -c Release
-      - name: Install pinned Playwright Chromium
+      - name: Provision exact fixed Chromium 157 for default comparison
         if: env.R3F_EXPERIMENT != 'true'
         shell: pwsh
         run: |
-          ./SupraChat.WebViewOracle/bin/Release/net10.0-windows/playwright.ps1 install chromium
-          if ($LASTEXITCODE -ne 0) { throw 'Oracle browser installation failed.' }
+          $version = '157.0.8103.15'
+          $archiveSha256 = 'a5ed0da7287d21739a5869eddc1161d9848c571743ab11545f9b71d4a1cba3bc'
+          $destination = Join-Path $env:RUNNER_TEMP "default-cft-$version"
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          $zip = Join-Path $destination 'shell.zip'
+          curl.exe --fail --silent --show-error --retry 2 --max-time 120 --output $zip "https://storage.googleapis.com/chrome-for-testing-public/$version/win64/chrome-headless-shell-win64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'DEFAULT_CHROMIUM_DOWNLOAD_UNQUALIFIED' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $archiveSha256) {
+            throw 'DEFAULT_CHROMIUM_ARCHIVE_SHA_REFUSED'
+          }
+          tar.exe -xf $zip -C $destination
+          if ($LASTEXITCODE -ne 0) { throw 'DEFAULT_CHROMIUM_EXTRACTION_UNQUALIFIED' }
       - name: Compare independent clients on the same loopback fixture
         if: env.R3F_EXPERIMENT != 'true'
         shell: pwsh
-        run: ./tools/local/Compare-SupraChatWebViewOracle.ps1 -OutputDirectory (Join-Path $PWD 'out/independent-browser-comparison')
+        run: |
+          $fixed = Join-Path $env:RUNNER_TEMP 'default-cft-157.0.8103.15/chrome-headless-shell-win64/chrome-headless-shell.exe'
+          ./tools/local/Compare-SupraChatWebViewOracle.ps1 -OutputDirectory (Join-Path $PWD 'out/independent-browser-comparison') -FixedChromiumExecutable $fixed
       - name: Reject contradictory R3f classifier witnesses offline
         if: env.R3F_EXPERIMENT == 'true'
         shell: pwsh
