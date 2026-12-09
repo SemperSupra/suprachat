@@ -12,6 +12,7 @@ internal static class Program
     private static int _result = 1;
     private static string _phase = "startup";
     private static bool _retain;
+    private static string? _fixedChromiumExecutable;
     [STAThread]
     public static int Main(string[] args)
     {
@@ -21,9 +22,14 @@ internal static class Program
         if (args is ["--r3f", var affectedExecutable, var fixedExecutable])
             return ChromiumVersionOracle.RunAsync(affectedExecutable, fixedExecutable).GetAwaiter().GetResult();
 
-        if (args.Length is not (4 or 5) || args[0] != "--engine" || args[2] != "--receipt" || args[1] is not ("playwright" or "webview2") ||
-            (args.Length == 5 && args[4] != "--retain")) return 64;
+        if (args.Length is not (4 or 5 or 6) || args[0] != "--engine" ||
+            args[2] != "--receipt" || args[1] is not ("playwright" or "webview2") ||
+            (args.Length == 5 && args[4] != "--retain") ||
+            (args.Length == 6 && (args[1] != "playwright" ||
+                args[4] != "--fixed-chromium" || string.IsNullOrWhiteSpace(args[5]))))
+            return 64;
         _retain = args.Length == 5;
+        _fixedChromiumExecutable = args.Length == 6 ? Path.GetFullPath(args[5]) : null;
         _receipt = Path.GetFullPath(args[3]);
         if (File.Exists(_receipt)) return 64;
         if (new[] { "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -50,11 +56,22 @@ internal static class Program
 
     private static async Task RunPlaywrightAsync()
     {
+        _phase = "playwright-exact-version-preflight";
+        if (_fixedChromiumExecutable is not null &&
+            !ChromiumVersionOracle.IsPinnedFixedExecutable(_fixedChromiumExecutable))
+            throw new InvalidOperationException("FIXED_BROWSER_SHA_REFUSED");
         await using var fixture = new FixtureServer();
         _phase = "playwright-create";
         using var playwright = await Playwright.CreateAsync();
         _phase = "playwright-launch";
-        await using var browser = await playwright.Chromium.LaunchAsync(new() { Headless = true });
+        var launch = new BrowserTypeLaunchOptions { Headless = true };
+        if (_fixedChromiumExecutable is not null)
+            launch.ExecutablePath = _fixedChromiumExecutable;
+        await using var browser = await playwright.Chromium.LaunchAsync(launch);
+        _phase = "playwright-exact-version-verify";
+        if (_fixedChromiumExecutable is not null &&
+            browser.Version != ChromiumVersionOracle.PinnedFixedVersion)
+            throw new InvalidOperationException("FIXED_BROWSER_VERSION_REFUSED");
         await using var context = await browser.NewContextAsync();
         var page = await context.NewPageAsync();
         var counts = new Counters();
