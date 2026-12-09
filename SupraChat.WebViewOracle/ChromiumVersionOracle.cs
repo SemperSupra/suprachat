@@ -121,6 +121,8 @@ internal static class ChromiumVersionOracle
         }
 
         Check("affected-positive", ObservedAffectedSignature(affected), true);
+        Check("affected-249-rounding", ObservedAffectedSignature(
+            affected.Replace("hold-ms=250]", "hold-ms=249]", StringComparison.Ordinal)), true);
         Check("affected-clock-contradiction", ObservedAffectedSignature(
             affected.Replace(":cf=timeout:", ":cf=observed:", StringComparison.Ordinal)), false);
         Check("affected-byte-mismatch", ObservedAffectedSignature(
@@ -129,6 +131,10 @@ internal static class ChromiumVersionOracle
             affected.Replace(":failure=aborted:", ":failure=not-observed:", StringComparison.Ordinal)), false);
         Check("affected-truncated", ObservedAffectedSignature(affected[..^18]), false);
         Check("fixed-positive", ObservedFixedSignature(fixedArm), true);
+        Check("fixed-249-rounding", ObservedFixedSignature(
+            fixedArm.Replace("hold-ms=263:", "hold-ms=249:", StringComparison.Ordinal)), true);
+        Check("fixed-248-underhold", ObservedFixedSignature(
+            fixedArm.Replace("hold-ms=263:", "hold-ms=248:", StringComparison.Ordinal)), false);
         Check("fixed-failed-page-witness", ObservedFixedSignature(
             fixedArm.Replace(":pf=observed:", ":pf=timeout:", StringComparison.Ordinal)), false);
         Check("fixed-missing-body", ObservedFixedSignature(
@@ -195,7 +201,9 @@ internal static class ChromiumVersionOracle
             !fields.TryGetValue("hold-ms", out var hold) ||
             !int.TryParse(hold, System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out var elapsed) ||
-            elapsed is < 250 or > 1500)
+            // The owned timer records integral milliseconds; one millisecond
+            // of truncation is allowed, but a shorter treatment is not.
+            elapsed is < 249 or > 1500)
             return false;
         return required.All(field => fields.TryGetValue(field.Name, out var actual) &&
             string.Equals(actual, field.Value, StringComparison.Ordinal));
