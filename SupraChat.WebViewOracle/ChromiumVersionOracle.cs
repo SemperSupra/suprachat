@@ -13,6 +13,19 @@ internal static class ChromiumVersionOracle
     private static readonly Pin Fixed = new("157.0.8103.15", "1717349",
         "221fd6916ef2646d1f838470422a7caa1205d3d10ef99de2ca39bc37deeebce8", false);
 
+    // Reuse the already-qualified binary identity in the ordinary browser
+    // comparator; do not introduce a second moving Chromium version authority.
+    internal static string PinnedFixedVersion => Fixed.Version;
+    internal static bool IsPinnedFixedExecutable(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(Path.GetFullPath(path));
+            return Convert.ToHexStringLower(SHA256.HashData(stream)) == Fixed.ExecutableSha256;
+        }
+        catch { return false; }
+    }
+
     internal static async Task<int> RunAsync(string affectedExecutable, string fixedExecutable)
     {
         try
