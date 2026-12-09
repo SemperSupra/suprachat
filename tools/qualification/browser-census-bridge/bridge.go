@@ -125,6 +125,24 @@ var candidateFeatures = map[string][]candidateDef{
 	"pointer_events":    {{"SYNTHETIC_POINTER_EVENT", "ACTUATOR_CANDIDATE"}},
 }
 
+// Expected modes are taken from the pinned public v1 report vocabulary.
+// This constrains metadata only; matching a mode never authenticates a report.
+var candidateFeatureModes = map[string]string{
+	"dom_elements":     "active",
+	"mutation_observer":"presence",
+	"shadow_dom":       "active",
+	"fetch_same_origin":"active",
+	"websocket":        "presence",
+	"event_source":     "presence",
+	"webgl2":           "active",
+	"webgpu":           "presence",
+	"wasm_scalar":      "active",
+	"indexed_db":       "storage",
+	"session_storage":  "storage",
+	"service_worker":   "presence",
+	"pointer_events":   "presence",
+}
+
 func validAlias(v string) bool {
 	return opaqueID.MatchString(v) && v != "00000000-0000-0000-0000-000000000000"
 }
@@ -220,6 +238,12 @@ func parseValue(dec *json.Decoder, depth int) error {
 func validateFeature(f censusFeature, runs censusRuns) error {
 	if !featureID.MatchString(f.ID) {
 		return errors.New("INVALID_FEATURE_ID")
+	}
+	if _, mapped := candidateFeatures[f.ID]; mapped {
+		expected, ok := candidateFeatureModes[f.ID]
+		if !ok || f.Mode != expected {
+			return errors.New("CANDIDATE_FEATURE_MODE_MISMATCH")
+		}
 	}
 	// The public donor has three CSS.supports-specific *presence* probe
 	// modes. Bind each mode to its exact catalog feature: never treat them
