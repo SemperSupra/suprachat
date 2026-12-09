@@ -605,10 +605,17 @@ internal sealed class ProtocolDomOracle : IAsyncDisposable
         return (immediateResult, await RunCellAsync(browser, held, cdp: true, inspectAfterTransportFailure: true));
     }
 
-    public static async Task RunAsync(IBrowser browser)
+    // The pinned fixed-157 executable can report a failed page Fetch while
+    // both PW and CDP finish the underlying transport. Use the existing R3f
+    // dual-witness negative only for an explicitly SHA+version-bound caller.
+    // Other browsers keep the original strict failure-event control.
+    public static async Task RunAsync(IBrowser browser, bool qualifiedFixedVersion = false)
     {
         NegativeWitness = null;
-        await RunControlsAsync(browser);
+        if (qualifiedFixedVersion && browser.Version != ChromiumVersionOracle.PinnedFixedVersion)
+            throw new InvalidOperationException("UNQUALIFIED_FIXED_BROWSER_VERSION");
+        await RunControlsAsync(browser, inspectR3f: qualifiedFixedVersion,
+            allowFetchFinishDisagreement: qualifiedFixedVersion);
         ReleaseTreatment[] treatments =
         [
             Immediate,

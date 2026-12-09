@@ -103,7 +103,7 @@ internal static class Program
         if (complete && counts.Valid)
         {
             _phase = "protocol-dom-oracle";
-            await ProtocolDomOracle.RunAsync(browser);
+            await ProtocolDomOracle.RunAsync(browser, qualifiedFixedVersion: _fixedChromiumExecutable is not null);
         }
         var phase = _phase == "protocol-dom-oracle" ? _phase + ":" + ProtocolDomOracle.FailureStage : "observed";
         Save("playwright-chromium", complete && counts.Valid, phase, counts, complete, browser.Version);
