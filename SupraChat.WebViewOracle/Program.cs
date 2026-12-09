@@ -15,6 +15,9 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--r3f-classifier-selftest"])
+            return ChromiumVersionOracle.RunClassifierSelfTest();
+
         if (args is ["--r3f", var affectedExecutable, var fixedExecutable])
             return ChromiumVersionOracle.RunAsync(affectedExecutable, fixedExecutable).GetAwaiter().GetResult();
 
