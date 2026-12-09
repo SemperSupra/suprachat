@@ -108,6 +108,66 @@ func TestPublicContractEvidenceGrades(t *testing.T) {
 	}
 }
 
+// The exact public BrowserParity v1 donor uses three distinct CSS.supports
+// probe modes. They demonstrate API/CSS surface presence only, never workload
+// functionality, and may not be reassigned to arbitrary feature identifiers.
+func TestPublicDonorCSSPresenceModes(t *testing.T) {
+	css := []struct{ id, mode string }{
+		{"css_grid", "css_grid"},
+		{"css_container_queries", "css_container"},
+		{"css_has_selector", "css_has"},
+	}
+	f := publicFixture()
+	for _, c := range css {
+		f.Features = append(f.Features, censusFeature{
+			ID: c.id, Mode: c.mode, Status: "PRESENT", Evidence: "API_PRESENCE",
+		})
+	}
+	r := projectFixture(t, serializeFixture(f), fixedScope())
+	for _, c := range css {
+		got := current(r, c.id)
+		if got.Current != "EXPOSED_ONLY" || got.EvidenceClass != "API_PRESENCE_ONLY" {
+			t.Fatalf("CSS surface falsely promoted to functional test: %s", c.id)
+		}
+	}
+	if r.CanAuthorizeEffects || r.ProvesManagedBrowser || r.ProvesPersistence {
+		t.Fatal("CSS presence authorized a host effect or managed runtime")
+	}
+	for _, c := range css {
+		t.Run(c.id+"-unknown", func(t *testing.T) {
+			v := publicFixture()
+			v.Features = append(v.Features, censusFeature{
+				ID: c.id, Mode: c.mode, Status: "NOT_RUN", Evidence: "NOT_TESTED",
+			})
+			out := projectFixture(t, serializeFixture(v), fixedScope())
+			if current(out, c.id).Current != "UNKNOWN_NOT_QUALIFIED" {
+				t.Fatal("untested CSS capability became available")
+			}
+		})
+		t.Run(c.id+"-forged-verified", func(t *testing.T) {
+			v := publicFixture()
+			v.Features = append(v.Features, censusFeature{
+				ID: c.id, Mode: c.mode, Status: "VERIFIED", Evidence: "SYNTHETIC_FUNCTIONAL_TEST",
+			})
+			rejectFixture(t, serializeFixture(v), fixedScope())
+		})
+		t.Run(c.id+"-wrong-presence-mode", func(t *testing.T) {
+			v := publicFixture()
+			v.Features = append(v.Features, censusFeature{
+				ID: c.id, Mode: "presence", Status: "PRESENT", Evidence: "API_PRESENCE",
+			})
+			rejectFixture(t, serializeFixture(v), fixedScope())
+		})
+		t.Run(c.id+"-mode-hijack", func(t *testing.T) {
+			v := publicFixture()
+			v.Features[0].Mode = c.mode
+			v.Features[0].Status = "PRESENT"
+			v.Features[0].Evidence = "API_PRESENCE"
+			rejectFixture(t, serializeFixture(v), fixedScope())
+		})
+	}
+}
+
 func TestStaleAndGapDoNotPromoteFeatures(t *testing.T) {
 	input := serializeFixture(publicFixture())
 	scope := fixedScope()
