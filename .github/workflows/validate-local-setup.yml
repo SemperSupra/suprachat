@@ -49,12 +49,13 @@ jobs:
           if (!$refused) { throw 'LIVE_HIL_OPT_IN_GUARD_FAILED' }
 
   compatibility:
-    # Caller pin only: the reusable workflow still resolves its validator from main.
-    uses: SupraShellScripts/github-ops-lab/.github/workflows/powershell-compatibility.yml@00bfd8af76604842422a025a95abdc1cf488af23
+    # Pin both the reusable workflow and its validator source to the reviewed upstream merge.
+    uses: SupraShellScripts/github-ops-lab/.github/workflows/powershell-compatibility.yml@e47f2bbfcaacf91c9b79aebfeca9c635cbcabe05
     with:
       repository: SemperSupra/suprachat
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
       path: tools/local
+      validator_ref: e47f2bbfcaacf91c9b79aebfeca9c635cbcabe05
 
   selftest-winps51:
     name: SelfTest - Windows PowerShell 5.1
