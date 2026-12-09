@@ -1,4 +1,5 @@
-param([string]$DotNet = 'dotnet', [Parameter(Mandatory = $true)][string]$OutputDirectory)
+param([string]$DotNet = 'dotnet', [Parameter(Mandatory = $true)][string]$OutputDirectory,
+      [string]$FixedChromiumExecutable = '')
 $ErrorActionPreference = 'Stop'
 $oracleRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $oracleAssembly = Join-Path $oracleRoot 'SupraChat.WebViewOracle/bin/Release/net10.0-windows/SupraChat.WebViewOracle.dll'
@@ -18,6 +19,13 @@ foreach ($oracleEngine in @('playwright','webview2')) {
     $oracleStart.ArgumentList.Add($oracleEngine)
     $oracleStart.ArgumentList.Add('--receipt')
     $oracleStart.ArgumentList.Add($oracleReceipt)
+    if ($oracleEngine -ceq 'playwright' -and $FixedChromiumExecutable -cne '') {
+        if (-not (Test-Path -LiteralPath $FixedChromiumExecutable -PathType Leaf)) {
+            throw 'Explicit fixed Chromium executable unavailable.'
+        }
+        $oracleStart.ArgumentList.Add('--fixed-chromium')
+        $oracleStart.ArgumentList.Add([IO.Path]::GetFullPath($FixedChromiumExecutable))
+    }
     $oracleProcess = [Diagnostics.Process]::Start($oracleStart)
     try {
         if (!$oracleProcess.WaitForExit($(if ($oracleEngine -ceq 'playwright') { 360000 } else { 35000 }))) { $oracleProcess.Kill($true); throw 'Independent browser oracle timed out.' }
