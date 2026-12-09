@@ -39,3 +39,93 @@ jobs:
       - name: Source and contract static checks
         working-directory: tools/qualification/browser-census-bridge
         run: go vet ./...
+
+  public-donor-interop:
+    name: Exact public BrowserParity donor to Go CLI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+      GOTOOLCHAIN: 'local'
+      GOFLAGS: '-mod=readonly'
+    steps:
+      - name: Check out this exact consumer PR source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out public BrowserParity census donor at immutable revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SemperSupra/sempersupra.github.io
+          ref: 946f3c09e9cde7dbd56813927fecb81b934820b0
+          path: _public_census_donor
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.22.1'
+          cache: ''
+      - name: Generate the donor's actual initial 100-row report without a browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C _public_census_donor rev-parse HEAD)" = '946f3c09e9cde7dbd56813927fecb81b934820b0'
+          test "$(git -C _public_census_donor hash-object experiments/runtime-census/capabilities.js)" = '4e1d3831276ebffdc458ad9b3efcd5aa496c7ce4'
+          node <<'NODE'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const api = require('./_public_census_donor/experiments/runtime-census/capabilities.js');
+          if (api.SCHEMA !== 'browserparity.runtime-capabilities/v1') throw Error('DONOR_SCHEMA_DRIFT');
+          const report = api.report(api.state());
+          if (report.total !== 100 || report.features.length !== 100 ||
+              report.features.some(f => f.status !== 'NOT_RUN' || f.evidence !== 'NOT_TESTED') ||
+              report.handling !== 'IN_PAGE_ONLY_NO_EXPORT')
+            throw Error('PUBLIC_INITIAL_DONOR_CONTRACT_DRIFT');
+          const scope = {
+            session_alias: crypto.randomUUID(),
+            host_run_alias: crypto.randomUUID(),
+            producer_alias: crypto.randomUUID(),
+            engine: 'chromium', profile: 'baseline',
+            source_class: 'PUBLIC_SYNTHETIC',
+            source_revision: '946f3c09e9cde7dbd56813927fecb81b934820b0',
+            observed_at_utc: new Date().toISOString(), capture_gap: false
+          };
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/public-census-report.json', JSON.stringify(report));
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/public-census-scope.json', JSON.stringify(scope));
+          // Fixture-only negative: a claim of VERIFIED without an active run.
+          const bad = structuredClone(report);
+          bad.features[0].status = 'VERIFIED';
+          bad.features[0].evidence = 'SYNTHETIC_FUNCTIONAL_TEST';
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/public-census-forged.json', JSON.stringify(bad));
+          console.log('PUBLIC_DONOR_100_FEATURES_INITIAL_NOT_RUN_VERIFIED');
+          NODE
+      - name: Qualify real public donor report with offline Go consumer and contradictory negative
+        shell: bash
+        working-directory: tools/qualification/browser-census-bridge
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/census-bridge" ./cmd/census-bridge
+          "$RUNNER_TEMP/census-bridge" -report "$RUNNER_TEMP/public-census-report.json" -scope "$RUNNER_TEMP/public-census-scope.json" > "$RUNNER_TEMP/public-census-projection.json"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const p = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/public-census-projection.json','utf8'));
+          if (p.schema !== 'suprachat-browser-census-observation/v1' ||
+              p.census_schema !== 'browserparity.runtime-capabilities/v1' ||
+              p.features.length !== 100 || p.freshness !== 'FRESH' ||
+              p.evidence_grade !== 'CALLER_SUPPLIED_NOT_ATTESTED' ||
+              p.completeness !== 'UNKNOWN' || p.can_authorize_effects ||
+              p.can_probe_protected_runtime || p.proves_managed_browser || p.proves_persistence ||
+              p.features.some(f => f.current !== 'UNKNOWN_NOT_QUALIFIED') ||
+              p.candidates.some(c => c.authority !== 'NONE' || c.qualification !== 'NOT_QUALIFIED'))
+            throw Error('DONOR_CONSUMER_TRUST_OR_EVIDENCE_PROMOTION');
+          console.log('PUBLIC_DONOR_TO_GO_BRIDGE_NO_AUTHORITY_100_OF_100_PASS');
+          NODE
+          if "$RUNNER_TEMP/census-bridge" -report "$RUNNER_TEMP/public-census-forged.json" -scope "$RUNNER_TEMP/public-census-scope.json" > /dev/null 2>&1; then
+            echo 'INVALID_DONOR_SYNTHETIC_VERIFICATION_ACCEPTED' >&2
+            exit 1
+          fi
+          echo 'PUBLIC_DONOR_FORGED_FUNCTIONAL_CLAIM_REFUSED'
