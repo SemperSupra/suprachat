@@ -218,8 +218,23 @@ func validateFeature(f censusFeature, runs censusRuns) error {
 	if !featureID.MatchString(f.ID) {
 		return errors.New("INVALID_FEATURE_ID")
 	}
+	// The public donor has three CSS.supports-specific *presence* probe
+	// modes. Bind each mode to its exact catalog feature: never treat them
+	// as an active functional test or accept a forged cross-feature mode.
+	cssModes := map[string]string{
+		"css_grid": "css_grid",
+		"css_container_queries": "css_container",
+		"css_has_selector": "css_has",
+	}
+	if cssMode, expected := cssModes[f.ID]; expected && f.Mode != cssMode {
+		return errors.New("CSS_FEATURE_MODE_MISMATCH")
+	}
 	switch f.Mode {
 	case "active", "presence", "storage", "state", "manual":
+	case "css_grid", "css_container", "css_has":
+		if cssModes[f.ID] != f.Mode {
+			return errors.New("CSS_MODE_CROSS_FEATURE_REFUSED")
+		}
 	default:
 		return errors.New("INVALID_FEATURE_MODE")
 	}
