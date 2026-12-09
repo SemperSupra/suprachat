@@ -165,6 +165,41 @@ internal static class UsageCorrelationChecks
         Check(rebound.Events[0].TraceMatch == UsageTraceMatch.TraceReferencePresent &&
               !rebound.CanAuthorizeEffects && rebound.EvidenceGrade == "CALLER_SUPPLIED_NOT_ATTESTED",
             "Run-scoped reference incorrectly promoted to proven causality or authority");
+
+        // A structurally valid empty tail is not a match even with the correct
+        // host-run identity. The missing event does not imply a failed effect.
+        var emptyTail = restartedNormalizer.Read(restartedCapability, afterSequence: seq);
+        var emptyTailJoin = UsageCorrelationProjection.Project(session, emptyTail,
+            new[] { loaded with { TraceHostRunId = restartedTrace.Events[0].HostRunId } });
+        Check(emptyTailJoin.Events.Single().TraceMatch == UsageTraceMatch.TraceReferenceAbsent &&
+              emptyTailJoin.Completeness == "UNKNOWN" && !emptyTailJoin.CanAuthorizeEffects,
+            "Empty trace tail fabricated a run-scoped witness");
+        var wrongRunAbsent = UsageCorrelationProjection.Project(session, restartedTrace,
+            new[] { loaded with { TraceGlobalSequence = seq + 1 } });
+        Check(wrongRunAbsent.Events.Single().TraceMatch == UsageTraceMatch.TraceReferenceAbsent,
+            "Different host run and missing sequence fabricated membership");
+
+        // Ring eviction produces a capture gap, never evidence that the old
+        // event did not occur. A formerly valid run-scoped reference is absent
+        // from the retained page and cannot authorize an effect.
+        using var evicting = new TraceNormalizer(capacityPerSession: 1, maxSessions: 1);
+        var evictCap = evicting.CreateSession(session);
+        evicting.SetCapture(evictCap, TraceCaptureMode.Metadata);
+        var fixture = new TraceObservation(TraceSurface.Synthetic, TraceAdapter.Fixture,
+            TraceDirection.Local, TraceEventKind.Request);
+        Check(evicting.TryObserve(evictCap, fixture), "Eviction first observation failed");
+        var oldPage = evicting.Read(evictCap);
+        Check(evicting.TryObserve(evictCap, fixture), "Eviction replacement observation failed");
+        var oldEvent = oldPage.Events.Single();
+        var evictedPage = evicting.Read(evictCap);
+        var evictedJoin = UsageCorrelationProjection.Project(session, evictedPage,
+            new[] { loaded with {
+                TraceHostRunId = oldEvent.HostRunId, TraceGlobalSequence = oldEvent.GlobalSequence
+            } });
+        Check(evictedJoin.Events.Single().TraceMatch == UsageTraceMatch.TraceReferenceAbsent &&
+              evictedJoin.TraceCaptureGap && evictedJoin.TraceEvictedEvents == 1 &&
+              evictedJoin.Completeness == "UNKNOWN" && !evictedJoin.CanAuthorizeEffects,
+            "Eviction hid gap or fabricated an exact causal witness");
         normalizer.SetCapture(capability, TraceCaptureMode.Off);
         normalizer.SetCapture(capability, TraceCaptureMode.Metadata);
         var gap = UsageCorrelationProjection.Project(session, normalizer.Read(capability),
