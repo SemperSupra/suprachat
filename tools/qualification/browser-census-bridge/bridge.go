@@ -22,56 +22,8 @@ const (
 	MaxFeatures      = 200
 )
 
-var featureID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}// Package bridge evaluates public-safe BrowserParity census observations without
-// extending authority, collecting browser state, or launching an actuator.
-// This is an evidence-advisory consumer, not a sensor or a credential broker.
-package bridge
-
-import (
-	"bytes"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"regexp"
-	"sort"
-	"strings"
-	"time"
-)
-
-const (
-	CensusSchema     = "browserparity.runtime-capabilities/v1"
-	ProjectionSchema = "suprachat-browser-census-observation/v1"
-	MaxInputBytes    = 96 * 1024
-	MaxFeatures      = 200
-)
-
-)
-var canonicalJSONKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}// Package bridge evaluates public-safe BrowserParity census observations without
-// extending authority, collecting browser state, or launching an actuator.
-// This is an evidence-advisory consumer, not a sensor or a credential broker.
-package bridge
-
-import (
-	"bytes"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"regexp"
-	"sort"
-	"strings"
-	"time"
-)
-
-const (
-	CensusSchema     = "browserparity.runtime-capabilities/v1"
-	ProjectionSchema = "suprachat-browser-census-observation/v1"
-	MaxInputBytes    = 96 * 1024
-	MaxFeatures      = 200
-)
-
-)
+var featureID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+var canonicalJSONKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var opaqueID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var revisionID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
