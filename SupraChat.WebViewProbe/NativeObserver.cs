@@ -12,6 +12,7 @@ internal sealed class NativeObserver : IDisposable
     private readonly Uri _origin;
     private readonly string _pathPrefix;
     private readonly Dictionary<string, string> _requests = new();
+    private readonly List<string> _pairedActions = new();
     private readonly List<(CoreWebView2DevToolsProtocolEventReceiver Receiver,
         EventHandler<CoreWebView2DevToolsProtocolEventReceivedEventArgs> Handler)> _subscriptions = new();
     private bool _disposed;
@@ -25,8 +26,8 @@ internal sealed class NativeObserver : IDisposable
     public bool FixtureFailed => _core.DocumentTitle == "fixture-failed";
     public string RuntimeVersion => _core.Environment.BrowserVersionString;
     public bool CompareResources { get; }
-    internal string ReadPairedActionStreamAlias(TraceNormalizer trace, LocalTraceSession session) =>
-        trace.StreamAlias(session, _requests.Single(item => item.Value == "paired-action").Key);
+    internal string ReadPairedActionStreamAlias(TraceNormalizer trace, LocalTraceSession session, int occurrence = 0) =>
+        trace.StreamAlias(session, _pairedActions[occurrence]);
     private readonly bool _ownsNetworkDomain;
 
     public NativeObserver(IntPtr handle, Uri origin, string nonce, string session, bool compareResources = true, bool ownsNetworkDomain = false)
@@ -84,6 +85,7 @@ internal sealed class NativeObserver : IDisposable
                 var route = Route(url);
                 if (route is null) return;
                 if (_requests.Count >= 64 && !_requests.ContainsKey(id)) { CallbackFailed = true; return; }
+                if (route == "paired-action" && !_requests.ContainsKey(id)) _pairedActions.Add(id);
                 _requests[id] = route;
                 // Synthetic-only, run-local identifiers; receipts export only alias counts.
                 RequestAliases.Add(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_pathPrefix + id))));
