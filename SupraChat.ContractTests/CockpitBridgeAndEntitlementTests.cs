@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using SupraChat.Core;
 
 namespace SupraChat.ContractTests;
@@ -207,6 +208,125 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         terminalHost.ClearScrollback();
         Require(string.IsNullOrEmpty(terminalHost.LastOutput), "LastOutput must be empty after ClearScrollback");
 
+        await VerifyStopAfterShellExitAsync(terminalHost);
+        await VerifyTerminalStopAsync(terminalHost);
+
         return;
+    }
+
+    private static async Task VerifyStopAfterShellExitAsync(SessionTerminalHost terminalHost)
+    {
+        var shellPid = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopUnverified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var drain = new ManualResetEventSlim();
+        void HoldOutput(string line)
+        {
+            if (!int.TryParse(line, out var pid) || pid <= 0) return;
+            shellPid.TrySetResult(pid);
+            drain.Wait(TimeSpan.FromSeconds(20));
+        }
+        void ObserveUnverifiedStop()
+        {
+            if (terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.StopUnverified)
+                stopUnverified.TrySetResult();
+        }
+
+        terminalHost.OutputReceived += HoldOutput;
+        terminalHost.StatusChanged += ObserveUnverifiedStop;
+        var executing = terminalHost.ExecuteCommandAsync(OperatingSystem.IsWindows() ? "Write-Output $PID" : "echo $$");
+        try
+        {
+            var pid = await shellPid.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Process? shell;
+            try { shell = Process.GetProcessById(pid); }
+            catch (ArgumentException) { shell = null; } // The shell already exited.
+            using (shell)
+                if (shell is not null) await shell.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+            Require(terminalHost.IsRunning && !executing.IsCompleted, "An exited shell must retain its slot while output is pending");
+            terminalHost.Stop();
+            await stopUnverified.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            Require(terminalHost.Status is { Phase: SessionTerminalHost.TerminalPhase.StopUnverified, CanStop: false } &&
+                terminalHost.IsRunning && !executing.IsCompleted,
+                "The stopped shell must time out without permitting a replacement when its output is still pending");
+            bool refused = false;
+            try { await terminalHost.ExecuteCommandAsync("echo shell-first-replacement-must-refuse"); }
+            catch (InvalidOperationException) { refused = true; }
+            Require(refused, "Unverified output completion must fence a replacement command");
+        }
+        finally
+        {
+            drain.Set();
+            terminalHost.OutputReceived -= HoldOutput;
+            terminalHost.StatusChanged -= ObserveUnverifiedStop;
+        }
+        Require(await executing.WaitAsync(TimeSpan.FromSeconds(20)) == -1 &&
+            terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.Stopped && !terminalHost.IsRunning,
+            "Late verified output drainage must resolve the stop and release the terminal");
+    }
+
+    private static async Task VerifyTerminalStopAsync(SessionTerminalHost terminalHost)
+    {
+        const string marker = "terminal-stop-fixture-ready";
+        var inertWait = OperatingSystem.IsWindows()
+            ? $"Write-Output {marker}; Start-Sleep -Seconds 45"
+            : $"echo {marker}; sleep 45";
+        var outputReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var drain = new ManualResetEventSlim();
+        void HoldOutput(string line)
+        {
+            if (line != marker) return;
+            outputReady.TrySetResult();
+            drain.Wait(TimeSpan.FromSeconds(20));
+        }
+
+        terminalHost.OutputReceived += HoldOutput;
+        var executing = terminalHost.ExecuteCommandAsync(inertWait);
+        try
+        {
+            await outputReady.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            terminalHost.Stop();
+            terminalHost.Stop();
+            Require(terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.StopRequested &&
+                terminalHost.IsRunning && !executing.IsCompleted, "Stop request must leave the terminal busy while output is pending");
+
+            var refused = false;
+            try { await terminalHost.ExecuteCommandAsync("echo terminal-stop-must-refuse"); }
+            catch (InvalidOperationException) { refused = true; }
+            Require(refused && terminalHost.LastCommand == inertWait, "A stop request must fence replacement commands");
+        }
+        finally
+        {
+            drain.Set();
+            terminalHost.OutputReceived -= HoldOutput;
+        }
+
+        Require(await executing.WaitAsync(TimeSpan.FromSeconds(20)) == -1, "The stop must interrupt the inert wait");
+        Require(terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.Stopped &&
+            !terminalHost.IsRunning && terminalHost.LastOutput.Contains(marker),
+            "The local command must finish and retain drained output before the slot is released");
+
+        Require(await terminalHost.ExecuteCommandAsync("echo terminal-after-observed-stop") == 0 &&
+            terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.Exited &&
+            terminalHost.LastOutput.Contains("terminal-after-observed-stop"),
+            "An independently completed stop must permit the next command with its own output");
+
+        Require(await terminalHost.ExecuteCommandAsync("echo cancelled-terminal-must-not-start", new CancellationToken(true)) == -1 &&
+            terminalHost.LastCommand == "echo terminal-after-observed-stop",
+            "An already-cancelled run must skip launch and keep the previous command");
+
+        var disposalReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        terminalHost.OutputReceived += line => { if (line == marker) disposalReady.TrySetResult(); };
+        var disposing = terminalHost.ExecuteCommandAsync(inertWait);
+        await disposalReady.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        terminalHost.Dispose();
+        terminalHost.Dispose();
+        Require(await disposing.WaitAsync(TimeSpan.FromSeconds(20)) == -1 &&
+            terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.Stopped, "Disposal must request stop and allow observation to finish");
+        var disposedRefused = false;
+        try { await terminalHost.ExecuteCommandAsync("echo disposed-terminal-must-refuse"); }
+        catch (ObjectDisposedException) { disposedRefused = true; }
+        Require(disposedRefused, "A disposed terminal must refuse new commands");
+        Console.WriteLine("Terminal local stop checks PASS (shell-first deadline, late output drainage, replacement fence, disposal; synthetic child only)");
     }
 }

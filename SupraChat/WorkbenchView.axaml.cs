@@ -68,7 +68,7 @@ public partial class WorkbenchView : UserControl
         }
 
         _terminalHost.OutputReceived += OnTerminalOutputReceived;
-        _terminalHost.StateChanged += OnTerminalStateChanged;
+        _terminalHost.StatusChanged += OnTerminalStatusChanged;
 
         _ = RefreshAsync();
     }
@@ -172,14 +172,27 @@ public partial class WorkbenchView : UserControl
         });
     }
 
-    private void OnTerminalStateChanged(bool isRunning)
+    private void OnTerminalStatusChanged() => Dispatcher.UIThread.Post(UpdateTerminalStatus);
+
+    private void UpdateTerminalStatus()
     {
-        Dispatcher.UIThread.Post(() =>
+        var status = _terminalHost.Status;
+        TerminalRunButton.IsEnabled = status.Phase is not (SessionTerminalHost.TerminalPhase.Running or
+            SessionTerminalHost.TerminalPhase.StopRequested or SessionTerminalHost.TerminalPhase.StopUnverified);
+        TerminalStopButton.IsEnabled = status.CanStop;
+        var (label, detail) = status.Phase switch
         {
-            TerminalRunButton.IsEnabled = !isRunning;
-            TerminalStopButton.IsEnabled = isRunning;
-            TerminalStatusText.Text = isRunning ? "Running..." : "Shell Ready";
-        });
+            SessionTerminalHost.TerminalPhase.Running => ("Running...", ""),
+            SessionTerminalHost.TerminalPhase.StopRequested => ("Stop requested", "Waiting for local process exit and output drainage."),
+            SessionTerminalHost.TerminalPhase.StopUnverified => ("Stop unverified", "Local process exit and output drainage have not been verified. New commands remain blocked."),
+            SessionTerminalHost.TerminalPhase.Stopped => ("Local exit verified", "The local process exited and its output drained after stop was requested."),
+            SessionTerminalHost.TerminalPhase.Exited => ($"Exit: {status.ExitCode}", ""),
+            SessionTerminalHost.TerminalPhase.Failed => ("Launch failed", "The local command could not start."),
+            _ => ("Shell Ready", "")
+        };
+        TerminalStatusText.Text = label;
+        AutomationProperties.SetHelpText(TerminalStatusText, detail);
+        ToolTip.SetTip(TerminalStatusText, detail.Length == 0 ? null : detail);
     }
 
     // A remote owner may reply asynchronously. Never block the Avalonia UI thread
@@ -670,13 +683,14 @@ public partial class WorkbenchView : UserControl
     private async Task ExecuteTerminalCommandAsync()
     {
         var cmd = TerminalCommandInput.Text?.Trim();
-        if (string.IsNullOrWhiteSpace(cmd)) return;
+        if (string.IsNullOrWhiteSpace(cmd) || _terminalHost.IsRunning) return;
 
         TerminalCommandInput.Text = string.Empty;
         try
         {
-            var exitCode = await _terminalHost.ExecuteCommandAsync(cmd);
-            TerminalStatusText.Text = $"Exit: {exitCode}";
+            var execution = _terminalHost.ExecuteCommandAsync(cmd);
+            UpdateTerminalStatus();
+            await execution;
         }
         catch (Exception ex)
         {
@@ -687,7 +701,7 @@ public partial class WorkbenchView : UserControl
     private void TerminalStop_Click(object? sender, RoutedEventArgs e)
     {
         _terminalHost.Stop();
-        TerminalStatusText.Text = "Stopped by operator";
+        UpdateTerminalStatus();
     }
 
     private void TerminalClear_Click(object? sender, RoutedEventArgs e)
@@ -700,11 +714,13 @@ public partial class WorkbenchView : UserControl
         if (!string.IsNullOrWhiteSpace(W2TerminalDraft.Text))
         {
             TerminalCommandInput.Text = W2TerminalDraft.Text;
-            TerminalStatusText.Text = "Pasted staged terminal draft into command line.";
+            if (!_terminalHost.IsRunning)
+                TerminalStatusText.Text = "Pasted staged terminal draft into command line.";
         }
         else
         {
-            TerminalStatusText.Text = "No staged terminal draft to paste.";
+            if (!_terminalHost.IsRunning)
+                TerminalStatusText.Text = "No staged terminal draft to paste.";
         }
     }
 
