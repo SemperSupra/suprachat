@@ -2182,11 +2182,14 @@ jobs:
                                   -not [WorkspaceSplitWindow]::PostArrow($splitWindow, $p.Id, 0x26)) {
                                 throw 'WORKSPACE_SPLIT_REVERSE_KEY_NOT_DELIVERED'
                               }
-                              $null = Wait-WorkspaceSplitState {
+                              $reverse = Wait-WorkspaceSplitState {
                                 $geometry = Read-WorkspaceSplitPlacement -IncludeBounds
-                                $geometry.placement -eq 'CHAT_ABOVE_TERMINAL_BELOW' -and
-                                  [Math]::Abs($geometry.chat[3] - $beforeHeight) -le 2
+                                # The first key can be clipped by the terminal minimum, while
+                                # its opposite still takes a full step in the other direction.
+                                if ($geometry.placement -eq 'CHAT_ABOVE_TERMINAL_BELOW' -and
+                                    $geometry.chat[3] -lt ($resized.chat[3] - 2)) { return $geometry }
                               } 'WORKSPACE_SPLIT_REVERSE_DISPLACEMENT_NOT_OBSERVED'
+                              $workspaceSplitReceipt.keyboard_reverse_delta_pixels = [Math]::Round($reverse.chat[3] - $resized.chat[3], 2)
                               $workspaceSplitReceipt.keyboard_resize = 'PASS_TARGETED_WINDOW_KEY'
                             } else {
                               $workspaceSplitReceipt.keyboard_resize = 'NOT_EXECUTED_OWNED_KEYBOARD_ROUTE_UNAVAILABLE'
@@ -2636,15 +2639,20 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $project = 'tools/qualification/split-keyboard/SplitKeyboard.csproj'
+          dotnet build $project -c Release --disable-build-servers -p:UseSharedCompilation=false
+          if ($LASTEXITCODE -ne 0) { throw 'Split keyboard fixture build failed.' }
           $receiptPath = Join-Path $env:RUNNER_TEMP 'windows-workspace-split-keyboard.json'
-          dotnet run --project tools/qualification/split-keyboard/SplitKeyboard.csproj -c Release -- $receiptPath
-          $fixtureExit = $LASTEXITCODE
+          $fixturePath = (Resolve-Path -LiteralPath 'tools/qualification/split-keyboard/bin/Release/net10.0/SplitKeyboard.exe').Path
+          $fixture = Start-Process -FilePath $fixturePath -ArgumentList ('"{0}"' -f $receiptPath) -NoNewWindow -PassThru
+          $completed = $fixture.WaitForExit(75000)
+          if (-not $completed -and -not $fixture.HasExited) { Stop-Process -Id $fixture.Id -Force }
           if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'Split keyboard fixture receipt missing.' }
           $json = Get-Content -LiteralPath $receiptPath -Raw
           Write-Host $json
           $receipt = $json | ConvertFrom-Json
           $checkout = (git rev-parse HEAD).Trim()
-          if ($fixtureExit -ne 0 -or $receipt.schema -cne 'suprachat-windows-split-keyboard/v1' -or
+          if (-not $completed -or $fixture.ExitCode -ne 0 -or $receipt.schema -cne 'suprachat-windows-split-keyboard/v1' -or
               $receipt.checkout_sha -cne $checkout -or $receipt.passed -ne $true) {
             throw 'Native split keyboard qualification failed.'
           }
