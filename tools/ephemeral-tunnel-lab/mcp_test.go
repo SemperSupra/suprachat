@@ -4,6 +4,7 @@ import (
  "net/http"
  "net/http/httptest"
  "strings"
+ "fmt"
  "testing"
 )
 const testToken="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -56,4 +57,37 @@ func TestBoundedBody(t *testing.T){
 func TestNonstreamingOnly(t *testing.T){
  h,_:=Handler(testToken);c,m:=call(t,h,"/mcp",`{"jsonrpc":"2.0","id":4,"method":"ping"}`,"Bearer "+testToken,"")
  if c!=200||m["result"]==nil{t.Fatalf("ping failed %+v",m)}
+}
+
+func TestSyntheticTurnRoleAndOrdering(t *testing.T) {
+ hostToken:="fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+ h,err:=HandlerWithFixtureHost(testToken,hostToken);if err!=nil{t.Fatal(err)}
+ invoke:=func(auth,event,id string,seq int,turn string)(map[string]any){
+  t.Helper()
+  arg,_:=json.Marshal(map[string]any{"turn":turn,"event_id":id,"sequence":seq,"event":event})
+  body,_:=json.Marshal(map[string]any{"jsonrpc":"2.0","id":1,"method":"tools/call","params":map[string]any{
+   "name":"lab.turn.record","arguments":json.RawMessage(arg)}})
+  status,result:=call(t,h,"/mcp",string(body),"Bearer "+auth,"")
+  if status!=200 {t.Fatalf("HTTP %d",status)}
+  return result
+ }
+ output:=invoke(testToken,"ui.composer_ready","u1",1,"A")
+ if output["result"]==nil {t.Fatal("client UI refused")}
+ output=invoke(testToken,"host.awaiting_user","spoof",2,"A")
+ if output["error"]==nil {t.Fatal("client spoofed host event")}
+ phases:=[]string{"host.input_accepted","host.processing_started","host.generation_completed","host.reply_delivered","host.awaiting_user"}
+ for i,p:=range phases {
+  output=invoke(hostToken,p,fmt.Sprintf("h%d",i),i+1,"A")
+  if output["result"]==nil {t.Fatalf("host rejected %s",p)}
+ }
+ state:=output["result"].(map[string]any)["structuredContent"].(map[string]any)
+ if state["awaiting_user"]!=true || state["host_phase"]!="awaiting_user" {t.Fatal("awaiting state missing")}
+ dup:=invoke(testToken,"ui.composer_ready","u1",1,"A")
+ if dup["result"]==nil || dup["result"].(map[string]any)["structuredContent"].(map[string]any)["disposition"]!="DUPLICATE"{t.Fatal("idempotency")}
+ collision:=invoke(testToken,"ui.input_submitted","u1",2,"A")
+ if collision["error"]==nil {t.Fatal("id collision")}
+ other:=invoke(testToken,"ui.composer_ready","u2",1,"B")
+ if other["result"]==nil {t.Fatal("independent turn refused")}
+ otherState:=other["result"].(map[string]any)["structuredContent"].(map[string]any)
+ if otherState["awaiting_user"]!=false || otherState["host_phase"]!="unknown" {t.Fatal("cross-turn contamination")}
 }

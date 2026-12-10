@@ -34,6 +34,27 @@ jobs:
           go test ./... -count=1
           go test ./... -count=5
           echo 'QUALIFIED_QUICK_TUNNEL_MCP_CONTRACT_ONLY no_credentials=true'
+  loopback-conversation-mcp-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/ephemeral-tunnel-lab/go.mod
+          cache: false
+      - name: Run actual ephemeral loopback MCP event path
+        shell: bash
+        run: bash tools/ephemeral-tunnel-lab/run-local-mcp.sh
+      - name: Upload sanitized local MCP receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-conversation-loopback-mcp
+          path: tools/ephemeral-tunnel-lab/evidence/local-conversation-mcp-receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   quick-tunnel-e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

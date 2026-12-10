@@ -30,3 +30,43 @@ Locally: `go test ./...`; `go run ./cmd/lab-mcp` requires a 48+ character `OEC_L
 ## Custody and next gates
 
 Public Git/CI hold only synthetic source and redacted receipts. Private DLE #2 owns decisions, evidence links and next baton. Other programs must independently admit a runner, fixed capabilities, source sanitation and credential boundaries. No general-purpose shell, private host, authenticated browser, dynamic plugin loader or production session exposed via Quick Tunnel.
+
+## Conversation lifecycle R1 — additional synthetic-only tool pair
+
+The ephemeral runner also supports `lab.turn.record` and `lab.turn.read`
+for **two synthetic turn aliases A/B**. A separate runner-local
+`OEC_LAB_HOST_TOKEN` gates synthetic `host.*` transitions; the original
+bearer is limited to `ui.*` / `assistant.*` declarations. Host acceptance,
+processing, generation completion, delivery and awaiting-user are distinct.
+A UI-ready event or a model-authored reply-prepared event cannot manufacture
+a host result. Each event has a bounded, per-role sequence and idempotent
+event ID; conflicting IDs, missing sequence, unauthorized source, extra
+fields, and more than 32 events per turn fail closed. No UI/host raw data
+is accepted and the in-memory fixture vanishes with runner teardown.
+
+The remote verifier uses real ephemeral HTTPS MCP calls to test the full
+sequence, wrong-token/origin/tool denials, forged host event, late/duplicate
+events and cross-turn isolation; the returned receipt contains classifications
+only. A synthetic host token is **not** a host-hook credential and these
+events are not about any user's ChatGPT session. No SSE, native browser,
+authenticated provider state, permanent recorder, plugin account, logged-in
+WebView, DLE acceptance or true post-reply ChatGPT event is demonstrated.
+This is the R1 transport/interoperation proving step for P0 conversation
+lifecycle: [SupraChat #321](https://github.com/SemperSupra/suprachat/pull/321),
+[private DLE #2](https://github.com/SemperSupra/suprachat-private/issues/2).
+
+## Public tunnel failure diagnostics and independent local process
+
+The R1 first actual quick-tunnel run [47614726850](https://github.com/SemperSupra/suprachat/actions/runs/47614726850)
+had 3/3 operating-system Go suites PASS, but the remote HTTPS job FAIL.
+Its old deliberately minimal error handler suppressed the cause. The
+subsequent version adds a strict *fixed safe classification* without
+printing dynamic URLs, headers, tokens or exception bodies. Do not equate
+a public tunnel failure with broken local MCP operation or ChatGPT denial.
+
+A new separate public Ubuntu `loopback-conversation-mcp-e2e` starts the
+actual Go service as a short-lived process with two fresh per-job tokens,
+calls the same Python client through real loopback HTTP MCP for both A/B
+synthetic turns, then kills the process on exit. This is a different
+transport/evidence grade than Cloudflare HTTPS, not a bypass claiming
+the hosted tunnel is qualified. Keep both receipts.

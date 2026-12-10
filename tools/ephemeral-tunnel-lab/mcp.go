@@ -14,7 +14,7 @@ import (
  "time"
 )
 
-type Server struct { tokenDigest [32]byte; nonce string }
+type Server struct { tokenDigest [32]byte; hostDigest [32]byte; hostEnabled bool; nonce string; turns turnStore }
 type request struct {
  JSONRPC string `json:"jsonrpc"`
  ID json.RawMessage `json:"id"`
@@ -25,7 +25,13 @@ func NewServer(token string) (*Server,error) {
  if len(token)<48 || len(token)>512 {return nil,errors.New("token must be 48-512 bytes")}
  b:=make([]byte,12)
  if _,err:=rand.Read(b);err!=nil{return nil,err}
- return &Server{tokenDigest:sha256.Sum256([]byte(token)),nonce:hex.EncodeToString(b)},nil
+ return &Server{tokenDigest:sha256.Sum256([]byte(token)),nonce:hex.EncodeToString(b),turns:turnStore{turns:map[string]*syntheticTurn{}}},nil
+}
+func HandlerWithFixtureHost(token,hostToken string)(http.Handler,error){
+ s,err:=NewServer(token);if err!=nil{return nil,err}
+ if len(hostToken)<48 || len(hostToken)>512 || hostToken==token {return nil,errors.New("invalid separate fixture host token")}
+ s.hostDigest=sha256.Sum256([]byte(hostToken));s.hostEnabled=true
+ return s,nil
 }
 func jsonResponse(w http.ResponseWriter,status int,x any) {
  w.Header().Set("Content-Type","application/json")
@@ -41,9 +47,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter,r *http.Request) {
  w.Header().Set("Cache-Control","no-store")
  w.Header().Set("X-Content-Type-Options","nosniff")
  a:=r.Header.Get("Authorization")
- if !strings.HasPrefix(a,"Bearer ") || len(a)>520 || subtle.ConstantTimeCompare(s.tokenDigest[:],digestToken(strings.TrimPrefix(a,"Bearer ")))!=1 {
+ if !strings.HasPrefix(a,"Bearer ") || len(a)>520 {
   jsonResponse(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return
  }
+ supplied:=digestToken(strings.TrimPrefix(a,"Bearer "))
+ role:=""
+ if subtle.ConstantTimeCompare(s.tokenDigest[:],supplied)==1 {role="observer"}
+ if s.hostEnabled && subtle.ConstantTimeCompare(s.hostDigest[:],supplied)==1 {role="fixture-host"}
+ if role=="" {jsonResponse(w,http.StatusUnauthorized,map[string]string{"error":"unauthorized"});return}
  // Refuse browser origins; the experiment uses a non-browser stdlib client.
  if r.Header.Get("Origin")!="" {jsonResponse(w,http.StatusForbidden,map[string]string{"error":"browser origins not admitted"});return}
  if r.URL.Path=="/healthz" && r.Method=="GET" {
@@ -71,6 +82,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter,r *http.Request) {
   out["result"]=map[string]any{"tools":[]any{
    map[string]any{"name":"lab.observe","description":"Direct runner-local environment observation; does not inspect ChatGPT internals","inputSchema":map[string]any{"type":"object","additionalProperties":false}},
    map[string]any{"name":"lab.digest","description":"SHA-256 of bounded synthetic challenge; no external side effects","inputSchema":map[string]any{"type":"object","properties":map[string]any{"challenge":map[string]any{"type":"string","minLength":8,"maxLength":96}},"required":[]string{"challenge"},"additionalProperties":false}},
+   map[string]any{"name":"lab.turn.record","description":"Record metadata-only event for A/B synthetic turn; separate host fixture token","inputSchema":map[string]any{"type":"object","properties":map[string]any{"turn":map[string]any{"type":"string","enum":[]string{"A","B"}},"event_id":map[string]any{"type":"string","maxLength":48},"sequence":map[string]any{"type":"integer","minimum":1,"maximum":32},"event":map[string]any{"type":"string"}},"required":[]string{"turn","event_id","sequence","event"},"additionalProperties":false}},
+   map[string]any{"name":"lab.turn.read","description":"Read bounded in-memory synthetic turn state, not actual ChatGPT host","inputSchema":map[string]any{"type":"object","properties":map[string]any{"turn":map[string]any{"type":"string","enum":[]string{"A","B"}}},"required":[]string{"turn"},"additionalProperties":false}},
   }}
  case "tools/call":
   var p struct {Name string `json:"name"`; Arguments json.RawMessage `json:"arguments"`}
@@ -80,6 +93,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter,r *http.Request) {
   case "lab.observe":
    if !emptyObject(p.Arguments) {out["error"]=map[string]any{"code":-32602,"message":"unexpected arguments"};break}
    details=map[string]string{"evidence_class":"DIRECT_RUNNER","os":runtime.GOOS,"architecture":runtime.GOARCH,"nonce":s.nonce,"transport":"HTTP_JSON_NONSTREAMING"}
+  case "lab.turn.record", "lab.turn.read":
+   var state map[string]any
+   state,err=s.syntheticTurnCall(role,p.Name,p.Arguments)
+   if err!=nil {out["error"]=map[string]any{"code":-32602,"message":"synthetic turn event refused"};break}
+   raw,_:=json.Marshal(state)
+   out["result"]=map[string]any{"content":[]any{map[string]string{"type":"text","text":string(raw)}},"structuredContent":state,"isError":false}
   case "lab.digest":
    var arg map[string]string
    if err=json.Unmarshal(p.Arguments,&arg);err!=nil || len(arg)!=1 || len(arg["challenge"])<8 || len(arg["challenge"])>96 {
