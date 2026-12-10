@@ -38,6 +38,21 @@ Check(durable.All(k => !bareA.TryGetProperty(k, out _)), "Donor schema changed; 
 Check(root.GetProperty("cancel").GetProperty("status").GetString() == "uncertain_inflight" &&
     !root.GetProperty("release_blocked").GetProperty("releasable").GetBoolean(),
     "Donor cancellation boundary");
+// Verify native donor negative receipts independently of their summarizer's
+// Boolean checks. The already-pinned donor may admit a FUTURE epoch without
+// a host-owned epoch advance: record the counterexample, never promote it.
+Check(!root.GetProperty("wrong_checkpoint").GetProperty("ok").GetBoolean() &&
+    root.GetProperty("wrong_checkpoint").GetProperty("code").GetString() == "CHECKPOINT_BINDING_MISMATCH" &&
+    !root.GetProperty("wrong_owner").GetProperty("ok").GetBoolean() &&
+    root.GetProperty("wrong_owner").GetProperty("code").GetString() == "OWNER_ATTESTATION_INVALID" &&
+    !root.GetProperty("old_generation").GetProperty("ok").GetBoolean() &&
+    root.GetProperty("old_generation").GetProperty("code").GetString() == "CHECKPOINT_BINDING_MISMATCH" &&
+    !root.GetProperty("stale_epoch").GetProperty("ok").GetBoolean() &&
+    root.GetProperty("stale_epoch").GetProperty("code").GetString() == "EPOCH_STALE",
+    "Donor source negative-control envelope changed");
+Check(root.GetProperty("future_epoch_admitted_without_advance").GetBoolean() &&
+    root.GetProperty("release_a").GetProperty("releasable").GetBoolean(),
+    "Unqualified donor epoch advance or release boundary changed");
 
 // Same session, different conversation-attempt and operation-attempt namespaces.
 // Distinct operation identities must not be joined by UI quiet, timestamps or a bare reply.
@@ -170,6 +185,22 @@ try
     var terms = new MissionIntentTerms(Digest('a'), Digest('b'), Digest('c'), Digest('d'), 1);
     var mission = new MissionIntentSnapshot(opA, 2, terms);
     var link = new MissionEffectLink(opA, 2, terms, result);
+    // A native donor admission at a future epoch is NOT an authenticated host
+    // grant. Even a caller-supplied result link cannot validate an otherwise
+    // uncompleted and unbound attempt or close its DLE.
+    var futureEpochAttempt = opA with {
+        OperationId = Guid.NewGuid(), AttemptId = Guid.NewGuid(),
+        ControlEpoch = opA.ControlEpoch + 1
+    };
+    var unboundFuture = MissionUnderstandingProjection.Project(
+        new MissionIntentSnapshot(futureEpochAttempt, 2, terms),
+        Array.Empty<MissionCheckbackEvent>(),
+        OperationLifecycle.Initial(futureEpochAttempt),
+        new MissionEffectLink(futureEpochAttempt, 2, terms, result));
+    Check(unboundFuture.Effect == MissionEffectEvidence.UnboundOrStale &&
+        !unboundFuture.CanAttestActualEffect && !unboundFuture.CanAuthorizeEffects &&
+        !unboundFuture.DleReconciled,
+        "Future-epoch donor admission became validated external effect");
     var current = MissionUnderstandingProjection.Project(mission, Array.Empty<MissionCheckbackEvent>(), accepted.State, link);
     var missing = MissionUnderstandingProjection.Project(mission, Array.Empty<MissionCheckbackEvent>(), accepted.State);
     var stale = MissionUnderstandingProjection.Project(mission, Array.Empty<MissionCheckbackEvent>(), accepted.State,
