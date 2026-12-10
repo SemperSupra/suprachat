@@ -33,18 +33,29 @@ public sealed partial class SharedSessionLedger
     /// </summary>
     public SharedSessionLedger(SessionLedgerCheckpoint? checkpoint = null,
         Action<SessionLedgerCheckpoint>? persist = null, TimeProvider? controlClock = null)
+        : this(checkpoint, persist, controlClock, syntheticOwnerFixture: false)
+    { }
+
+    private SharedSessionLedger(SessionLedgerCheckpoint? checkpoint, Action<SessionLedgerCheckpoint>? persist,
+        TimeProvider? controlClock, bool syntheticOwnerFixture)
     {
         _persist = persist;
         _controlClock = controlClock ?? TimeProvider.System;
+        _syntheticOwnerFixture = syntheticOwnerFixture;
         if (checkpoint is null) return;
-        if (checkpoint.Schema != Schema && checkpoint.Schema != ControlCheckpointSchema || checkpoint.Sequence < 0 ||
+        bool syntheticOwner = checkpoint.Schema == SyntheticOwnerCheckpointSchema;
+        if (syntheticOwner && !syntheticOwnerFixture ||
+            syntheticOwner != (checkpoint.SyntheticOwnerControl is not null) ||
+            !syntheticOwner && checkpoint.Schema != Schema && checkpoint.Schema != ControlCheckpointSchema ||
+            checkpoint.Sequence < 0 ||
             checkpoint.Sessions is null || checkpoint.Operations is null ||
             checkpoint.Events is null || checkpoint.Sessions.Length > MaxSessions ||
             checkpoint.Operations.Length > MaxIdempotencyRecords ||
             checkpoint.Events.Length > MaxEvents ||
             (checkpoint.RevokedGrantIds?.Length ?? 0) > MaxIdempotencyRecords)
             throw new InvalidDataException("INVALID_LEDGER_CHECKPOINT");
-        if ((checkpoint.CancellationJournal?.Length > 0) != (checkpoint.Schema == ControlCheckpointSchema))
+        if (!syntheticOwner &&
+            (checkpoint.CancellationJournal?.Length > 0) != (checkpoint.Schema == ControlCheckpointSchema))
             throw new InvalidDataException("CONTROL_CHECKPOINT_SCHEMA_REQUIRED");
         foreach (var state in checkpoint.Sessions)
         {
@@ -79,6 +90,7 @@ public sealed partial class SharedSessionLedger
         }
         _sequence = checkpoint.Sequence;
         RestoreCancellationJournal(checkpoint.CancellationJournal);
+        if (checkpoint.SyntheticOwnerControl is { } ownerControl) RestoreSyntheticOwnerControl(ownerControl);
     }
 
     /// <summary>
@@ -268,15 +280,22 @@ public sealed partial class SharedSessionLedger
         return value;
     }
 
-    private SessionLedgerCheckpoint CaptureCheckpoint() =>
-        new(_cancellationJournal.Count > 0 ? ControlCheckpointSchema : Schema, _sequence,
+    private SessionLedgerCheckpoint CaptureCheckpoint() => CaptureCheckpoint(_syntheticOwnerControl);
+
+    private SessionLedgerCheckpoint CaptureCheckpoint(SyntheticOwnerControlCheckpoint? ownerControl)
+    {
+        if (_syntheticOwnerCommitUncertain) throw new InvalidOperationException("SYNTHETIC_OWNER_COMMIT_UNCERTAIN");
+        return new(ownerControl is not null ? SyntheticOwnerCheckpointSchema :
+                _cancellationJournal.Count > 0 ? ControlCheckpointSchema : Schema, _sequence,
             _sessions.Values.OrderBy(s => s.Id, StringComparer.Ordinal).ToArray(),
             _operations.OrderBy(x => x.Key, StringComparer.Ordinal)
                 .Select(x => new SessionLedgerCheckpointOperation(x.Key,
                     x.Value.Fingerprint, x.Value.Outcome)).ToArray(),
             _events.ToArray(),
             _revokedGrants.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
-            _cancellationJournal.Values.Select(CopyCancellationEntry).ToArray());
+            _cancellationJournal.Values.Select(CopyCancellationEntry).ToArray())
+        { SyntheticOwnerControl = ownerControl };
+    }
 
     private static SessionLedgerResult Replay(PriorAction prior, string fingerprint) =>
         prior.Fingerprint == fingerprint
@@ -352,7 +371,12 @@ public sealed record SessionLedgerCheckpoint(
     SessionLedgerState[] Sessions,
     SessionLedgerCheckpointOperation[] Operations,
     SessionLedgerEvent[] Events,
-    string[]? RevokedGrantIds = null, DurableCancellationEntry[]? CancellationJournal = null);
+    string[]? RevokedGrantIds = null, DurableCancellationEntry[]? CancellationJournal = null)
+{
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal SyntheticOwnerControlCheckpoint? SyntheticOwnerControl { get; init; }
+}
 public sealed record SessionLedgerCheckpointOperation(
     string Key, string Fingerprint, SessionLedgerResult Outcome);
 

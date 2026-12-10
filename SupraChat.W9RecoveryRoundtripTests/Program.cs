@@ -57,6 +57,8 @@ static (long Revision,string Digest,string Json) MakeMigrated(string path, bool 
                 "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001").Applied, "legacy URL retained separately");
         }
         var original=Read(path);
+        SyntheticOwnerControlChecks.VerifyOrdinaryCheckpointJson(legacy.Load()!, original.Json,
+            SharedSessionLedger.ControlCheckpointSchema);
         legacy.MigrateRecoveryEnvelope(original.Revision,original.Digest);
     }
     return Read(path);
@@ -321,6 +323,11 @@ if(args is [var mode,var childPath,var childFault,var childRevision,var childDig
 {
     Environment.SetEnvironmentVariable("SUPRACHAT_W9_RDTE_FAULTS","1");
     Environment.SetEnvironmentVariable("SUPRACHAT_W9_FAULT",childFault);
+    if (mode == "synthetic-owner-pause")
+    {
+        SyntheticOwnerControlChecks.CommitCrashPause(childPath);
+        return 0;
+    }
     if(mode=="lock")
     {
         try { using var blocked=W9DurableSessionStore.OpenRecoveryFixture(childPath,long.Parse(childRevision),childDigest); return 2; }
@@ -403,6 +410,7 @@ try
     }
     VerifyStrictCheckpointDecoding(root);
     VerifyProviderRoundtrip(root);
+    SyntheticOwnerControlChecks.Verify(root, (mode, path, fault) => Spawn(mode, path, fault, 0, "synthetic"), Read);
     Console.WriteLine("R72_W9_RECOVERY_ROUNDTRIP_PASS");
     return 0;
 }
