@@ -14,6 +14,7 @@ The missing cross-plane seam is a source-limited **evidence classification**, no
 
 - caller-supplied opaque session/producer/host-run IDs, source revision and engine/profile *labels*, plus 1–5 minute freshness/gap evidence;
 - normalized allowlisted capability statuses and evidence classes, **without** label/group/API/reason or source URL/UA/raw payload;
+- feature IDs from the pinned public donor catalog. Unlisted IDs with otherwise valid evidence contribute only to `unknown_feature_count`, which is omitted when zero. Their names and evidence rows stay out of the projection. Invalid evidence returns fixed diagnostics;
 - candidate sensor/actuator *surfaces* such as DOM observation, Fetch completion, SSE/WS API, WebGL, WASM and disposable storage. Every candidate has `authority: NONE`. Presence is never functional proof; functional checks qualify only bounded **synthetic primitives**; opt-in temporary storage never proves persistence;
 - fixed `CALLER_SUPPLIED_NOT_ATTESTED`, `UNKNOWN` completeness and false authority/managed-runtime/persistence flags. An exact alias match is neither host attestation nor causality.
 

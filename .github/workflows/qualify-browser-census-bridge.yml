@@ -113,6 +113,12 @@ jobs:
           node <<'NODE'
           const fs = require('node:fs');
           const p = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/public-census-projection.json','utf8'));
+          const donor = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/public-census-report.json', 'utf8'));
+          const catalog = fs.readFileSync('canonical-feature-ids.txt', 'utf8').trim().split(/\s+/);
+          if (JSON.stringify(catalog) !== JSON.stringify(donor.features.map(f => f.id).sort()) ||
+              JSON.stringify(catalog) !== JSON.stringify(p.features.map(f => f.id).sort()) ||
+              Object.hasOwn(p, 'unknown_feature_count'))
+            throw Error('DONOR_CONSUMER_CANONICAL_CATALOG_DRIFT');
           if (p.schema !== 'suprachat-browser-census-observation/v1' ||
               p.census_schema !== 'browserparity.runtime-capabilities/v1' ||
               p.features.length !== 100 || p.freshness !== 'FRESH' ||

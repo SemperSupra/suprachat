@@ -308,13 +308,51 @@ func TestRejectFalseScope(t *testing.T) {
 }
 
 func TestAll100RecordsBounded(t *testing.T) {
+	ids := strings.Fields(canonicalFeatureCatalog)
+	if len(ids) != 100 || len(canonicalFeatureIDs) != len(ids) {
+		t.Fatal("expected 100 distinct catalog IDs")
+	}
 	f := publicFixture()
-	for i := len(f.Features); i < 100; i++ {
-		f.Features = append(f.Features, censusFeature{ID: fmt.Sprintf("feature_%03d", i), Mode: "presence", Status: "NOT_RUN", Evidence: "NOT_TESTED"})
+	f.Features = nil
+	for _, id := range ids {
+		mode := "presence"
+		switch id {
+		case "css_grid":
+			mode = "css_grid"
+		case "css_container_queries":
+			mode = "css_container"
+		case "css_has_selector":
+			mode = "css_has"
+		default:
+			if expected, ok := candidateFeatureModes[id]; ok {
+				mode = expected
+			}
+		}
+		f.Features = append(f.Features, censusFeature{ID: id, Mode: mode, Status: "NOT_RUN", Evidence: "NOT_TESTED"})
 	}
 	r := projectFixture(t, serializeFixture(f), fixedScope())
-	if len(r.Features) != 100 || r.CanAuthorizeEffects || r.Completeness != "UNKNOWN" {
+	if len(r.Features) != 100 || r.UnknownFeatureCount != 0 || r.CanAuthorizeEffects || r.Completeness != "UNKNOWN" {
 		t.Fatal("100-row census was not bounded or invented authority")
+	}
+}
+
+func TestUnknownFeatureIDsAreCountedWithoutEcho(t *testing.T) {
+	f := publicFixture()
+	known := len(f.Features)
+	advisory := censusFeature{ID: "unlisted_fixture", Mode: "presence", Status: "NOT_RUN", Evidence: "NOT_TESTED"}
+	f.Features = append(f.Features, advisory)
+	r := projectFixture(t, serializeFixture(f), fixedScope())
+	encoded, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Features) != known || r.UnknownFeatureCount != 1 || r.CanAuthorizeEffects || strings.Contains(string(encoded), advisory.ID) {
+		t.Fatal("unknown ID was emitted or received authority")
+	}
+	advisory.Evidence = "API_PRESENCE"
+	f.Features = []censusFeature{advisory}
+	if _, err := Project(serializeFixture(f), fixedScope(), fixedNow, time.Minute); err == nil || err.Error() != "CONTRADICTORY_FEATURE_EVIDENCE" {
+		t.Fatal("contradictory input must return a fixed diagnostic")
 	}
 }
 

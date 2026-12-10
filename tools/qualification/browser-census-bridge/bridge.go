@@ -5,9 +5,9 @@ package bridge
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"regexp"
 	"sort"
@@ -26,6 +26,19 @@ var featureID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var canonicalJSONKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var opaqueID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var revisionID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// The pinned public donor qualification checks this list against all report IDs.
+//
+//go:embed canonical-feature-ids.txt
+var canonicalFeatureCatalog string
+
+var canonicalFeatureIDs = func() map[string]struct{} {
+	ids := make(map[string]struct{})
+	for _, id := range strings.Fields(canonicalFeatureCatalog) {
+		ids[id] = struct{}{}
+	}
+	return ids
+}()
 
 // Scope is supplied by a caller. Matching IDs are NOT authentication or proof
 // that an observation came from the asserted runtime or host process.
@@ -103,6 +116,7 @@ type Readout struct {
 	CanProbeProtectedRuntime bool            `json:"can_probe_protected_runtime"`
 	ProvesManagedBrowser     bool            `json:"proves_managed_browser"`
 	ProvesPersistence        bool            `json:"proves_persistence"`
+	UnknownFeatureCount      int             `json:"unknown_feature_count,omitempty"`
 	Features                 []FeatureResult `json:"features"`
 	Candidates               []Candidate     `json:"candidates"`
 }
@@ -128,19 +142,19 @@ var candidateFeatures = map[string][]candidateDef{
 // Expected modes are taken from the pinned public v1 report vocabulary.
 // This constrains metadata only; matching a mode never authenticates a report.
 var candidateFeatureModes = map[string]string{
-	"dom_elements":     "active",
-	"mutation_observer":"presence",
-	"shadow_dom":       "active",
-	"fetch_same_origin":"active",
-	"websocket":        "presence",
-	"event_source":     "presence",
-	"webgl2":           "active",
-	"webgpu":           "presence",
-	"wasm_scalar":      "active",
-	"indexed_db":       "storage",
-	"session_storage":  "storage",
-	"service_worker":   "presence",
-	"pointer_events":   "presence",
+	"dom_elements":      "active",
+	"mutation_observer": "presence",
+	"shadow_dom":        "active",
+	"fetch_same_origin": "active",
+	"websocket":         "presence",
+	"event_source":      "presence",
+	"webgl2":            "active",
+	"webgpu":            "presence",
+	"wasm_scalar":       "active",
+	"indexed_db":        "storage",
+	"session_storage":   "storage",
+	"service_worker":    "presence",
+	"pointer_events":    "presence",
 }
 
 func validAlias(v string) bool {
@@ -249,9 +263,9 @@ func validateFeature(f censusFeature, runs censusRuns) error {
 	// modes. Bind each mode to its exact catalog feature: never treat them
 	// as an active functional test or accept a forged cross-feature mode.
 	cssModes := map[string]string{
-		"css_grid": "css_grid",
+		"css_grid":              "css_grid",
 		"css_container_queries": "css_container",
-		"css_has_selector": "css_has",
+		"css_has_selector":      "css_has",
 	}
 	if cssMode, expected := cssModes[f.ID]; expected && f.Mode != cssMode {
 		return errors.New("CSS_FEATURE_MODE_MISMATCH")
@@ -286,7 +300,7 @@ func validateFeature(f censusFeature, runs censusRuns) error {
 		valid = f.Evidence == "NOT_TESTED" && f.Mode == "manual"
 	}
 	if !valid {
-		return fmt.Errorf("CONTRADICTORY_FEATURE_EVIDENCE: %s", f.ID)
+		return errors.New("CONTRADICTORY_FEATURE_EVIDENCE")
 	}
 	return nil
 }
@@ -379,6 +393,10 @@ func Project(input []byte, scope Scope, now time.Time, maxAge time.Duration) (Re
 		ProvesManagedBrowser: false, ProvesPersistence: false,
 		Features: make([]FeatureResult, 0, len(r.Features)), Candidates: []Candidate{}}
 	for _, f := range r.Features {
+		if _, ok := canonicalFeatureIDs[f.ID]; !ok {
+			out.UnknownFeatureCount++
+			continue
+		}
 		grade := evidenceClass(f)
 		cur := currentClass(f, freshness)
 		out.Features = append(out.Features, FeatureResult{ID: f.ID, Status: f.Status, EvidenceClass: grade, Current: cur})
