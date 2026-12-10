@@ -80,17 +80,32 @@ public partial class WorkbenchView : UserControl
     private void FocusPairedChat_Click(object? sender, RoutedEventArgs e) =>
         PairedChatFocusRequested?.Invoke(this, EventArgs.Empty);
 
+    private void FocusPairedTerminal_Click(object? sender, RoutedEventArgs e) =>
+        TerminalCommandInput.Focus();
+
     private void UpdateChatTerminalLayout()
     {
         const double sideBySideWidth = 720;
         const double dividerSize = 8;
+        const double defaultChatMinimumHeight = 120;
+        const double minimumChatHeight = 48;
+        const double terminalMinimumHeight = 190;
         var paired = PairedChatLayout.IsChecked == true;
         var width = SplitPaneGrid.Bounds.Width;
         var stacked = paired && (width > 0
             ? width < sideBySideWidth * Math.Max(1, FontSize / 14)
             : _chatTerminalLayout.Stacked);
+        var height = SplitPaneGrid.Bounds.Height;
+        // In a short stacked window, leave room for the terminal's input and review actions.
+        var stackedChatMinimum = height > 0
+            ? Math.Clamp(height - dividerSize - terminalMinimumHeight, minimumChatHeight, defaultChatMinimumHeight)
+            : defaultChatMinimumHeight;
         var layout = (paired, stacked);
-        if (layout == _chatTerminalLayout) return;
+        if (layout == _chatTerminalLayout)
+        {
+            if (stacked) SplitPaneGrid.RowDefinitions[0].MinHeight = stackedChatMinimum;
+            return;
+        }
 
         var columns = SplitPaneGrid.ColumnDefinitions;
         var rows = SplitPaneGrid.RowDefinitions;
@@ -107,6 +122,7 @@ public partial class WorkbenchView : UserControl
         SessionChatViewport.IsVisible = paired;
         ChatTerminalDivider.IsVisible = paired;
         FocusPairedChat.IsVisible = paired;
+        FocusPairedTerminal.IsVisible = paired;
         SessionTerminalPane.Margin = paired ? default : new(8, 0, 0, 0);
 
         // Keep the grid's definitions attached. Changing their unit types invalidates
@@ -120,8 +136,8 @@ public partial class WorkbenchView : UserControl
         rows[0].Height = stacked ? _pairedRowHeights.Chat : GridLength.Star;
         rows[1].Height = stacked ? GridLength.Auto : zero;
         rows[2].Height = stacked ? _pairedRowHeights.Terminal : zero;
-        rows[0].MinHeight = stacked ? 120 : 0;
-        rows[2].MinHeight = stacked ? 190 : 0;
+        rows[0].MinHeight = stacked ? stackedChatMinimum : 0;
+        rows[2].MinHeight = stacked ? terminalMinimumHeight : 0;
         Grid.SetColumn(ChatTerminalDivider, stacked ? 0 : 1);
         Grid.SetRow(ChatTerminalDivider, stacked ? 1 : 0);
         Grid.SetColumn(SessionTerminalPane, stacked ? 0 : 2);
@@ -244,7 +260,7 @@ public partial class WorkbenchView : UserControl
             {
                 _terminalHost.WorkingDirectory = Directory.GetCurrentDirectory();
                 TerminalWorkingDirectory.Text = "Working Dir: " + Directory.GetCurrentDirectory();
-                WorkbenchPairStatusText.Text = "Local Execution Bound";
+                WorkbenchPairStatusText.Text = "No session selected";
             }
         }
         finally { _refreshing = false; }
