@@ -90,6 +90,9 @@ internal static class Program
                 var terminal = sessions.FindControl<TextBox>("TerminalCommandInput")!;
                 var pane = sessions.FindControl<ComboBox>("PairedPaneView")!;
                 var web = window.FindControl<NativeWebView>("ChatView")!;
+                var blank = new Uri("about:blank");
+                var adapterCreated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                web.AdapterCreated += (_, _) => adapterCreated.TrySetResult();
                 web.EnvironmentRequested += (_, e) =>
                 {
                     if (e is not WindowsWebView2EnvironmentRequestedEventArgs windows)
@@ -98,26 +101,22 @@ internal static class Program
                     windows.IsInPrivateModeEnabled = true;
                     windows.AdditionalBrowserArguments = "--disable-background-networking --proxy-server=http://127.0.0.1:9";
                 };
-                web.NavigationStarted += (_, e) => e.Cancel = e.Request != fixtureUri;
+                web.NavigationStarted += (_, e) => e.Cancel = e.Request != fixtureUri && e.Request != blank;
                 var fixtureLoaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 web.NavigationCompleted += (_, e) =>
                 {
                     if (e.Request == fixtureUri)
                         fixtureLoaded.TrySetResult(e.IsSuccess);
                 };
-                web.Source = fixtureUri;
+                web.Source = blank;
                 toggle.IsChecked = true;
                 window.Opened += async (_, _) =>
                 {
                     try
                     {
-                        outcome.Phase = "LoopbackNavigation";
-                        if (!await fixtureLoaded.Task.WaitAsync(timeout.Token))
-                        {
-                            outcome.Failure = "LoopbackNavigationFailed";
-                            return;
-                        }
-
+                        outcome.Phase = "WaitForAdapter";
+                        await adapterCreated.Task.WaitAsync(timeout.Token);
+                        outcome.Phase = "ReadBrowserHandle";
                         if (web.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle handle ||
                             handle.CoreWebView2 == IntPtr.Zero)
                         {
@@ -125,9 +124,19 @@ internal static class Program
                             return;
                         }
 
+                        outcome.Phase = "ReadBrowserRuntime";
                         var core = CoreWebView2.CreateFromComICoreWebView2(handle.CoreWebView2);
-                        outcome.LoopbackPageLoaded = true;
                         outcome.WebViewRuntimeVersion = core.Environment.BrowserVersionString;
+                        outcome.Phase = "StartLoopbackNavigation";
+                        web.Navigate(fixtureUri);
+                        outcome.Phase = "WaitForLoopbackNavigation";
+                        if (!await fixtureLoaded.Task.WaitAsync(timeout.Token))
+                        {
+                            outcome.Failure = "LoopbackNavigationFailed";
+                            return;
+                        }
+
+                        outcome.LoopbackPageLoaded = true;
                         outcome.Phase = "Foreground";
                         var hwnd = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
                         window.Activate();
@@ -165,7 +174,7 @@ internal static class Program
                     }
                     catch (Exception exception)
                     {
-                        outcome.Failure ??= exception.GetType().Name;
+                        outcome.RecordException(exception);
                     }
                     finally
                     {
@@ -178,7 +187,7 @@ internal static class Program
         }
         catch (Exception exception)
         {
-            outcome.Failure = exception.GetType().Name;
+            outcome.RecordException(exception);
         }
 
         WriteReceipt(outcome, args[0]);
@@ -376,5 +385,16 @@ internal static class Program
         public List<Trial> Trials { get; } = [];
         public bool Passed { get; set; }
         public string? Failure { get; set; }
+        public int? FailureHResult { get; set; }
+        public string? FailureMember { get; set; }
+
+        public void RecordException(Exception exception)
+        {
+            if (Failure is not null) return;
+            Failure = exception.GetType().Name;
+            FailureHResult = exception.HResult;
+            FailureMember = exception.TargetSite?.DeclaringType?.FullName + "." + exception.TargetSite?.Name;
+            Passed = false;
+        }
     }
 }
