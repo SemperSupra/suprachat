@@ -48,6 +48,10 @@ public partial class MainWindow : Window
         _core = new SupraChatCore(responses: _responses);
         InitializeComponent();
         SessionsWorkbench.TerminalTrace = _trace.Binding;
+        SessionsWorkbench.ReadPairedWebUi = () => (
+            OperatingSystem.IsWindows() && ChatView.TryGetPlatformHandle() is IWindowsWebView2PlatformHandle
+                { CoreWebView2: var handle } && handle != IntPtr.Zero,
+            ChatView.IsVisible && ReferenceEquals(RootTabs.SelectedItem, SessionsTab));
         ChatView.AttachedToVisualTree += (_, _) =>
             StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, ++_chatWebViewMountEpoch);
         ChatView.DetachedFromVisualTree += (_, _) =>
@@ -67,7 +71,9 @@ public partial class MainWindow : Window
         };
         RootTabs.SelectionChanged += (_, e) =>
         {
-            if (ReferenceEquals(e.Source, RootTabs)) UpdateChatViewport();
+            if (!ReferenceEquals(e.Source, RootTabs)) return;
+            if (!ReferenceEquals(RootTabs.SelectedItem, SessionsTab)) SessionsWorkbench.EndLocalControl();
+            UpdateChatViewport();
         };
         SessionsWorkbench.PairedChatLayoutChanged += (_, _) => UpdateChatViewport();
         SessionsWorkbench.PairedChatFocusRequested += (_, _) =>
@@ -2041,6 +2047,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.WindowClosed, _chatWebViewMountEpoch);
+        SessionsWorkbench.EndLocalControl();
         _chatFocusHandoff?.Dispose();
         _chatFocusHandoff = null;
         _nativeMetadataWindow?.Close();
