@@ -28,7 +28,14 @@
         <ToggleButton x:Name="PairedChatLayout" Content="Chat + Terminal"
                       AutomationProperties.AutomationId="Sessions.PairedChatLayout"
                       AutomationProperties.Name="Chat and terminal layout"
-                      AutomationProperties.HelpText="Show the ChatGPT view alongside the session terminal. Turn off to return to the session ledger." />
+                      AutomationProperties.HelpText="Open the paired work area. Turn off to return to the session ledger." />
+        <ComboBox x:Name="PairedPaneView" SelectedIndex="0" IsVisible="False"
+                  AutomationProperties.AutomationId="Sessions.PaneView"
+                  AutomationProperties.Name="Pane view">
+          <ComboBoxItem Content="Split view" AutomationProperties.AutomationId="Sessions.PaneView.Split" />
+          <ComboBoxItem x:Name="ChatOnlyChoice" Content="ChatGPT only" AutomationProperties.AutomationId="Sessions.PaneView.Chat" />
+          <ComboBoxItem x:Name="TerminalOnlyChoice" Content="Terminal only" AutomationProperties.AutomationId="Sessions.PaneView.Terminal" />
+        </ComboBox>
         <Button x:Name="FocusPairedChat" Content="Focus ChatGPT" IsVisible="False"
                 Click="FocusPairedChat_Click"
                 AutomationProperties.AutomationId="Sessions.FocusChat" />
@@ -36,6 +43,10 @@
                 Click="FocusPairedTerminal_Click"
                 AutomationProperties.AutomationId="Sessions.FocusTerminal"
                 AutomationProperties.HelpText="Move keyboard focus to the terminal command input." />
+        <Button x:Name="ChatOnlyStop" Content="Stop terminal" IsVisible="False"
+                Click="TerminalStop_Click"
+                AutomationProperties.AutomationId="Sessions.PaneView.StopTerminal"
+                AutomationProperties.HelpText="Stop the running session terminal command." />
       </WrapPanel>
     </StackPanel>
 
