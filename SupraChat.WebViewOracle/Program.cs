@@ -15,6 +15,12 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--r3f-classifier-selftest"])
+            return ChromiumVersionOracle.RunClassifierSelfTest();
+
+        if (args is ["--r3f", var affectedExecutable, var fixedExecutable])
+            return ChromiumVersionOracle.RunAsync(affectedExecutable, fixedExecutable).GetAwaiter().GetResult();
+
         if (args.Length is not (4 or 5) || args[0] != "--engine" || args[2] != "--receipt" || args[1] is not ("playwright" or "webview2") ||
             (args.Length == 5 && args[4] != "--retain")) return 64;
         _retain = args.Length == 5;
@@ -35,7 +41,9 @@ internal static class Program
                 ex.Message.Contains("Timeout", StringComparison.OrdinalIgnoreCase) ? "timeout" :
                 ex.Message.Contains("closed", StringComparison.OrdinalIgnoreCase) ? "target-closed" :
                 ex is PlaywrightException ? "playwright-error" : "host-error";
-            Save(args[1], false, _phase + ":" + category, new Counters(), false, "unknown");
+            var engine = args[1] == "playwright" ? "playwright-chromium" : "microsoft-webview2";
+            var phase = _phase == "protocol-dom-oracle" ? _phase + ":" + ProtocolDomOracle.FailureStage : _phase;
+            Save(engine, false, phase + ":" + category, new Counters(), false, "unknown");
         }
         return _result;
     }
@@ -75,7 +83,13 @@ internal static class Program
         var complete = title == "fixture-complete-observed";
         _phase = "playwright-settle";
         await Task.Delay(500);
-        Save("playwright-chromium", complete && counts.Valid, "observed", counts, complete, browser.Version);
+        if (complete && counts.Valid)
+        {
+            _phase = "protocol-dom-oracle";
+            await ProtocolDomOracle.RunAsync(browser);
+        }
+        var phase = _phase == "protocol-dom-oracle" ? _phase + ":" + ProtocolDomOracle.FailureStage : "observed";
+        Save("playwright-chromium", complete && counts.Valid, phase, counts, complete, browser.Version);
     }
 
     private static void RunMicrosoftHost()
