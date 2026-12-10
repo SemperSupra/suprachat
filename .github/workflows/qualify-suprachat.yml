@@ -1886,10 +1886,13 @@ jobs:
                       default_off = $false
                       placement = $null
                       splitter_focus = $false
+                      chat_focus_control_available = $false
+                      terminal_focus = $false
                       tab_reentry = $false
                       terminal_draft_preserved = $false
                       terminal_draft_cleared = $false
                       ledger_restored = $false
+                      native_webview_mount_preserved = $false
                       web_navigation_requested = $false
                       terminal_execution_requested = $false
                     }
@@ -1899,6 +1902,11 @@ jobs:
                       $uiaPhase = $workspaceSplitReceipt.phase
                       if ((Read-WorkspaceSplitMode) -ne $splitOff) { throw 'WORKSPACE_SPLIT_DEFAULT_NOT_OFF' }
                       $workspaceSplitReceipt.default_off = $true
+                      $mountPattern = ' chat-webview-stage=(Attached|Detached) mount-epoch=[0-9]+ seq=[0-9]+$'
+                      $mountsBefore = @(Get-Content -LiteralPath $uiaStartupLog | Where-Object { $_ -cmatch $mountPattern })
+                      if (-not ($mountsBefore -cmatch ' chat-webview-stage=Attached ')) {
+                        throw 'WORKSPACE_SPLIT_NATIVE_HOST_ATTACH_NOT_OBSERVED'
+                      }
                       (Require-SemanticControl 'Sessions.PairedChatLayout').GetCurrentPattern(
                         [System.Windows.Automation.TogglePattern]::Pattern).Toggle()
                       $null = Wait-WorkspaceSplitState { (Read-WorkspaceSplitMode) -eq $splitOn } 'WORKSPACE_SPLIT_ENABLE_NOT_OBSERVED'
@@ -1920,6 +1928,19 @@ jobs:
                           $focused.Current.HasKeyboardFocus
                       } 'WORKSPACE_SPLIT_DIVIDER_FOCUS_NOT_OBSERVED'
                       $workspaceSplitReceipt.splitter_focus = $true
+                      $chatFocus = Require-SemanticControl 'Sessions.FocusChat'
+                      if ($chatFocus.Current.IsOffscreen -or -not $chatFocus.Current.IsKeyboardFocusable) {
+                        throw 'WORKSPACE_SPLIT_CHAT_FOCUS_CONTROL_UNAVAILABLE'
+                      }
+                      $workspaceSplitReceipt.chat_focus_control_available = $true
+                      (Require-SemanticControl 'Terminal.CommandInput').SetFocus()
+                      $null = Wait-WorkspaceSplitState {
+                        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+                        $focused -and $focused.Current.ProcessId -eq $p.Id -and
+                          $focused.Current.AutomationId -eq 'Terminal.CommandInput' -and
+                          $focused.Current.HasKeyboardFocus
+                      } 'WORKSPACE_SPLIT_TERMINAL_FOCUS_NOT_OBSERVED'
+                      $workspaceSplitReceipt.terminal_focus = $true
 
                       $uiaPhase = 'WorkspaceSplitPersistence'
                       $workspaceSplitReceipt.phase = $uiaPhase
@@ -1957,6 +1978,11 @@ jobs:
                           -not (Require-SemanticControl 'Sessions.List' 2).Current.IsOffscreen
                       } 'WORKSPACE_SPLIT_LEDGER_NOT_RESTORED'
                       $workspaceSplitReceipt.ledger_restored = $true
+                      $mountsAfter = @(Get-Content -LiteralPath $uiaStartupLog | Where-Object { $_ -cmatch $mountPattern })
+                      if (($mountsAfter -join "`n") -cne ($mountsBefore -join "`n")) {
+                        throw 'WORKSPACE_SPLIT_NATIVE_HOST_MOUNT_CHANGED'
+                      }
+                      $workspaceSplitReceipt.native_webview_mount_preserved = $true
                       $workspaceSplitReceipt.state = 'PASS'
                     }
                     finally {
