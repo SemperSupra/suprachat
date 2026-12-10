@@ -207,12 +207,28 @@ try {
     $receipt.passed = $true
     $receipt.phase = 'verified'
 } finally {
-    $receipt | ConvertTo-Json | Set-Content -LiteralPath $ReceiptPath -Encoding utf8
-    if ($desktop) {
-        if (!$desktop.HasExited) {
-            $null = $desktop.CloseMainWindow()
-            if (!$desktop.WaitForExit(6000)) { $desktop.Kill(); $null = $desktop.WaitForExit(4000) }
+    try {
+        if ($desktop) {
+            try {
+                if (!$desktop.HasExited) {
+                    $null = $desktop.CloseMainWindow()
+                    if (!$desktop.WaitForExit(6000)) {
+                        if (!$desktop.HasExited) { $desktop.Kill() }
+                        if (!$desktop.WaitForExit(4000)) { throw 'DESKTOP_CLEANUP_UNVERIFIED' }
+                    }
+                }
+            } finally { $desktop.Dispose() }
         }
-        $desktop.Dispose()
+    } catch {
+        if ($receipt.passed) {
+            $receipt.passed = $false
+            $receipt.phase = 'cleanup'
+        }
+        throw
+    } finally {
+        $receipt | ConvertTo-Json | Set-Content -LiteralPath $ReceiptPath -Encoding utf8
     }
 }
+
+# The final CLI refusal is intentional. Return the test outcome to the runner.
+exit 0
