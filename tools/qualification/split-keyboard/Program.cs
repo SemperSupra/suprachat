@@ -157,7 +157,8 @@ internal static class Program
                                 outcome.Trials.Add(new(layout, trial, start, expected, path));
                             }
                         }
-                        outcome.Passed = outcome.Trials.All(trial => trial.Path.DestinationObserved);
+                        outcome.Passed = outcome.Trials.Count == 6 &&
+                            outcome.Trials.All(trial => trial.Path.DestinationObserved);
                         outcome.Phase = "Finished";
                         if (!outcome.Passed)
                             outcome.Failure = "KeyboardTrialFailed";
@@ -233,6 +234,8 @@ internal static class Program
             : [Key(Tab), Key(Tab, KeyUp)];
         if (ReadFocus(hwnd) != NativeFocus.Browser)
             return new(true, true, 0, false, "BrowserFocusLost");
+        if (exit?.IsFocused == true)
+            return new(true, true, 0, false, "ManagedDestinationAlreadyFocused");
         var inserted = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<NativeInput>());
         if (inserted != inputs.Length)
         {
