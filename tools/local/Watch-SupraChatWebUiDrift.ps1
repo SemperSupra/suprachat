@@ -156,7 +156,11 @@ if ($PSCmdlet.ParameterSetName -eq 'Fixture') {
     $file = Get-Item -LiteralPath $ProbeReceipt
     if ($file.Length -gt 256KB) { throw 'Probe receipt exceeds the input limit.' }
     $receipt = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
-    $diagnostic = Get-StructuralDiagnostic $receipt.webui_draft.drift
+    if ($receipt.schema -cne 'suprachat-webview-probe/v1' -or
+        $receipt.fixture -cne 'SYNTHETIC_LOOPBACK_ONLY' -or $receipt.passed -isnot [bool] -or !$receipt.passed) {
+        throw 'A passing synthetic WebView probe receipt is required.'
+    }
+    $diagnostic = Get-StructuralDiagnostic $receipt.details.webui_draft.drift
     if ($diagnostic.composer -ne 'missing' -or $diagnostic.other_editable_textboxes -eq 0) {
         throw 'The probe does not contain its expected synthetic composer drift.'
     }
