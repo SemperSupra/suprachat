@@ -22,7 +22,7 @@ public sealed record UsageObservation(
     Guid EventId, Guid SessionId, Guid AttemptId, Guid ProducerIncarnation,
     Guid ResourceAlias, Guid CorrelationId, UsageSurface Surface, UsageEventKind Kind,
     DateTimeOffset ObservedAtUtc, long? TraceGlobalSequence = null,
-    string? EvidenceSha256 = null);
+    string? EvidenceSha256 = null, Guid? TraceHostRunId = null);
 
 public sealed record UsageCorrelatedEvent(UsageObservation Observation, UsageTraceMatch TraceMatch);
 
@@ -60,6 +60,9 @@ public static class UsageCorrelationProjection
         if (observations.Count > MaximumEvents)
             throw new ArgumentOutOfRangeException(nameof(observations), "USAGE_PAGE_TOO_LARGE");
 
+        // A numeric global sequence is unique only within one TraceNormalizer host run.
+        // A restarted producer can reuse the same session and sequence values.
+        var traceHostRunId = trace.Events.Count == 0 ? Guid.Empty : trace.Events[0].HostRunId;
         var traceSequences = trace.Events.Select(e => e.GlobalSequence).ToHashSet();
         var seen = new HashSet<Guid>();
         var output = new List<UsageCorrelatedEvent>(observations.Count);
@@ -72,6 +75,8 @@ public static class UsageCorrelationProjection
                 !Enum.IsDefined(observation.Surface) || !Enum.IsDefined(observation.Kind) ||
                 !MatchesSurface(observation.Surface, observation.Kind) ||
                 observation.TraceGlobalSequence is <= 0 ||
+                observation.TraceGlobalSequence.HasValue != observation.TraceHostRunId.HasValue ||
+                observation.TraceHostRunId == Guid.Empty ||
                 !ValidDigest(observation.EvidenceSha256) ||
                 (RequiresDigest(observation.Kind) && observation.EvidenceSha256 is null) ||
                 !seen.Add(observation.EventId))
@@ -79,9 +84,9 @@ public static class UsageCorrelationProjection
 
             var link = observation.TraceGlobalSequence is not { } traceSequence
                 ? UsageTraceMatch.NoTraceReference
-                : traceSequences.Contains(traceSequence)
-                    ? UsageTraceMatch.TraceReferencePresent
-                    : UsageTraceMatch.TraceReferenceAbsent;
+                : observation.TraceHostRunId != traceHostRunId || !traceSequences.Contains(traceSequence)
+                    ? UsageTraceMatch.TraceReferenceAbsent
+                    : UsageTraceMatch.TraceReferencePresent;
             output.Add(new UsageCorrelatedEvent(observation, link));
         }
         // Display ordering is not causality: cross-process clocks may differ.

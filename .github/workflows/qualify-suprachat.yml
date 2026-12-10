@@ -89,14 +89,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $json = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- capabilities
+          $json = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- capabilities
           if ($LASTEXITCODE -ne 0) { throw 'SupraChat.Automation capabilities failed.' }
           $doc = $json | ConvertFrom-Json
           if (-not $doc.ok) { throw 'Automation capabilities response was not ok.' }
           if (-not $doc.value.audiences.automation.supported) { throw 'Automation audience not advertised.' }
           if (-not $doc.value.audiences.agent.supported) { throw 'Agent audience not advertised.' }
 
-          $accessibility = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- accessibility
+          $accessibility = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- accessibility
           if ($LASTEXITCODE -ne 0) { throw 'SupraChat.Automation accessibility failed.' }
           $accessDoc = $accessibility | ConvertFrom-Json
           if (-not $accessDoc.ok) { throw 'Accessibility response was not ok.' }
@@ -105,14 +105,14 @@ jobs:
           if ($accessDoc.value.automation.screen_scraping_required) { throw 'Automation accessibility regressed to screen scraping.' }
           if ($accessDoc.value.agent.screen_scraping_required) { throw 'Agent accessibility regressed to screen scraping.' }
 
-          $catalog = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- catalog
+          $catalog = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- catalog
           if ($LASTEXITCODE -ne 0) { throw 'SupraChat.Automation catalog failed.' }
           $catalogDoc = $catalog | ConvertFrom-Json
           if (-not $catalogDoc.ok) { throw 'Catalog response was not ok.' }
           if ($catalogDoc.value.codex.packaged_runtime.counts.total -ne 263) { throw 'Packaged Codex catalog count drifted.' }
           if ($catalogDoc.value.codex.upstream_frontier.counts.total -ne 266) { throw 'Codex frontier catalog count drifted.' }
 
-          $diagnostics = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- diagnostics
+          $diagnostics = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- diagnostics
           if ($LASTEXITCODE -ne 0) { throw 'SupraChat.Automation diagnostics failed.' }
           $diagnosticsDoc = $diagnostics | ConvertFrom-Json
           if (-not $diagnosticsDoc.ok -or $diagnosticsDoc.value.schema -ne 'suprachat-dogfood-observability/v2') {
@@ -126,7 +126,7 @@ jobs:
           }
 
           $diagZip = Join-Path $env:RUNNER_TEMP "suprachat-diagnostics-${{ matrix.rid }}.zip"
-          $diagExport = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- diagnostics-export --output $diagZip
+          $diagExport = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- diagnostics-export --output $diagZip
           if ($LASTEXITCODE -ne 0 -or !(Test-Path $diagZip)) {
             throw 'Dogfood diagnostics export failed.'
           }
@@ -135,7 +135,7 @@ jobs:
             throw 'Dogfood diagnostics export contract failed.'
           }
 
-          $exportJson = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- session-export --format json
+          $exportJson = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- session-export --format json
           if ($LASTEXITCODE -ne 0) { throw 'session-export json failed.' }
           $exportJsonDoc = $exportJson | ConvertFrom-Json
           if (-not $exportJsonDoc.ok -or $exportJsonDoc.value.schema -ne 'suprachat-workbench-metadata-export/v1') {
@@ -145,7 +145,7 @@ jobs:
             throw 'session-export json scope contract failed.'
           }
 
-          $exportMd = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- session-export --format markdown
+          $exportMd = dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- session-export --format markdown
           if ($LASTEXITCODE -ne 0) { throw 'session-export markdown failed.' }
           $exportMdDoc = $exportMd | ConvertFrom-Json
           if (-not $exportMdDoc.ok -or $exportMdDoc.value.content -notmatch '# SupraChat session metadata') {
@@ -157,7 +157,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $request = '{"jsonrpc":"2.0","id":1,"method":"capabilities/read"}'
-          $lines = $request | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- stdio 2>$null
+          $lines = $request | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- stdio 2>$null
           if ($LASTEXITCODE -ne 0) { throw 'SupraChat.Automation stdio failed.' }
           $response = ($lines | Select-Object -Last 1) | ConvertFrom-Json
           if ($response.jsonrpc -ne '2.0') { throw 'JSON-RPC version mismatch.' }
@@ -165,7 +165,7 @@ jobs:
           if (-not $response.result.audiences.agent.supported) { throw 'Agent JSON-RPC capability missing.' }
 
           $accessRequest = '{"jsonrpc":"2.0","id":2,"method":"accessibility/read"}'
-          $accessLines = $accessRequest | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- stdio 2>$null
+          $accessLines = $accessRequest | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- stdio 2>$null
           if ($LASTEXITCODE -ne 0) { throw 'SupraChat accessibility/read stdio failed.' }
           $accessResponse = ($accessLines | Select-Object -Last 1) | ConvertFrom-Json
           if ($accessResponse.id -ne 2 -or -not $accessResponse.result.human.screen_reader_semantics) {
@@ -173,7 +173,7 @@ jobs:
           }
 
           $diagRequest = '{"jsonrpc":"2.0","id":3,"method":"diagnostics/read"}'
-          $diagLines = $diagRequest | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- stdio 2>$null
+          $diagLines = $diagRequest | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- stdio 2>$null
           if ($LASTEXITCODE -ne 0) { throw 'SupraChat diagnostics/read stdio failed.' }
           $diagResponse = ($diagLines | Select-Object -Last 1) | ConvertFrom-Json
           if ($diagResponse.id -ne 3 -or
@@ -193,7 +193,7 @@ jobs:
             '{"jsonrpc":"2.0","id":8,"method":"models/list","params":{"operation_id":"ci-refused-models","lease_id":"ci-missing-lease"}}',
             '{"jsonrpc":"2.0","id":9,"method":"trace/status"}'
           )
-          $brokerLines = $brokerRequests | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- stdio 2>$null
+          $brokerLines = $brokerRequests | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- stdio 2>$null
           if ($LASTEXITCODE -ne 0) { throw 'SupraChat broker stdio smoke failed.' }
           $brokerResponses = @($brokerLines | ForEach-Object { $_ | ConvertFrom-Json })
           if ($brokerResponses.Count -ne 6) { throw 'Broker stdio response count changed.' }
@@ -235,7 +235,7 @@ jobs:
           }
 
           $sessionExportRequest = '{"jsonrpc":"2.0","id":10,"method":"session/export","params":{"format":"json"}}'
-          $sessionExportLines = $sessionExportRequest | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release -- stdio 2>$null
+          $sessionExportLines = $sessionExportRequest | dotnet run --project SupraChat.Automation/SupraChat.Automation.csproj -c Release --no-build -- stdio 2>$null
           if ($LASTEXITCODE -ne 0) { throw 'session/export stdio failed.' }
           $sessionExportResponse = ($sessionExportLines | Select-Object -Last 1) | ConvertFrom-Json
           if ($sessionExportResponse.id -ne 10 -or $sessionExportResponse.result.schema -ne 'suprachat-workbench-metadata-export/v1') {
@@ -246,6 +246,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $out = Join-Path $PWD 'out/${{ matrix.rid }}'
           if ($IsMacOS) {
             $singleFile = @(
@@ -309,6 +310,38 @@ jobs:
             runtime_identifier = '${{ matrix.rid }}'
             built_at_utc = [DateTime]::UtcNow.ToString('O', [Globalization.CultureInfo]::InvariantCulture)
           } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $out 'build-info.json')
+
+      - name: Verify patched self-contained dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rid = '${{ matrix.rid }}'
+          $patch = [version]'10.0.16'
+          $runtime = "runtimepack.Microsoft.NETCore.App.Runtime.$rid"
+          $aspNetRuntime = "runtimepack.Microsoft.AspNetCore.App.Runtime.$rid"
+          foreach ($project in @('SupraChat', 'SupraChat.Automation')) {
+            # The SDK embeds its intermediate publish manifest in macOS single-file bundles.
+            $manifestPath = if ($IsMacOS) {
+              "$project/obj/Release/net10.0/$rid/$project.deps.json"
+            } else {
+              "out/$rid/$project.deps.json"
+            }
+            $deps = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+            $target = $deps.targets[$deps.runtimeTarget.name]
+            $required = @("$runtime/$patch", "Microsoft.Bcl.Cryptography/$patch")
+            if ($project -eq 'SupraChat.Automation') { $required += "$aspNetRuntime/$patch" }
+            foreach ($entry in $required) {
+              if (!$target.Contains($entry)) { throw "Missing patched publish dependency $entry in $project" }
+            }
+            foreach ($entry in $target.Keys) {
+              $package, $version = $entry -split '/', 2
+              if ($package -in @($runtime, $aspNetRuntime, 'Microsoft.Bcl.Cryptography', 'System.Formats.Cbor', 'System.Text.Json') -and
+                  [version]$version -lt $patch) {
+                throw "Unpatched publish dependency $entry in $project"
+              }
+            }
+            Write-Host "$project ($rid) publish manifest verified: $($required -join ', ')"
+          }
 
       - name: Bundle pinned Playwright Chromium runtime
         shell: pwsh
