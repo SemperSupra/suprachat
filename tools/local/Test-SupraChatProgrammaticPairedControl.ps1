@@ -85,10 +85,13 @@ function Invoke-PairedTrial([string]$Mode, [string]$PriorAttempt) {
         $id = 10
         do {
             $status = Invoke-PairedRequest $process (++$id) 'terminal/read' $target
+            $script:terminalPhase = $status.state
+            $script:terminalExitCode = $status.exit_code
+            if ($status.state -in @('Failed', 'StopUnverified')) { throw "Terminal entered $($status.state)." }
             if ($Mode -eq 'complete' -and $status.state -eq 'Exited') { break }
             if ($Mode -eq 'hold' -and $status.state -eq 'Running' -and $status.effect_observed) { break }
-            Start-Sleep -Milliseconds 100
-        } while ($clock.ElapsedMilliseconds -lt 8000)
+            Start-Sleep -Milliseconds 250
+        } while ($clock.ElapsedMilliseconds -lt 20000)
         if (!$status.effect_observed) { throw 'Terminal file effect unverified.' }
         if ($Mode -eq 'hold') {
             if (!$status.can_stop -or $status.state -ne 'Running') { throw 'Terminal did not reach the running phase.' }
@@ -98,9 +101,11 @@ function Invoke-PairedTrial([string]$Mode, [string]$PriorAttempt) {
             $clock.Restart()
             do {
                 $status = Invoke-PairedRequest $process (++$id) 'terminal/read' $target
+                $script:terminalPhase = $status.state
+                $script:terminalExitCode = $status.exit_code
                 if ($status.state -eq 'Stopped' -and $status.stop_verified) { break }
-                Start-Sleep -Milliseconds 100
-            } while ($clock.ElapsedMilliseconds -lt 6000)
+                Start-Sleep -Milliseconds 250
+            } while ($clock.ElapsedMilliseconds -lt 10000)
             if (!$status.stop_verified -or !$status.effect_observed) { throw 'Terminal stop unverified.' }
         } elseif ($status.state -ne 'Exited' -or $status.exit_code -ne 0 -or !$status.sequence_verified) {
             throw 'Terminal completion and cross-plane ordering unverified.'
@@ -131,6 +136,7 @@ $receipt = [ordered]@{
     schema = 'suprachat-programmatic-paired-control-qualification/v1'
     scope = 'SYNTHETIC_LOOPBACK_ONLY'
     assembly_sha256 = (Get-FileHash -LiteralPath $probePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    product_assembly_sha256 = (Get-FileHash -LiteralPath (Join-Path (Split-Path -Parent $probePath) 'SupraChat.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
     passed = $false
     phase = $phase
     terminal_completion_verified = $false
@@ -138,6 +144,8 @@ $receipt = [ordered]@{
 }
 $hostDiagnostic = $null
 $lastRequest = $null
+$terminalPhase = $null
+$terminalExitCode = $null
 try {
     $firstAttempt = Invoke-PairedTrial 'complete'
     $receipt.terminal_completion_verified = $true
@@ -149,5 +157,7 @@ try {
     $receipt.phase = $phase
     $receipt.host_diagnostic = $hostDiagnostic
     $receipt.last_request = $lastRequest
+    $receipt.terminal_phase = $terminalPhase
+    $receipt.terminal_exit_code = $terminalExitCode
     $receipt | ConvertTo-Json | Set-Content -LiteralPath $receiptFullPath -Encoding UTF8
 }

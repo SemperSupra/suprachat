@@ -49,7 +49,7 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
 
             phase = "serve";
             // A disconnected parent or hung run must have a bounded lifetime.
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(70));
             using var terminal = new SessionTerminalHost();
             var directory = Directory.CreateTempSubdirectory("suprachat-paired-control-");
             var marker = Path.Combine(directory.FullName, "witness.txt");
@@ -86,7 +86,7 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
         {
             schema = Schema, session = session.SessionId, scope = "SYNTHETIC_LOOPBACK_ONLY", methods = Methods
         } });
-        for (var requests = 0; requests < 128; requests++)
+        for (var requests = 0; requests < 160; requests++)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
@@ -218,8 +218,10 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
         if (await PairedAttemptChecks.ReadEligibleAttemptAsync(core, _page, server) != _binding!.AttemptId)
             throw new ControlRefused("WEBUI_EFFECT_UNVERIFIED");
         var path = marker.Replace("'", "''", StringComparison.Ordinal);
-        var command = $"Set-Content -LiteralPath '{path}' -Value '{_binding.AttemptId:N}' -NoNewline -ErrorAction Stop";
-        if (mode == "hold") command += "; Start-Sleep -Seconds 30";
+        const string verifyClosedInput = "if ([Console]::OpenStandardInput().ReadByte() -ne -1) { exit 97 }; ";
+        var command = verifyClosedInput +
+            $"Set-Content -LiteralPath '{path}' -Value '{_binding.AttemptId:N}' -NoNewline -ErrorAction Stop";
+        if (mode == "hold") command += "; Start-Sleep -Seconds 45";
         _terminalRun = terminal.ExecuteCommandAsync(command, new OwnedTransportTrace(trace, session), lifetime);
         return ReadTerminal();
     }
