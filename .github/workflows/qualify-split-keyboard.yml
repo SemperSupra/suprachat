@@ -1,0 +1,42 @@
+name: Qualify native Sessions keyboard traversal
+
+on:
+  pull_request:
+    paths:
+      - 'tools/qualification/split-keyboard/**'
+      - 'SupraChat/MainWindow.axaml*'
+      - 'SupraChat/WorkbenchView.axaml*'
+      - 'SupraChat/**/WindowsChatFocusHandoff.cs'
+      - '.github/workflows/qualify-split-keyboard.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native-sessions-keyboard:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build native keyboard fixture
+        run: dotnet build tools/qualification/split-keyboard/SplitKeyboard.csproj -c Release
+      - name: Exercise loopback keyboard paths in the Sessions window
+        shell: pwsh
+        env:
+          SUPRACHAT_FIXTURE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SUPRACHAT_FIXTURE_SHA) { throw 'Unexpected fixture checkout' }
+          dotnet run --no-build -c Release --project tools/qualification/split-keyboard/SplitKeyboard.csproj -- "$env:RUNNER_TEMP/split-keyboard-receipt.json"
+      - name: Preserve sanitized receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-sessions-keyboard-receipt
+          path: ${{ runner.temp }}/split-keyboard-receipt.json
+          if-no-files-found: ignore
