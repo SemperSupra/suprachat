@@ -716,7 +716,7 @@
                        NavigationCompleted="ChatView_NavigationCompleted"
                        AutomationProperties.AutomationId="ChatGPT.WebView"
                        AutomationProperties.Name="ChatGPT product view"
-                       AutomationProperties.HelpText="Official ChatGPT web product surface. Web content exposes its own accessibility tree." />
+                       AutomationProperties.HelpText="Official ChatGPT web product surface. Web content exposes its own accessibility tree. In paired Sessions on Windows with WebView2, Tab or Shift+Tab at the edge of the web content moves focus to the terminal." />
     </Canvas>
   </Grid>
 </Window>
