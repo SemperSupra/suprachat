@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Platform;
@@ -24,6 +25,7 @@ internal static class Program
         <label>Last test control <input type="text"></label>
         </html>
         """;
+    private static Action<IClassicDesktopStyleApplicationLifetime, MainWindow>? _configureFixture;
 
     [STAThread]
     private static int Main(string[] args)
@@ -41,89 +43,113 @@ internal static class Program
             CheckoutSha = Environment.GetEnvironmentVariable("GITHUB_SHA"),
             ManagedAssemblySha256 = Convert.ToHexStringLower(SHA256.HashData(assembly))
         };
-        using var lifetime = new CancellationTokenSource();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        using var timeoutHandler = timeout.Token.Register(() =>
-            Dispatcher.UIThread.Post(() => lifetime.Cancel()));
+        IClassicDesktopStyleApplicationLifetime? fixtureDesktop = null;
+        using var timeoutHandler = timeout.Token.Register(() => Dispatcher.UIThread.Post(() =>
+        {
+            outcome.Failure ??= "TimedOut";
+            WriteReceipt(outcome, args[0]);
+            fixtureDesktop?.Shutdown(1);
+        }));
 
         try
         {
             Environment.SetEnvironmentVariable("SUPRACHAT_INITIAL_TAB", "Sessions");
-            AppBuilder.Configure<App>().UsePlatformDetect().SetupWithoutStarting();
-            var window = new MainWindow();
-            var sessions = window.FindControl<WorkbenchView>("SessionsWorkbench")!;
-            var toggle = sessions.FindControl<ToggleButton>("PairedChatLayout")!;
-            var focusChat = sessions.FindControl<Button>("FocusPairedChat")!;
-            var terminal = sessions.FindControl<TextBox>("TerminalCommandInput")!;
-            var web = window.FindControl<NativeWebView>("ChatView")!;
-            var fixtureUri = new Uri("data:text/html;base64," +
-                Convert.ToBase64String(Encoding.UTF8.GetBytes(FixtureHtml)));
-            web.Source = fixtureUri;
-            web.EnvironmentRequested += (_, e) =>
+            _configureFixture = (desktop, window) =>
             {
-                if (e is not WindowsWebView2EnvironmentRequestedEventArgs windows)
-                    return;
-                windows.UserDataFolder = Path.Combine(runnerTemp, $"split-keyboard-{Guid.NewGuid():N}");
-                windows.IsInPrivateModeEnabled = true;
-            };
-            web.NavigationStarted += (_, e) => e.Cancel = e.Request != fixtureUri;
-            var fixtureLoaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            web.NavigationCompleted += (_, e) =>
-            {
-                if (e.Request == fixtureUri)
-                    fixtureLoaded.TrySetResult(e.IsSuccess);
-            };
-            toggle.IsChecked = true;
-            window.Opened += async (_, _) =>
-            {
-                try
+                fixtureDesktop = desktop;
+                outcome.Phase = "ConfigureWindow";
+                var sessions = window.FindControl<WorkbenchView>("SessionsWorkbench")!;
+                var toggle = sessions.FindControl<ToggleButton>("PairedChatLayout")!;
+                var focusChat = sessions.FindControl<Button>("FocusPairedChat")!;
+                var terminal = sessions.FindControl<TextBox>("TerminalCommandInput")!;
+                var web = window.FindControl<NativeWebView>("ChatView")!;
+                var fixturePath = Path.Combine(runnerTemp, $"split-keyboard-{Guid.NewGuid():N}.html");
+                File.WriteAllText(fixturePath, FixtureHtml, Encoding.UTF8);
+                var fixtureUri = new Uri(fixturePath);
+                web.Source = fixtureUri;
+                web.EnvironmentRequested += (_, e) =>
                 {
-                    if (!await fixtureLoaded.Task.WaitAsync(timeout.Token))
-                    {
-                        outcome.Failure = "OfflineNavigationFailed";
+                    if (e is not WindowsWebView2EnvironmentRequestedEventArgs windows)
                         return;
-                    }
-
-                    outcome.OfflinePageLoaded = true;
-                    var hwnd = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-                    window.Activate();
-                    if (!await WaitFor(() => ForegroundIs(hwnd), timeout.Token))
+                    windows.UserDataFolder = Path.Combine(runnerTemp, $"split-keyboard-profile-{Guid.NewGuid():N}");
+                    windows.IsInPrivateModeEnabled = true;
+                };
+                web.NavigationStarted += (_, e) => e.Cancel = e.Request != fixtureUri;
+                var fixtureLoaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                web.NavigationCompleted += (_, e) =>
+                {
+                    if (e.Request == fixtureUri)
+                        fixtureLoaded.TrySetResult(e.IsSuccess);
+                };
+                toggle.IsChecked = true;
+                window.Opened += async (_, _) =>
+                {
+                    try
                     {
-                        outcome.Failure = "RunnerForegroundUnavailable";
-                        return;
-                    }
+                        outcome.Phase = "OfflineNavigation";
+                        if (!await fixtureLoaded.Task.WaitAsync(timeout.Token))
+                        {
+                            outcome.Failure = "OfflineNavigationFailed";
+                            return;
+                        }
 
-                    outcome.Tab = await TabToTerminal(focusChat, terminal, hwnd, false, timeout.Token);
-                    outcome.ShiftTab = await TabToTerminal(focusChat, terminal, hwnd, true, timeout.Token);
-                    outcome.Passed = outcome.Tab.ReachedTerminal && outcome.ShiftTab.ReachedTerminal;
-                    if (!outcome.Passed)
-                        outcome.Failure = "NativeFocusReturnUnobserved";
-                }
-                catch (Exception exception)
-                {
-                    outcome.Failure = exception.GetType().Name;
-                }
-                finally
-                {
-                    window.Close();
-                    lifetime.Cancel();
-                }
+                        outcome.OfflinePageLoaded = true;
+                        outcome.Phase = "Foreground";
+                        var hwnd = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                        window.Activate();
+                        if (!await WaitFor(() => ForegroundIs(hwnd), timeout.Token))
+                        {
+                            outcome.Failure = "RunnerForegroundUnavailable";
+                            return;
+                        }
+
+                        outcome.Phase = "Tab";
+                        outcome.Tab = await TabToTerminal(focusChat, terminal, hwnd, false, timeout.Token);
+                        outcome.Phase = "ShiftTab";
+                        outcome.ShiftTab = await TabToTerminal(focusChat, terminal, hwnd, true, timeout.Token);
+                        outcome.Passed = outcome.Tab.ReachedTerminal && outcome.ShiftTab.ReachedTerminal;
+                        outcome.Phase = "Finished";
+                        if (!outcome.Passed)
+                            outcome.Failure = "NativeFocusReturnUnobserved";
+                    }
+                    catch (Exception exception)
+                    {
+                        outcome.Failure ??= exception.GetType().Name;
+                    }
+                    finally
+                    {
+                        WriteReceipt(outcome, args[0]);
+                        desktop.Shutdown(outcome.Passed ? 0 : 1);
+                    }
+                };
             };
-            window.Show();
-            Dispatcher.UIThread.MainLoop(lifetime.Token);
-            if (timeout.IsCancellationRequested && !outcome.Passed && outcome.Failure is null)
-                outcome.Failure = "TimedOut";
+            AppBuilder.Configure<FixtureApp>().UsePlatformDetect().StartWithClassicDesktopLifetime([]);
         }
         catch (Exception exception)
         {
             outcome.Failure = exception.GetType().Name;
         }
 
-        File.WriteAllText(args[0], JsonSerializer.Serialize(outcome, new JsonSerializerOptions
+        WriteReceipt(outcome, args[0]);
+        return outcome.Passed ? 0 : 1;
+    }
+
+    private static void WriteReceipt(Receipt outcome, string path) =>
+        File.WriteAllText(path, JsonSerializer.Serialize(outcome, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
         }));
-        return outcome.Passed ? 0 : 1;
+
+    private sealed class FixtureApp : App
+    {
+        public override void OnFrameworkInitializationCompleted()
+        {
+            base.OnFrameworkInitializationCompleted();
+            if (ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow window } desktop)
+                throw new InvalidOperationException();
+            _configureFixture!(desktop, window);
+        }
     }
 
     private static async Task<FocusPath> TabToTerminal(
@@ -258,6 +284,7 @@ internal static class Program
     private sealed class Receipt
     {
         public string Schema { get; } = "suprachat-windows-split-keyboard/v1";
+        public string Phase { get; set; } = "Startup";
         public string? CheckoutSha { get; set; }
         public string? ManagedAssemblySha256 { get; set; }
         public bool OfflinePageLoaded { get; set; }
