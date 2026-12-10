@@ -1184,6 +1184,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          ./tools/uia-lifetime-diagnostics/tests/Test-UiaRootObservation.ps1
           Add-Type -AssemblyName UIAutomationClient
           Add-Type -AssemblyName UIAutomationTypes
 
@@ -2391,6 +2392,14 @@ jobs:
           }
           finally {
             try {
+              if ($null -ne $p) {
+                try {
+                  . ./tools/uia-lifetime-diagnostics/Invoke-UiaRootObservation.ps1
+                  $rootObservation = Invoke-UiaRootObservation -Process $p
+                  Write-Host ($rootObservation | ConvertTo-Json -Compress)
+                }
+                catch { Write-Host 'UIA root observation unavailable.' }
+              }
               if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
             }
             finally {
