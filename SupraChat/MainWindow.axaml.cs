@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Avalonia;
 using System.Text.Json;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Input;
@@ -238,6 +239,7 @@ public partial class MainWindow : Window
             $"Interface scale {_accessibilityPreferences.InterfaceScale * 100:0}% · " +
             $"reduced motion {(_accessibilityPreferences.ReducedMotion ? "on" : "off")} · " +
             $"keyboard {AccessibilityContract.PrimaryModifierName}++/-/0";
+        AutomationProperties.SetName(AccessibilityPreferencesStatus, AccessibilityPreferencesStatus.Text);
         RefreshAccessibilityStatus();
     }
 
