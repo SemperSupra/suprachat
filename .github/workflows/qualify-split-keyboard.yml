@@ -7,6 +7,7 @@ on:
       - 'SupraChat/MainWindow.axaml*'
       - 'SupraChat/WorkbenchView.axaml*'
       - 'SupraChat/**/WindowsChatFocusHandoff.cs'
+      - 'SupraChat/app.manifest'
       - '.github/workflows/qualify-split-keyboard.yml'
 
 permissions:
@@ -32,7 +33,20 @@ jobs:
           SUPRACHAT_FIXTURE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if ((git rev-parse HEAD) -ne $env:SUPRACHAT_FIXTURE_SHA) { throw 'Unexpected fixture checkout' }
-          dotnet run --no-build -c Release --project tools/qualification/split-keyboard/SplitKeyboard.csproj -- "$env:RUNNER_TEMP/split-keyboard-receipt.json"
+          $start = [Diagnostics.ProcessStartInfo]::new()
+          $start.FileName = (Resolve-Path 'tools/qualification/split-keyboard/bin/Release/net10.0-windows/SplitKeyboard.exe').Path
+          $start.UseShellExecute = $false
+          $start.ArgumentList.Add((Join-Path $env:RUNNER_TEMP 'split-keyboard-receipt.json'))
+          $fixture = [Diagnostics.Process]::Start($start)
+          try {
+            if (!$fixture.WaitForExit(60000)) {
+              $fixture.Kill($true)
+              throw 'Native keyboard fixture timed out'
+            }
+            if ($fixture.ExitCode -ne 0) { throw "Native keyboard fixture exited with code $($fixture.ExitCode)" }
+          } finally {
+            $fixture.Dispose()
+          }
       - name: Preserve sanitized receipt
         if: always()
         uses: actions/upload-artifact@v4
