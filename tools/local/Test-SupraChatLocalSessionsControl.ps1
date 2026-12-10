@@ -75,6 +75,38 @@ function Invoke-Cli([string[]]$Arguments, [string]$ExpectedError) {
     }
 }
 
+function Invoke-Agent($Request) {
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $runtime
+    $start.Arguments = ('"{0}" stdio' -f $AutomationDll)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $encoding = [Text.UTF8Encoding]::new($false)
+    $originalEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = $encoding
+        $process = [Diagnostics.Process]::Start($start)
+    } finally { [Console]::InputEncoding = $originalEncoding }
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $bytes = $encoding.GetBytes(($Request | ConvertTo-Json -Compress) + "`n")
+        $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $process.StandardInput.Close()
+        if (!$process.WaitForExit(10000) -or $process.ExitCode -ne 0) { throw 'AGENT_STDIO_FAILED' }
+        if ($stderr.Result.Trim() -ne '{"suprachat":"stdio-ready","schema":"suprachat-jsonrpc/v1"}') {
+            throw 'AGENT_READY_MISMATCH'
+        }
+        return ($stdout.Result | ConvertFrom-Json)
+    } finally {
+        if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(4000) }
+        $process.Dispose()
+    }
+}
+
 $desktop = $null
 try {
     $start = [Diagnostics.ProcessStartInfo]::new()
@@ -116,9 +148,8 @@ try {
 
     $receipt.phase = 'json-rpc-webui'
     $request = @{jsonrpc='2.0'; id=7; method='sessions/local/show'; params=@{endpoint=$endpoint; session=$session; pane='webui'}}
-    $agentResult = (($request | ConvertTo-Json -Compress) | & $runtime $AutomationDll stdio 2>$null |
-        Out-String) | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or $agentResult.id -ne 7 -or $agentResult.result.status -ne 'APPLIED' -or
+    $agentResult = Invoke-Agent $request
+    if ($agentResult.id -ne 7 -or $agentResult.result.status -ne 'APPLIED' -or
         $agentResult.result.state.session -ne $session -or $agentResult.result.state.pane -ne 'webui') {
         throw 'AGENT_PROJECTION_MISMATCH'
     }
@@ -132,8 +163,9 @@ try {
     if (!$web.state.web_ui_ready -or !$web.state.web_ui_visible -or $web.state.terminal_visible) {
         throw 'NATIVE_WEBUI_PROJECTION_MISMATCH'
     }
-    $split = Invoke-Cli ($show + @($session, '--pane', 'split'))
+    $null = Invoke-Cli ($show + @($session, '--pane', 'split'))
     $input = Wait-DesktopControl 'Terminal.CommandInput'
+    $split = Invoke-Cli $read
     if ($split.state.pane -ne 'split' -or !$split.state.web_ui_visible -or !$split.state.terminal_visible) {
         throw 'SPLIT_PROJECTION_MISMATCH'
     }

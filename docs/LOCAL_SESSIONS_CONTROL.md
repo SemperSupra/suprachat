@@ -5,8 +5,8 @@ controls** and copy the endpoint displayed next to it. Use the existing
 SupraChat machine executable from the same Windows sign-in.
 
 ```powershell
-suprachat sessions-local-read --endpoint <name>
-suprachat sessions-local-show --endpoint <name> --session <id> --pane split
+SupraChat.Automation.exe sessions-local-read --endpoint <name>
+SupraChat.Automation.exe sessions-local-show --endpoint <name> --session <id> --pane split
 ```
 
 The read response reports the session ID, pane, native WebView readiness and

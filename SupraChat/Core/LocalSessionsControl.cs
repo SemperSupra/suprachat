@@ -31,7 +31,7 @@ public static class LocalSessionsControl
     public static async Task<LocalSessionsResponse> RequestAsync(string endpoint, LocalSessionsRequest request)
     {
         if (!OperatingSystem.IsWindows()) return new("WINDOWS_REQUIRED");
-        if (!endpoint.StartsWith(Prefix, StringComparison.Ordinal) ||
+        if (endpoint.Length != Prefix.Length + 32 || !endpoint.StartsWith(Prefix, StringComparison.Ordinal) ||
             !Guid.TryParseExact(endpoint.AsSpan(Prefix.Length), "N", out _))
             return new("INVALID_ENDPOINT");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));

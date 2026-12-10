@@ -29,7 +29,8 @@ public partial class WorkbenchView
         {
             WindowsLocalSessionsPipe? listener = null;
             listener = new WindowsLocalSessionsPipe(async (request, token) =>
-                await Dispatcher.UIThread.InvokeAsync(() => ApplyLocalControl(listener, target, request, token)));
+                await Dispatcher.UIThread.InvokeAsync(() => ApplyLocalControl(listener, target, request, token),
+                    DispatcherPriority.Normal, token));
             _localControl = listener;
             LocalControlButton.Content = "Disable local controls";
             LocalControlEndpoint.Text = listener.Endpoint;

@@ -51,6 +51,9 @@ internal sealed class WindowsLocalSessionsPipe : IDisposable
                         ? await dispatch(request, token).ConfigureAwait(false)
                         : new LocalSessionsResponse("PEER_REFUSED");
                     await LocalSessionsControl.WriteAsync(_pipe, result, token).ConfigureAwait(false);
+                    // The client closes after reading the reply. A Windows pipe
+                    // disconnect before that can discard the unread reply.
+                    await _pipe.ReadAsync(new byte[1], token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is IOException or OperationCanceledException or JsonException or
                                            InvalidDataException or UnauthorizedAccessException or Win32Exception or SecurityException)
