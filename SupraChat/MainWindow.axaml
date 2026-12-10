@@ -545,7 +545,7 @@
             <TextBlock TextWrapping="Wrap"
                        Text="If the embedded ChatGPT view is less usable with your assistive technology on this platform, use the clearly labeled Open in browser action; Agent Lab and machine interfaces remain native SupraChat surfaces." />
             <TextBlock TextWrapping="Wrap"
-                       Text="Keyboard: Command+1/2/3/L on macOS; Control+1/2/3/L on Windows/Linux. Standard Tab, Shift+Tab, arrows, Enter and Space remain available. No state is conveyed only by color." />
+                       Text="Use Command+1/2/3/4/L on macOS and Control+1/2/3/4/L on Windows/Linux. Standard Tab, Shift+Tab, arrows, Enter and Space remain available. No state is conveyed only by color." />
             <TextBlock TextWrapping="Wrap"
                        Text="Automation: suprachat-cli accessibility. Agent: accessibility/read. These expose the same accessibility contract without screen scraping." />
           </StackPanel>
@@ -554,7 +554,6 @@
 
       <TabItem Header="Remote Control"
                AutomationProperties.AutomationId="Tab.RemoteControl"
-               AutomationProperties.AcceleratorKey="Command+4 / Control+4"
                AutomationProperties.HelpText="Codex Remote reverse tunnel, pairing codes, and connected client management.">
         <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="20" Spacing="16" MaxWidth="900">
@@ -704,7 +703,7 @@
       <TabItem x:Name="SessionsTab" Header="Sessions"
                AutomationProperties.AutomationId="Tab.Sessions"
                AutomationProperties.AcceleratorKey="Command+4 / Control+4"
-               AutomationProperties.HelpText="Session workbench for human, automation, and agent coordination.">
+               AutomationProperties.HelpText="Session workbench for human, automation, and agent coordination. Keyboard shortcut Command+4 on macOS or Control+4 on Windows/Linux.">
         <local:WorkbenchView x:Name="SessionsWorkbench" />
       </TabItem>
     </TabControl>
