@@ -285,7 +285,7 @@ public sealed partial class SharedSessionLedger
     private SessionLedgerCheckpoint CaptureCheckpoint(SyntheticOwnerControlCheckpoint? ownerControl)
     {
         if (_syntheticOwnerCommitUncertain) throw new InvalidOperationException("SYNTHETIC_OWNER_COMMIT_UNCERTAIN");
-        return new(ownerControl is not null ? SyntheticOwnerCheckpointSchema :
+        var checkpoint = new SessionLedgerCheckpoint(ownerControl is not null ? SyntheticOwnerCheckpointSchema :
                 _cancellationJournal.Count > 0 ? ControlCheckpointSchema : Schema, _sequence,
             _sessions.Values.OrderBy(s => s.Id, StringComparer.Ordinal).ToArray(),
             _operations.OrderBy(x => x.Key, StringComparer.Ordinal)
@@ -293,8 +293,8 @@ public sealed partial class SharedSessionLedger
                     x.Value.Fingerprint, x.Value.Outcome)).ToArray(),
             _events.ToArray(),
             _revokedGrants.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
-            _cancellationJournal.Values.Select(CopyCancellationEntry).ToArray())
-        { SyntheticOwnerControl = ownerControl };
+            _cancellationJournal.Values.Select(CopyCancellationEntry).ToArray());
+        return ownerControl is null ? checkpoint : checkpoint with { SyntheticOwnerControl = ownerControl };
     }
 
     private static SessionLedgerResult Replay(PriorAction prior, string fingerprint) =>
@@ -373,9 +373,22 @@ public sealed record SessionLedgerCheckpoint(
     SessionLedgerEvent[] Events,
     string[]? RevokedGrantIds = null, DurableCancellationEntry[]? CancellationJournal = null)
 {
+    private readonly SyntheticOwnerControlCheckpoint? _syntheticOwnerControl;
+
     [System.Text.Json.Serialization.JsonInclude]
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    internal SyntheticOwnerControlCheckpoint? SyntheticOwnerControl { get; init; }
+    internal SyntheticOwnerControlCheckpoint? SyntheticOwnerControl
+    {
+        get => _syntheticOwnerControl;
+        // JSON calls this only when the member is present. Ordinary checkpoints
+        // must reject even an explicit null, as they did before fixtures existed.
+        init
+        {
+            if (Schema != SharedSessionLedger.SyntheticOwnerCheckpointSchema || value is null)
+                throw new JsonException("SYNTHETIC_OWNER_CHECKPOINT_MEMBER_REFUSED");
+            _syntheticOwnerControl = value;
+        }
+    }
 }
 public sealed record SessionLedgerCheckpointOperation(
     string Key, string Fingerprint, SessionLedgerResult Outcome);
