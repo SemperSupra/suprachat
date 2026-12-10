@@ -21,6 +21,7 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - os: windows-2025
@@ -2620,6 +2621,33 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+
+  windows-split-keyboard:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Verify native keyboard exit from an offline split WebView
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $receiptPath = Join-Path $env:RUNNER_TEMP 'windows-workspace-split-keyboard.json'
+          dotnet run --project tools/qualification/split-keyboard/SplitKeyboard.csproj -c Release -- $receiptPath
+          $fixtureExit = $LASTEXITCODE
+          if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'Split keyboard fixture receipt missing.' }
+          $json = Get-Content -LiteralPath $receiptPath -Raw
+          Write-Host $json
+          $receipt = $json | ConvertFrom-Json
+          $checkout = (git rev-parse HEAD).Trim()
+          if ($fixtureExit -ne 0 -or $receipt.schema -cne 'suprachat-windows-split-keyboard/v1' -or
+              $receipt.checkout_sha -cne $checkout -or $receipt.passed -ne $true) {
+            throw 'Native split keyboard qualification failed.'
+          }
 
   draft-release:
     if: github.event_name == 'push' && github.ref == 'refs/tags/v0.0.1'
