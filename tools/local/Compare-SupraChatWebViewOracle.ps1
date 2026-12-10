@@ -1,4 +1,5 @@
-param([string]$DotNet = 'dotnet', [Parameter(Mandatory = $true)][string]$OutputDirectory)
+param([string]$DotNet = 'dotnet', [Parameter(Mandatory = $true)][string]$OutputDirectory,
+      [string]$FixedChromiumExecutable = '')
 $ErrorActionPreference = 'Stop'
 $oracleRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $oracleAssembly = Join-Path $oracleRoot 'SupraChat.WebViewOracle/bin/Release/net10.0-windows/SupraChat.WebViewOracle.dll'
@@ -18,9 +19,16 @@ foreach ($oracleEngine in @('playwright','webview2')) {
     $oracleStart.ArgumentList.Add($oracleEngine)
     $oracleStart.ArgumentList.Add('--receipt')
     $oracleStart.ArgumentList.Add($oracleReceipt)
+    if ($oracleEngine -ceq 'playwright' -and $FixedChromiumExecutable -cne '') {
+        if (-not (Test-Path -LiteralPath $FixedChromiumExecutable -PathType Leaf)) {
+            throw 'Explicit fixed Chromium executable unavailable.'
+        }
+        $oracleStart.ArgumentList.Add('--fixed-chromium')
+        $oracleStart.ArgumentList.Add([IO.Path]::GetFullPath($FixedChromiumExecutable))
+    }
     $oracleProcess = [Diagnostics.Process]::Start($oracleStart)
     try {
-        if (!$oracleProcess.WaitForExit(35000)) { $oracleProcess.Kill($true); throw 'Independent browser oracle timed out.' }
+        if (!$oracleProcess.WaitForExit($(if ($oracleEngine -ceq 'playwright') { 360000 } else { 35000 }))) { $oracleProcess.Kill($true); throw 'Independent browser oracle timed out.' }
         $oracleJson = [IO.File]::ReadAllText($oracleReceipt)
         foreach ($oracleForbidden in @('synthetic-private-sentinel-51', 'http://', 'https://', 'Bearer ', 'Cookie:', 'Authorization:')) {
             if ($oracleJson.Contains($oracleForbidden)) { throw 'Independent oracle receipt privacy check failed.' }
@@ -38,6 +46,9 @@ foreach ($oracleEngine in @('playwright','webview2')) {
         }
         if (($oracleDoc.counts.'loadingFinished:stream' + $oracleDoc.counts.'loadingFailed:stream') -ne 1) {
             throw 'Independent oracle did not observe exactly one terminal stream event.'
+        }
+        if ($oracleEngine -ceq 'playwright' -and $oracleDoc.phase.StartsWith('protocol-dom-oracle:release-observer:')) {
+            Write-Output $oracleDoc.phase
         }
         $oracleReceipts += $oracleDoc
     }
