@@ -34,29 +34,35 @@ static string RewriteOwnedFixture(string path,JsonObject obj,bool refreshDigest)
     cmd.Parameters.AddWithValue("$json",json);cmd.Parameters.AddWithValue("$sha",digest);
     Require(cmd.ExecuteNonQuery()==1,"owned corruption");return digest;
 }
+static void SeedLegacyCancellationCheckpoint(W9DurableSessionStore legacy, bool providerFixture)
+{
+    var ledger=new SharedSessionLedger(legacy.Load(),legacy.Save);
+    var id=ledger.Open("r72-legacy-open","automation","fixture").Session!.Id;
+    var denied=ledger.Change("r72-legacy-reject","automation",id,9,"set-title","not-applied");
+    Require(!denied.Applied && denied.Status=="VERSION_CONFLICT","legacy rejection");
+    ledger.RevokeOwnGrant(Guid.NewGuid().ToString("N"),id,"automation");
+    using var owner=new LocalOwnedStreamControls(Guid.ParseExact(id,"N"));
+    var stream=owner.Register(TraceSurface.Synthetic);
+    var target=ledger.RegisterCancellationTarget(id,owner,stream);
+    var grant=Guid.NewGuid().ToString("N");
+    CancellationAdmission Admit()=>new(new(true,"r72-fixture","automation",id,grant),true);
+    Require(ledger.PreviewCancellation(id,target,0,0,"r72-legacy-cancel",Admit).Entry is not null,"legacy plan");
+    stream.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    if (providerFixture)
+    {
+        Require(ledger.Open("provider-gemini", "automation", "Gemini fixture").Applied, "second fixture session");
+        Require(ledger.Open("provider-legacy", "automation", "Legacy fixture",
+            "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001").Applied, "legacy URL retained separately");
+    }
+}
 static (long Revision,string Digest,string Json) MakeMigrated(string path, bool providerFixture = false)
 {
     using(var legacy=new W9DurableSessionStore(path))
     {
-        var ledger=new SharedSessionLedger(legacy.Load(),legacy.Save);
-        var id=ledger.Open("r72-legacy-open","automation","fixture").Session!.Id;
-        var denied=ledger.Change("r72-legacy-reject","automation",id,9,"set-title","not-applied");
-        Require(!denied.Applied && denied.Status=="VERSION_CONFLICT","legacy rejection");
-        ledger.RevokeOwnGrant(Guid.NewGuid().ToString("N"),id,"automation");
-        using var owner=new LocalOwnedStreamControls(Guid.ParseExact(id,"N"));
-        var stream=owner.Register(TraceSurface.Synthetic);
-        var target=ledger.RegisterCancellationTarget(id,owner,stream);
-        var grant=Guid.NewGuid().ToString("N");
-        CancellationAdmission Admit()=>new(new(true,"r72-fixture","automation",id,grant),true);
-        Require(ledger.PreviewCancellation(id,target,0,0,"r72-legacy-cancel",Admit).Entry is not null,"legacy plan");
-        stream.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        if (providerFixture)
-        {
-            Require(ledger.Open("provider-gemini", "automation", "Gemini fixture").Applied, "second fixture session");
-            Require(ledger.Open("provider-legacy", "automation", "Legacy fixture",
-                "https://chatgpt.com/c/00000000-0000-4000-8000-000000000001").Applied, "legacy URL retained separately");
-        }
+        SeedLegacyCancellationCheckpoint(legacy, providerFixture);
         var original=Read(path);
+        SyntheticOwnerControlChecks.VerifyOrdinaryCheckpointJson(legacy.Load()!, original.Json,
+            SharedSessionLedger.ControlCheckpointSchema);
         legacy.MigrateRecoveryEnvelope(original.Revision,original.Digest);
     }
     return Read(path);
@@ -89,6 +95,27 @@ static void VerifyStrictCheckpointDecoding(string root)
         Refuse(() => store.Load(), "CHECKPOINT_JSON_INVALID");
         Refuse(() => store.MigrateRecoveryEnvelope(invalid.Revision, invalid.Digest), "CHECKPOINT_JSON_INVALID");
         Require(Read(path) == invalid, "legacy rejection leaves row untouched");
+    }
+
+    foreach (var schema in new[] { SharedSessionLedger.Schema, SharedSessionLedger.ControlCheckpointSchema })
+    {
+        var path = Path.Combine(root, (schema == SharedSessionLedger.Schema ? "v1" : "v2") + "-owner-null.sqlite");
+        using var store = new W9DurableSessionStore(path);
+        if (schema == SharedSessionLedger.ControlCheckpointSchema)
+            SeedLegacyCancellationCheckpoint(store, providerFixture: false);
+        else
+            Require(new SharedSessionLedger(store.Load(), store.Save)
+                .Open("strict-null-open", "automation", "synthetic").Applied, "strict null seed");
+
+        var payload = JsonNode.Parse(Read(path).Json)!.AsObject();
+        Require(payload["Schema"]!.GetValue<string>() == schema, "strict null case is ordinary schema");
+        payload[nameof(SessionLedgerCheckpoint.SyntheticOwnerControl)] = null;
+        RewriteOwnedFixture(path, payload, refreshDigest: true);
+        var invalid = Read(path);
+        Require(invalid.Json.Contains("\"SyntheticOwnerControl\":null", StringComparison.Ordinal), "fixture member is explicitly null");
+        Refuse(() => store.Load(), "CHECKPOINT_JSON_INVALID");
+        Refuse(() => store.MigrateRecoveryEnvelope(invalid.Revision, invalid.Digest), "CHECKPOINT_JSON_INVALID");
+        Require(Read(path) == invalid, "ordinary rejection preserves the original row");
     }
 
     var recoveredPath = Path.Combine(root, "inner-unknown.sqlite");
@@ -321,6 +348,11 @@ if(args is [var mode,var childPath,var childFault,var childRevision,var childDig
 {
     Environment.SetEnvironmentVariable("SUPRACHAT_W9_RDTE_FAULTS","1");
     Environment.SetEnvironmentVariable("SUPRACHAT_W9_FAULT",childFault);
+    if (mode == "synthetic-owner-pause")
+    {
+        SyntheticOwnerControlChecks.CommitCrashPause(childPath);
+        return 0;
+    }
     if(mode=="lock")
     {
         try { using var blocked=W9DurableSessionStore.OpenRecoveryFixture(childPath,long.Parse(childRevision),childDigest); return 2; }
@@ -403,6 +435,7 @@ try
     }
     VerifyStrictCheckpointDecoding(root);
     VerifyProviderRoundtrip(root);
+    SyntheticOwnerControlChecks.Verify(root, (mode, path, fault) => Spawn(mode, path, fault, 0, "synthetic"), Read);
     Console.WriteLine("R72_W9_RECOVERY_ROUNDTRIP_PASS");
     return 0;
 }
