@@ -11,7 +11,7 @@ namespace SupraChat.WebViewProbe;
 // the nonce-bound fixture and the one local runner created for this invocation.
 internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer server,
     NativeObserver observer, TraceNormalizer trace, LocalTraceSession session,
-    SessionTerminalHost terminal, string marker, CancellationToken lifetime)
+    SessionTerminalHost terminal, string marker, CancellationToken lifetime, PairedProtocolCapture? protocol)
 {
     private const string Schema = "suprachat-paired-control-fixture/v1";
     private static readonly string[] Methods =
@@ -20,8 +20,9 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
     private ConversationTurnBinding? _binding;
     private TrafficTraceEvent? _browserResponse;
     private Task<int>? _terminalRun;
+    private readonly HashSet<string> _recordedTerminalObservations = [];
 
-    internal static async Task<int> RunAsync(NativeWebView view, Task created)
+    internal static async Task<int> RunAsync(NativeWebView view, Task created, string? protocolReceiptPath)
     {
         var phase = "adapter";
         try
@@ -31,12 +32,15 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
                 handle.CoreWebView2 == IntPtr.Zero)
                 return 1;
             phase = "attach";
-            await using var server = new FixtureServer();
-            using var observer = new NativeObserver(handle.CoreWebView2, server.Origin, server.Nonce, "a");
-            await observer.AttachAsync();
             using var trace = new TraceNormalizer();
             var session = trace.CreateSession();
             trace.SetCapture(session, TraceCaptureMode.Metadata);
+            var protocol = protocolReceiptPath is null ? null : new PairedProtocolCapture(session.SessionId);
+            if (protocolReceiptPath is not null && File.Exists(protocolReceiptPath))
+                throw new IOException("PROTOCOL_RECEIPT_ALREADY_EXISTS");
+            await using var server = new FixtureServer(protocol);
+            using var observer = new NativeObserver(handle.CoreWebView2, server.Origin, server.Nonce, "a");
+            await observer.AttachAsync();
             await using var adapter = await WindowsWebViewTraceAdapter.AttachSyntheticAsync(
                 handle.CoreWebView2, trace, session, server.Origin);
             var core = CoreWebView2.CreateFromComICoreWebView2(handle.CoreWebView2);
@@ -54,11 +58,10 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
             var directory = Directory.CreateTempSubdirectory("suprachat-paired-control-");
             var marker = Path.Combine(directory.FullName, "witness.txt");
             var controller = new ProgrammaticPairedControl(core, server, observer, trace, session,
-                terminal, marker, deadline.Token);
+                terminal, marker, deadline.Token, protocol);
             try
             {
                 await controller.ServeAsync();
-                return 0;
             }
             finally
             {
@@ -71,6 +74,8 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
                 File.Delete(marker);
                 directory.Delete();
             }
+            if (protocol is not null) protocol.Write(protocolReceiptPath!);
+            return 0;
         }
         catch (Exception)
         {
@@ -146,6 +151,12 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
                 Error(id, -32001, "SESSION_MISMATCH");
                 return;
             }
+            // Only exact, typed fixture frames can enter the plaintext receipt.
+            if (protocol is not null &&
+                (!parameters.TryGetProperty("attempt", out _) ||
+                    Guid.TryParseExact(ReadString(parameters, "attempt"), "D", out _)) &&
+                (!parameters.TryGetProperty("mode", out _) || ReadString(parameters, "mode") is "complete" or "hold"))
+                protocol.Record("controller", "rpc.request", new { wire = line.TrimEnd('\r') });
             try
             {
                 var result = method switch
@@ -205,6 +216,12 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
                 throw new ControlRefused("WEBUI_EFFECT_UNVERIFIED");
             _binding = new ConversationTurnBinding(session.SessionId, Guid.NewGuid(), attempt);
             _browserResponse = observed[1];
+            protocol?.Record("webui", "native.accepted", new
+            {
+                attempt, turn = _binding.TurnId, native_run = observed[1].HostRunId,
+                native_stream = alias, response_event = observed[1].EventId, completion_event = observed[^1].EventId,
+                native_completion_sequence = observed[^1].GlobalSequence
+            });
         }
         return await ReadWebUiAsync();
     }
@@ -221,6 +238,7 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
         const string verifyClosedInput = "if ([Console]::OpenStandardInput().ReadByte() -ne -1) { exit 97 }; ";
         var command = verifyClosedInput +
             $"Set-Content -LiteralPath '{path}' -Value '{_binding.AttemptId:N}' -NoNewline -ErrorAction Stop";
+        if (protocol is not null) command += $"; [Console]::WriteLine('{WitnessLine(_binding.AttemptId)}')";
         if (mode == "hold") command += "; Start-Sleep -Seconds 45";
         _terminalRun = terminal.ExecuteCommandAsync(command, new OwnedTransportTrace(trace, session), lifetime);
         return ReadTerminal();
@@ -262,8 +280,38 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
             events[1] is { EventKind: TraceEventKind.Response, Outcome: TraceOutcome.Observed } &&
             events[2] is { EventKind: TraceEventKind.Cancelled, Outcome: TraceOutcome.Requested } &&
             events[3] is { EventKind: TraceEventKind.Completed, Outcome: TraceOutcome.Observed };
+        RecordTerminalProtocol(events, status, observed, verified || stopped);
         return new { state = status.Phase.ToString(), exit_code = status.ExitCode, effect_observed = observed,
             sequence_verified = verified, stop_verified = stopped, can_stop = status.CanStop };
+    }
+
+    private static string WitnessLine(Guid attempt) => $"PAIRED_WITNESS:{attempt:N}";
+
+    private void RecordTerminalProtocol(TrafficTraceEvent[] events, SessionTerminalHost.TerminalStatus status,
+        bool fileObserved, bool settled)
+    {
+        if (protocol is null || _binding is not { } binding) return;
+        var attempt = binding.AttemptId;
+        var launch = events.FirstOrDefault(e => e.EventKind == TraceEventKind.Response && e.Outcome == TraceOutcome.Observed);
+        if (launch is not null && _recordedTerminalObservations.Add("native.launched"))
+            protocol.Record("terminal", "native.launched", new
+            {
+                attempt, turn = binding.TurnId, native_run = launch.HostRunId, native_stream = launch.StreamId,
+                event_id = launch.EventId, native_sequence = launch.GlobalSequence
+            });
+        var stdout = terminal.LastOutput.TrimEnd('\r', '\n');
+        if (string.Equals(stdout, WitnessLine(attempt), StringComparison.Ordinal) &&
+            _recordedTerminalObservations.Add("stdout.line"))
+            protocol.Record("terminal", "stdout.line", new { attempt, body = stdout });
+        if (fileObserved && _recordedTerminalObservations.Add("file.readback"))
+            protocol.Record("terminal", "file.readback", new { attempt, body = attempt.ToString("N") });
+        if (settled && _recordedTerminalObservations.Add("native.settled"))
+            protocol.Record("terminal", "native.settled", new
+            {
+                attempt, phase = status.Phase.ToString(), exit_code = status.ExitCode,
+                native_run = events[^1].HostRunId, native_stream = events[^1].StreamId,
+                event_id = events[^1].EventId, native_sequence = events[^1].GlobalSequence
+            });
     }
 
     private bool ReadFileEffect()
@@ -280,12 +328,14 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
         element.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)
             .SequenceEqual(keys.Order(StringComparer.Ordinal));
 
-    private static void Error(int? id, int code, string message) =>
+    private void Error(int? id, int code, string message) =>
         Write(new { jsonrpc = "2.0", id, error = new { code, message } });
 
-    private static void Write(object value)
+    private void Write(object value)
     {
-        Console.WriteLine(JsonSerializer.Serialize(value));
+        var wire = JsonSerializer.Serialize(value);
+        protocol?.Record("controller", "rpc.reply", new { wire });
+        Console.WriteLine(wire);
         Console.Out.Flush();
     }
 
