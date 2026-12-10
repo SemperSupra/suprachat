@@ -1,4 +1,6 @@
 """W9-aligned disposable SQLite experiment, not a second product session store."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -6,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from threading import Barrier, BrokenBarrierError
 import unittest
 
 SCHEMA = 1
@@ -106,6 +109,55 @@ class Tests(unittest.TestCase):
             db=sqlite3.connect(path); db.execute("PRAGMA user_version=999"); db.close()
             with self.assertRaisesRegex(ValueError,"SCHEMA_UNSUPPORTED"):
                 Store(path)
+
+    def test_concurrent_writers_commit_one_revision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "workspace.sqlite"
+            initial = record()
+            expected = 1
+            with closing(Store(path)) as store:
+                self.assertEqual(store.save(initial, 0), "COMMITTED")
+                self.assertEqual(store.restore(), [(expected, initial)])
+
+            contenders = [record(draft="first synthetic edit"), record(draft="second synthetic edit")]
+            begin = Barrier(2, timeout=5)
+
+            def contend(candidate):
+                met_at_begin = False
+
+                def meet_at_begin(sql):
+                    nonlocal met_at_begin
+                    if sql == "BEGIN IMMEDIATE":
+                        try:
+                            begin.wait()
+                            met_at_begin = True
+                        except BrokenBarrierError:
+                            pass  # The test checks the rendezvous result outside SQLite's callback.
+
+                # Each worker owns its SQLite connection. Hold the save calls at
+                # BEGIN after both workers have observed the seeded revision.
+                with closing(Store(path)) as store:
+                    self.assertEqual(store.restore(), [(expected, initial)])
+                    store.db.set_trace_callback(meet_at_begin)
+                    try:
+                        result = store.save(candidate, expected)
+                    except ValueError as exc:
+                        if str(exc) != "VERSION_CONFLICT":
+                            raise
+                        result = str(exc)
+                return met_at_begin, result
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                pending = [workers.submit(contend, candidate) for candidate in contenders]
+                results = [attempt.result(timeout=15) for attempt in pending]
+
+            self.assertTrue(all(met_at_begin for met_at_begin, _ in results))
+            outcomes = [result for _, result in results]
+            self.assertCountEqual(outcomes, ["COMMITTED", "VERSION_CONFLICT"])
+            winner = contenders[outcomes.index("COMMITTED")]
+            with closing(Store(path)) as reopened:
+                self.assertEqual(reopened.restore(), [(expected + 1, winner)])
+
 
 if __name__=="__main__":
     if len(sys.argv)>1 and sys.argv[1]=="--crash":
