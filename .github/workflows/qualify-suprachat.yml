@@ -21,6 +21,7 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - os: windows-2025
@@ -1819,6 +1820,486 @@ jobs:
                     }
                     if (-not $cleared) { throw 'W2 discard did not clear both local draft buffers.' }
                     Write-Host 'Windows W2 local review/stage/discard native UIA PASS; no remote effects requested.'
+
+                    # The split fixture uses only Avalonia-owned peers. It never
+                    # reads WebView content, navigates, or submits terminal text.
+                    function Wait-WorkspaceSplitState([scriptblock]$probe, [string]$failure) {
+                      $until = (Get-Date).AddSeconds(8)
+                      do {
+                        Assert-UiaHostAlive -Process $p -Phase SemanticPeers
+                        try {
+                          $ready = & $probe
+                          if ($ready) {
+                            Assert-UiaHostAlive -Process $p -Phase SemanticPeers
+                            return $ready
+                          }
+                        }
+                        catch [System.Windows.Automation.ElementNotAvailableException] { }
+                        catch [System.Runtime.InteropServices.COMException] {
+                          if (-not (Test-UiaTransientRpcHResult -HResult ([int]$_.Exception.HResult))) { throw }
+                        }
+                        Start-Sleep -Milliseconds 100
+                      } while ((Get-Date) -lt $until)
+                      throw $failure
+                    }
+                    function Read-WorkspaceSplitMode {
+                      return (Require-SemanticControl 'Sessions.PairedChatLayout' 2).GetCurrentPattern(
+                        [System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
+                    }
+                    function Select-WorkspaceSplitTab([string]$id) {
+                      (Require-SemanticControl $id).GetCurrentPattern(
+                        [System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                      $null = Wait-WorkspaceSplitState {
+                        (Require-SemanticControl $id 2).GetCurrentPattern(
+                          [System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+                      } 'WORKSPACE_SPLIT_TAB_SELECTION_NOT_OBSERVED'
+                    }
+                    function Read-WorkspaceSplitPlacement([switch]$IncludeBounds) {
+                      $chat = Require-SemanticControl 'Sessions.ChatViewport' 2
+                      $console = Require-SemanticControl 'Terminal.ConsoleOutput' 2
+                      $command = Require-SemanticControl 'Terminal.CommandInput' 2
+                      $rectangles = foreach ($control in @($chat, $console, $command)) {
+                        if ($control.Current.ProcessId -ne $p.Id -or $control.Current.IsOffscreen) { return }
+                        $bounds = $control.Current.BoundingRectangle
+                        if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { return }
+                        $bounds
+                      }
+                      $chatBounds = $rectangles[0]
+                      $right = $true
+                      $below = $true
+                      foreach ($terminalBounds in $rectangles[1..2]) {
+                        $right = $right -and $chatBounds.Right -le ($terminalBounds.Left + 1) -and
+                          $chatBounds.Top -lt $terminalBounds.Bottom -and $terminalBounds.Top -lt $chatBounds.Bottom
+                        $below = $below -and $chatBounds.Bottom -le ($terminalBounds.Top + 1) -and
+                          $chatBounds.Left -lt $terminalBounds.Right -and $terminalBounds.Left -lt $chatBounds.Right
+                      }
+                      $placement = if ($right) { 'CHAT_LEFT_TERMINAL_RIGHT' }
+                        elseif ($below) { 'CHAT_ABOVE_TERMINAL_BELOW' }
+                        else { 'OVERLAPPING_OR_MISPLACED' }
+                      if ($IncludeBounds) {
+                        return [ordered]@{
+                          placement = $placement
+                          chat = @($chatBounds.Left, $chatBounds.Top, $chatBounds.Width, $chatBounds.Height)
+                          terminal_output = @($rectangles[1].Left, $rectangles[1].Top, $rectangles[1].Width, $rectangles[1].Height)
+                          terminal_input = @($rectangles[2].Left, $rectangles[2].Top, $rectangles[2].Width, $rectangles[2].Height)
+                        }
+                      }
+                      if ($right -or $below) { return $placement }
+                    }
+                    function Read-WorkspaceSplitScale {
+                      $settingsRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+                      $settingsPath = Join-Path $settingsRoot 'SemperSupra/SupraChat/accessibility-preferences.json'
+                      if (-not (Test-Path -LiteralPath $settingsPath)) { return 100 }
+                      $preferences = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+                      $scale = [int][Math]::Round(100 * [double]$preferences.InterfaceScale)
+                      if ($preferences.Schema -ne 'suprachat-accessibility-preferences/v1' -or
+                          $scale -lt 80 -or $scale -gt 200 -or ($scale % 10) -ne 0) {
+                        throw 'WORKSPACE_SPLIT_SCALE_RECEIPT_INVALID'
+                      }
+                      return $scale
+                    }
+                    function Set-WorkspaceSplitScale([int]$target) {
+                      if ((Read-WorkspaceSplitScale) -eq $target) { return }
+                      Select-WorkspaceSplitTab 'Tab.AutomationAgents'
+                      if ($target -eq 100) {
+                        (Require-SemanticControl 'Accessibility.ScaleReset').GetCurrentPattern(
+                          [System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                        $null = Wait-WorkspaceSplitState { (Read-WorkspaceSplitScale) -eq 100 } 'WORKSPACE_SPLIT_SCALE_RESET_NOT_OBSERVED'
+                        return
+                      }
+                      for ($attempt = 0; $attempt -lt 12; $attempt++) {
+                        $beforeScale = Read-WorkspaceSplitScale
+                        if ($beforeScale -eq $target) { return }
+                        $increase = $beforeScale -lt $target
+                        $button = if ($increase) { 'Accessibility.ScaleUp' } else { 'Accessibility.ScaleDown' }
+                        $expectedScale = $beforeScale + $(if ($increase) { 10 } else { -10 })
+                        (Require-SemanticControl $button).GetCurrentPattern(
+                          [System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                        $null = Wait-WorkspaceSplitState { (Read-WorkspaceSplitScale) -eq $expectedScale } 'WORKSPACE_SPLIT_SCALE_STEP_NOT_OBSERVED'
+                      }
+                      if ((Read-WorkspaceSplitScale) -ne $target) { throw 'WORKSPACE_SPLIT_SCALE_TARGET_NOT_OBSERVED' }
+                    }
+                    Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class WorkspaceSplitWindow {
+              [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+              [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+              [StructLayout(LayoutKind.Sequential)] public struct Placement {
+                  public int Length, Flags, Show; public Point Min, Max; public Rect Normal;
+              }
+              [StructLayout(LayoutKind.Sequential)] struct Monitor { public int Size; public Rect Full, Work; public int Flags; }
+              [StructLayout(LayoutKind.Sequential)] struct GuiThread {
+                  public int Size, Flags; public IntPtr Active, Focus, Capture, Menu, MoveSize, Caret; public Rect CaretRect;
+              }
+              [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+              [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect bounds);
+              [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr window, ref Placement placement);
+              [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr window, ref Placement placement);
+              [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor, ref Monitor info);
+              [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+              [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+              [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+              [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+              [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+              [DllImport("user32.dll")] static extern IntPtr WindowFromPhysicalPoint(Point point);
+              [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flag);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder value, int capacity);
+              [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+              [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThread info);
+              [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, UIntPtr value, IntPtr bits);
+              [DllImport("user32.dll")] static extern uint MapVirtualKey(uint key, uint mapType);
+              public static bool IsOwned(IntPtr window, uint pid) {
+                  uint actual;
+                  return GetWindowThreadProcessId(window, out actual) != 0 && actual == pid;
+              }
+              public static Placement Capture(IntPtr window) {
+                  var p = new Placement { Length = Marshal.SizeOf(typeof(Placement)) };
+                  if (!GetWindowPlacement(window, ref p)) throw new InvalidOperationException("WORKSPACE_SPLIT_WINDOW_PLACEMENT_UNAVAILABLE");
+                  return p;
+              }
+              public static bool Restore(IntPtr window, Placement placement) { return SetWindowPlacement(window, ref placement); }
+              public static int[] Bounds(IntPtr window) {
+                  var dpiContext = SetThreadDpiAwarenessContext(new IntPtr(-4));
+                  if (dpiContext == IntPtr.Zero) throw new InvalidOperationException("WORKSPACE_SPLIT_DPI_CONTEXT_UNAVAILABLE");
+                  try {
+                      Rect r;
+                      if (!GetWindowRect(window, out r)) throw new InvalidOperationException("WORKSPACE_SPLIT_WINDOW_BOUNDS_UNAVAILABLE");
+                      return new[] { r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top };
+                  } finally { SetThreadDpiAwarenessContext(dpiContext); }
+              }
+              public static int[] Compact(IntPtr window) {
+                  var dpiContext = SetThreadDpiAwarenessContext(new IntPtr(-4));
+                  if (dpiContext == IntPtr.Zero) throw new InvalidOperationException("WORKSPACE_SPLIT_DPI_CONTEXT_UNAVAILABLE");
+                  try {
+                      var monitor = new Monitor { Size = Marshal.SizeOf(typeof(Monitor)) };
+                      if (!GetMonitorInfo(MonitorFromWindow(window, 2), ref monitor))
+                          throw new InvalidOperationException("WORKSPACE_SPLIT_MONITOR_UNAVAILABLE");
+                      double dpi = GetDpiForWindow(window) / 96.0;
+                      if (dpi <= 0) throw new InvalidOperationException("WORKSPACE_SPLIT_WINDOW_DPI_UNAVAILABLE");
+                      int width = Math.Min((int)Math.Ceiling(940*dpi), monitor.Work.Right-monitor.Work.Left-16);
+                      int height = Math.Min((int)Math.Ceiling(690*dpi), monitor.Work.Bottom-monitor.Work.Top-16);
+                      if (width < Math.Ceiling(900*dpi) || height < Math.Ceiling(650*dpi))
+                          throw new InvalidOperationException("WORKSPACE_SPLIT_RUNNER_EXTENT_INSUFFICIENT");
+                      if (!SetWindowPos(window, IntPtr.Zero, monitor.Work.Left+8, monitor.Work.Top+8, width, height, 0x14))
+                          throw new InvalidOperationException("WORKSPACE_SPLIT_WINDOW_MOVE_FAILED");
+                      return new[] { width, height };
+                  } finally { SetThreadDpiAwarenessContext(dpiContext); }
+              }
+              public static string TerminalHit(IntPtr root, int x, int y) {
+                  if (GetForegroundWindow() != root) return "NOT_EXECUTED_WINDOW_NOT_FOREGROUND";
+                  var hit = WindowFromPhysicalPoint(new Point { X=x, Y=y });
+                  if (hit != root && GetAncestor(hit, 2) != root) return "OTHER_WINDOW";
+                  for (int i=0; i<10 && hit!=IntPtr.Zero; i++) {
+                      var name = new StringBuilder(160);
+                      GetClassName(hit, name, name.Capacity);
+                      if (name.ToString().StartsWith("Chrome_", StringComparison.Ordinal)) return "WEBVIEW";
+                      if (hit == root) return "APP_OWNED";
+                      hit = GetAncestor(hit, 1);
+                  }
+                  return "OTHER_WINDOW";
+              }
+              public static bool HasKeyboardRoute(IntPtr window, uint pid) {
+                  uint actual;
+                  uint thread = GetWindowThreadProcessId(window, out actual);
+                  var gui = new GuiThread { Size=Marshal.SizeOf(typeof(GuiThread)) };
+                  return actual == pid && thread != 0 && GetForegroundWindow() == window &&
+                      GetGUIThreadInfo(thread, ref gui) && gui.Focus == window;
+              }
+              public static bool PostArrow(IntPtr window, uint pid, uint key) {
+                  if ((key != 0x26 && key != 0x28) || !HasKeyboardRoute(window, pid)) return false;
+                  int bits = 1 | (int)(MapVirtualKey(key, 0) << 16) | 0x01000000;
+                  return PostMessage(window, 0x0100, new UIntPtr(key), new IntPtr(bits)) &&
+                      PostMessage(window, 0x0101, new UIntPtr(key), new IntPtr(bits | unchecked((int)0xc0000000)));
+              }
+          }
+          '@
+                    function Test-WorkspaceDividerFocus {
+                      $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+                      return $focused -and $focused.Current.ProcessId -eq $p.Id -and
+                        $focused.Current.FrameworkId -ne 'Chrome' -and
+                        $focused.Current.AutomationId -eq 'Sessions.ChatTerminalDivider' -and
+                        $focused.Current.HasKeyboardFocus
+                    }
+
+                    $workspaceSplitReceipt = [ordered]@{
+                      schema = 'suprachat-windows-workspace-split-uia/v1'
+                      checkout_sha = $uiaSourceCommit
+                      apphost_sha256 = $uiaAppHostHash
+                      managed_assembly_sha256 = $uiaAssemblyHash
+                      state = 'FAIL'
+                      phase = 'WorkspaceSplitEnable'
+                      default_off = $false
+                      placement = $null
+                      splitter_focus = $false
+                      chat_focus_control_available = $false
+                      terminal_focus = $false
+                      tab_reentry = $false
+                      terminal_draft_preserved = $false
+                      terminal_draft_cleared = $false
+                      ledger_restored = $false
+                      native_webview_mount_preserved = $false
+                      transitions = [System.Collections.Generic.List[object]]::new()
+                      scale_restored = $false
+                      window_restored = $false
+                      keyboard_resize = 'NOT_EXECUTED'
+                      web_navigation_requested = $false
+                      terminal_execution_requested = $false
+                    }
+                    $splitOff = [System.Windows.Automation.ToggleState]::Off
+                    $splitOn = [System.Windows.Automation.ToggleState]::On
+                    $syntheticInput = 'SUPRACHAT_SYNTHETIC_DRAFT_NOT_A_COMMAND'
+                    $syntheticInputAttempted = $false
+                    try {
+                      $uiaPhase = $workspaceSplitReceipt.phase
+                      if ((Read-WorkspaceSplitMode) -ne $splitOff) { throw 'WORKSPACE_SPLIT_DEFAULT_NOT_OFF' }
+                      $workspaceSplitReceipt.default_off = $true
+                      $mountPattern = ' chat-webview-stage=(Attached|Detached) mount-epoch=[0-9]+ seq=[0-9]+$'
+                      $mountsBefore = @(Get-Content -LiteralPath $uiaStartupLog | Where-Object { $_ -cmatch $mountPattern })
+                      if (-not ($mountsBefore -cmatch ' chat-webview-stage=Attached ')) {
+                        throw 'WORKSPACE_SPLIT_NATIVE_HOST_ATTACH_NOT_OBSERVED'
+                      }
+                      (Require-SemanticControl 'Sessions.PairedChatLayout').GetCurrentPattern(
+                        [System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+                      $null = Wait-WorkspaceSplitState { (Read-WorkspaceSplitMode) -eq $splitOn } 'WORKSPACE_SPLIT_ENABLE_NOT_OBSERVED'
+                      $null = Require-SemanticControl 'Sessions.ChatViewport'
+                      $workspaceSplitReceipt.placement = Wait-WorkspaceSplitState { Read-WorkspaceSplitPlacement } 'WORKSPACE_SPLIT_PLACEMENT_NOT_OBSERVED'
+
+                      $uiaPhase = 'WorkspaceSplitFocus'
+                      $workspaceSplitReceipt.phase = $uiaPhase
+                      $divider = Require-SemanticControl 'Sessions.ChatTerminalDivider'
+                      if ($divider.Current.IsOffscreen -or -not $divider.Current.IsKeyboardFocusable) {
+                        throw 'WORKSPACE_SPLIT_DIVIDER_NOT_KEYBOARD_FOCUSABLE'
+                      }
+                      $divider.SetFocus()
+                      $null = Wait-WorkspaceSplitState {
+                        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+                        $focused -and $focused.Current.ProcessId -eq $p.Id -and
+                          $focused.Current.FrameworkId -ne 'Chrome' -and
+                          $focused.Current.AutomationId -eq 'Sessions.ChatTerminalDivider' -and
+                          $focused.Current.HasKeyboardFocus
+                      } 'WORKSPACE_SPLIT_DIVIDER_FOCUS_NOT_OBSERVED'
+                      $workspaceSplitReceipt.splitter_focus = $true
+                      $chatFocus = Require-SemanticControl 'Sessions.FocusChat'
+                      if ($chatFocus.Current.IsOffscreen -or -not $chatFocus.Current.IsKeyboardFocusable) {
+                        throw 'WORKSPACE_SPLIT_CHAT_FOCUS_CONTROL_UNAVAILABLE'
+                      }
+                      $workspaceSplitReceipt.chat_focus_control_available = $true
+                      (Require-SemanticControl 'Terminal.CommandInput').SetFocus()
+                      $null = Wait-WorkspaceSplitState {
+                        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+                        $focused -and $focused.Current.ProcessId -eq $p.Id -and
+                          $focused.Current.AutomationId -eq 'Terminal.CommandInput' -and
+                          $focused.Current.HasKeyboardFocus
+                      } 'WORKSPACE_SPLIT_TERMINAL_FOCUS_NOT_OBSERVED'
+                      $workspaceSplitReceipt.terminal_focus = $true
+
+                      $uiaPhase = 'WorkspaceSplitPersistence'
+                      $workspaceSplitReceipt.phase = $uiaPhase
+                      if ((Read-W2Value 'Terminal.CommandInput') -cne '') { throw 'WORKSPACE_SPLIT_TERMINAL_DRAFT_NOT_EMPTY' }
+                      $syntheticInputAttempted = $true
+                      (Require-SemanticControl 'Terminal.CommandInput').GetCurrentPattern(
+                        [System.Windows.Automation.ValuePattern]::Pattern).SetValue($syntheticInput)
+                      $null = Wait-WorkspaceSplitState {
+                        (Read-W2Value 'Terminal.CommandInput') -ceq $syntheticInput
+                      } 'WORKSPACE_SPLIT_INITIAL_DRAFT_NOT_OBSERVED'
+                      # The app-owned Settings controls are on Automation & Agents.
+                      Select-WorkspaceSplitTab 'Tab.AutomationAgents'
+                      $null = Require-SemanticControl 'Accessibility.ScaleReset'
+                      Select-WorkspaceSplitTab 'Tab.Sessions'
+                      $null = Require-SemanticControl 'Terminal.CommandInput'
+                      $null = Wait-WorkspaceSplitState {
+                        (Read-WorkspaceSplitMode) -eq $splitOn -and
+                          (Read-W2Value 'Terminal.CommandInput') -ceq $syntheticInput
+                      } 'WORKSPACE_SPLIT_MODE_OR_DRAFT_NOT_PRESERVED'
+                      $workspaceSplitReceipt.tab_reentry = $true
+                      $workspaceSplitReceipt.terminal_draft_preserved = $true
+
+                      $uiaPhase = 'WorkspaceSplitReflow'
+                      $workspaceSplitReceipt.phase = $uiaPhase
+                      $originalScale = Read-WorkspaceSplitScale
+                      $p.Refresh()
+                      $splitWindow = $p.MainWindowHandle
+                      if (-not [WorkspaceSplitWindow]::IsOwned($splitWindow, $p.Id)) {
+                        throw 'WORKSPACE_SPLIT_WINDOW_OWNERSHIP_FAILED'
+                      }
+                      $originalPlacement = [WorkspaceSplitWindow]::Capture($splitWindow)
+                      $originalWindow = [WorkspaceSplitWindow]::Bounds($splitWindow)
+                      $reflowFailure = $null
+                      try {
+                        Set-WorkspaceSplitScale 100
+                        if (-not [WorkspaceSplitWindow]::ShowWindowAsync($splitWindow, 3)) {
+                          throw 'WORKSPACE_SPLIT_MAXIMIZE_REQUEST_FAILED'
+                        }
+                        Select-WorkspaceSplitTab 'Tab.Sessions'
+                        $null = Wait-WorkspaceSplitState {
+                          [WorkspaceSplitWindow]::IsZoomed($splitWindow) -and
+                            (Read-WorkspaceSplitPlacement) -eq 'CHAT_LEFT_TERMINAL_RIGHT'
+                        } 'WORKSPACE_SPLIT_INITIAL_WIDE_PLACEMENT_FAILED'
+                        $expectedWide = [WorkspaceSplitWindow]::Bounds($splitWindow)
+
+                        foreach ($cycleNumber in 1..2) {
+                          $cycle = [ordered]@{
+                            number = $cycleNumber; state = 'FAIL'; compact_scale = $null; compact_window = $null
+                            compact_panes = $null; wide_scale = $null; wide_window = $null; wide_panes = $null
+                            first_terminal_hit = $null; terminal_hit = 'NOT_EXECUTED'; draft_preserved = $false
+                          }
+                          $workspaceSplitReceipt.transitions.Add($cycle)
+                          Set-WorkspaceSplitScale 150
+                          $cycle.compact_scale = Read-WorkspaceSplitScale
+                          if (-not [WorkspaceSplitWindow]::ShowWindowAsync($splitWindow, 9)) {
+                            throw 'WORKSPACE_SPLIT_COMPACT_RESTORE_REQUEST_FAILED'
+                          }
+                          $null = Wait-WorkspaceSplitState { -not [WorkspaceSplitWindow]::IsZoomed($splitWindow) } 'WORKSPACE_SPLIT_COMPACT_WINDOW_NOT_NORMAL'
+                          $expectedCompact = [WorkspaceSplitWindow]::Compact($splitWindow)
+                          Select-WorkspaceSplitTab 'Tab.Sessions'
+                          $null = Wait-WorkspaceSplitState {
+                            $cycle.compact_window = [WorkspaceSplitWindow]::Bounds($splitWindow)
+                            $cycle.compact_panes = Read-WorkspaceSplitPlacement -IncludeBounds
+                            $cycle.compact_window[2] -eq $expectedCompact[0] -and
+                              $cycle.compact_window[3] -eq $expectedCompact[1] -and
+                              $cycle.compact_panes.placement -eq 'CHAT_ABOVE_TERMINAL_BELOW'
+                          } 'WORKSPACE_SPLIT_COMPACT_PLACEMENT_FAILED'
+
+                          if ($workspaceSplitReceipt.keyboard_resize -ne 'PASS_TARGETED_WINDOW_KEY') {
+                            (Require-SemanticControl 'Sessions.ChatTerminalDivider').SetFocus()
+                            $null = Wait-WorkspaceSplitState { Test-WorkspaceDividerFocus } 'WORKSPACE_SPLIT_REFLOW_DIVIDER_NOT_FOCUSED'
+                            if ([WorkspaceSplitWindow]::HasKeyboardRoute($splitWindow, $p.Id)) {
+                              $beforeHeight = $cycle.compact_panes.chat[3]
+                              if (-not (Test-WorkspaceDividerFocus) -or
+                                  -not [WorkspaceSplitWindow]::PostArrow($splitWindow, $p.Id, 0x28)) {
+                                throw 'WORKSPACE_SPLIT_RESIZE_KEY_NOT_DELIVERED'
+                              }
+                              $resized = Wait-WorkspaceSplitState {
+                                $geometry = Read-WorkspaceSplitPlacement -IncludeBounds
+                                if ($geometry.placement -eq 'CHAT_ABOVE_TERMINAL_BELOW' -and
+                                    $geometry.chat[3] -gt ($beforeHeight + 2)) { return $geometry }
+                              } 'WORKSPACE_SPLIT_RESIZE_DISPLACEMENT_NOT_OBSERVED'
+                              $workspaceSplitReceipt.keyboard_delta_pixels = [Math]::Round($resized.chat[3] - $beforeHeight, 2)
+                              if (-not (Test-WorkspaceDividerFocus) -or
+                                  -not [WorkspaceSplitWindow]::PostArrow($splitWindow, $p.Id, 0x26)) {
+                                throw 'WORKSPACE_SPLIT_REVERSE_KEY_NOT_DELIVERED'
+                              }
+                              $reverse = Wait-WorkspaceSplitState {
+                                $geometry = Read-WorkspaceSplitPlacement -IncludeBounds
+                                # The first key can be clipped by the terminal minimum, while
+                                # its opposite still takes a full step in the other direction.
+                                if ($geometry.placement -eq 'CHAT_ABOVE_TERMINAL_BELOW' -and
+                                    $geometry.chat[3] -lt ($resized.chat[3] - 2)) { return $geometry }
+                              } 'WORKSPACE_SPLIT_REVERSE_DISPLACEMENT_NOT_OBSERVED'
+                              $workspaceSplitReceipt.keyboard_reverse_delta_pixels = [Math]::Round($reverse.chat[3] - $resized.chat[3], 2)
+                              $workspaceSplitReceipt.keyboard_resize = 'PASS_TARGETED_WINDOW_KEY'
+                            } else {
+                              $workspaceSplitReceipt.keyboard_resize = 'NOT_EXECUTED_OWNED_KEYBOARD_ROUTE_UNAVAILABLE'
+                            }
+                          }
+
+                          Set-WorkspaceSplitScale 100
+                          $cycle.wide_scale = Read-WorkspaceSplitScale
+                          if (-not [WorkspaceSplitWindow]::ShowWindowAsync($splitWindow, 3)) {
+                            throw 'WORKSPACE_SPLIT_MAXIMIZE_REQUEST_FAILED'
+                          }
+                          Select-WorkspaceSplitTab 'Tab.Sessions'
+                          $null = Wait-WorkspaceSplitState {
+                            $cycle.wide_window = [WorkspaceSplitWindow]::Bounds($splitWindow)
+                            $cycle.wide_panes = Read-WorkspaceSplitPlacement -IncludeBounds
+                            [WorkspaceSplitWindow]::IsZoomed($splitWindow) -and
+                              ($cycle.wide_window -join ',') -ceq ($expectedWide -join ',') -and
+                              $cycle.wide_panes.placement -eq 'CHAT_LEFT_TERMINAL_RIGHT'
+                          } 'WORKSPACE_SPLIT_WIDE_PLACEMENT_FAILED'
+                          $null = Wait-WorkspaceSplitState {
+                            $geometry = Read-WorkspaceSplitPlacement -IncludeBounds
+                            if ($geometry.placement -ne 'CHAT_LEFT_TERMINAL_RIGHT') { return }
+                            $cycle.wide_panes = $geometry
+                            $terminal = $cycle.wide_panes.terminal_input
+                            $cycle.terminal_hit = [WorkspaceSplitWindow]::TerminalHit(
+                              $splitWindow, [int]($terminal[0] + $terminal[2]/2), [int]($terminal[1] + $terminal[3]/2))
+                            if ($null -eq $cycle.first_terminal_hit) { $cycle.first_terminal_hit = $cycle.terminal_hit }
+                            $cycle.terminal_hit -in @('APP_OWNED', 'NOT_EXECUTED_WINDOW_NOT_FOREGROUND')
+                          } 'WORKSPACE_SPLIT_TERMINAL_POINT_OCCLUDED'
+                          if ((Read-W2Value 'Terminal.CommandInput') -cne $syntheticInput) {
+                            throw 'WORKSPACE_SPLIT_REFLOW_DRAFT_NOT_PRESERVED'
+                          }
+                          $cycle.draft_preserved = $true
+                          $cycle.state = 'PASS'
+                        }
+                      }
+                      catch {
+                        $reflowFailure = $_
+                      }
+                      finally {
+                        try {
+                          Set-WorkspaceSplitScale $originalScale
+                          $workspaceSplitReceipt.scale_restored = (Read-WorkspaceSplitScale) -eq $originalScale
+                          if (-not $workspaceSplitReceipt.scale_restored) { throw 'WORKSPACE_SPLIT_RUNNER_SCALE_NOT_RESTORED' }
+                        } catch {
+                          if ($null -eq $reflowFailure) { $reflowFailure = $_ }
+                        }
+                        try {
+                          if (-not [WorkspaceSplitWindow]::IsOwned($splitWindow, $p.Id) -or
+                              -not [WorkspaceSplitWindow]::Restore($splitWindow, $originalPlacement)) {
+                            throw 'WORKSPACE_SPLIT_RUNNER_WINDOW_RESTORE_FAILED'
+                          }
+                          $null = Wait-WorkspaceSplitState {
+                            ([WorkspaceSplitWindow]::Bounds($splitWindow) -join ',') -ceq ($originalWindow -join ',')
+                          } 'WORKSPACE_SPLIT_RUNNER_WINDOW_NOT_RESTORED'
+                          $workspaceSplitReceipt.window_restored = $true
+                          Select-WorkspaceSplitTab 'Tab.Sessions'
+                        } catch {
+                          if ($null -eq $reflowFailure) { $reflowFailure = $_ }
+                        }
+                      }
+                      if ($null -ne $reflowFailure) { throw $reflowFailure }
+
+                      $uiaPhase = 'WorkspaceSplitRestore'
+                      $workspaceSplitReceipt.phase = $uiaPhase
+                      (Require-SemanticControl 'Terminal.CommandInput').GetCurrentPattern(
+                        [System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+                      $null = Wait-WorkspaceSplitState {
+                        (Read-W2Value 'Terminal.CommandInput') -ceq ''
+                      } 'WORKSPACE_SPLIT_SYNTHETIC_DRAFT_NOT_CLEARED'
+                      $workspaceSplitReceipt.terminal_draft_cleared = $true
+                      (Require-SemanticControl 'Sessions.PairedChatLayout').GetCurrentPattern(
+                        [System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+                      $null = Require-SemanticControl 'Sessions.List'
+                      $null = Wait-WorkspaceSplitState {
+                        (Read-WorkspaceSplitMode) -eq $splitOff -and
+                          -not (Require-SemanticControl 'Sessions.List' 2).Current.IsOffscreen
+                      } 'WORKSPACE_SPLIT_LEDGER_NOT_RESTORED'
+                      $workspaceSplitReceipt.ledger_restored = $true
+                      $mountsAfter = @(Get-Content -LiteralPath $uiaStartupLog | Where-Object { $_ -cmatch $mountPattern })
+                      if (($mountsAfter -join "`n") -cne ($mountsBefore -join "`n")) {
+                        throw 'WORKSPACE_SPLIT_NATIVE_HOST_MOUNT_CHANGED'
+                      }
+                      $workspaceSplitReceipt.native_webview_mount_preserved = $true
+                      $workspaceSplitReceipt.state = 'PASS'
+                    }
+                    finally {
+                      if ($syntheticInputAttempted -and -not $workspaceSplitReceipt.terminal_draft_cleared) {
+                        try {
+                          Select-WorkspaceSplitTab 'Tab.Sessions'
+                          if ((Read-W2Value 'Terminal.CommandInput') -ceq $syntheticInput) {
+                            (Require-SemanticControl 'Terminal.CommandInput').GetCurrentPattern(
+                              [System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+                          }
+                          $workspaceSplitReceipt.terminal_draft_cleared = (Read-W2Value 'Terminal.CommandInput') -ceq ''
+                        } catch {
+                          Write-Host 'WORKSPACE_SPLIT_DRAFT_CLEANUP_UNAVAILABLE'
+                        }
+                      }
+                      $splitReceiptJson = $workspaceSplitReceipt | ConvertTo-Json -Depth 7 -Compress
+                      Write-Host $splitReceiptJson
+                      try {
+                        $splitReceiptJson | Set-Content -Encoding UTF8 (Join-Path $qualificationDir 'windows-workspace-split-uia.json')
+                      }
+                      catch {
+                        if ($workspaceSplitReceipt.state -eq 'PASS') { throw }
+                        Write-Host 'WORKSPACE_SPLIT_RECEIPT_FILE_UNAVAILABLE'
+                      }
+                    }
+                    $uiaPhase = 'SemanticPeers'
                   }
                 }
 

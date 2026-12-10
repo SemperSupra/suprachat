@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using SupraChat.Core;
@@ -38,6 +39,7 @@ public partial class MainWindow : Window
     private SharedSessionLedger? _nativeMetadataLedger;
     private int _chatWebViewMountEpoch;
     private bool _focusChatWhenVisible;
+    private WindowsChatFocusHandoff? _chatFocusHandoff;
     private string _nativeMetadataOutputDirectory = Path.Combine(AppState.DirectoryPath, "metadata-experiments");
 
     public MainWindow()
@@ -49,9 +51,29 @@ public partial class MainWindow : Window
             StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, ++_chatWebViewMountEpoch);
         ChatView.DetachedFromVisualTree += (_, _) =>
             StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Detached, _chatWebViewMountEpoch);
+        ChatView.AdapterCreated += (_, e) =>
+        {
+            if (e.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle adapter) return;
+            _chatFocusHandoff?.Dispose();
+            _chatFocusHandoff = WindowsChatFocusHandoff.TryAttach(adapter, FocusPairedTerminal);
+        };
+        ChatView.AdapterDestroyed += (_, e) =>
+        {
+            if (_chatFocusHandoff is not { } handoff ||
+                !ReferenceEquals(handoff.Adapter, e.TryGetPlatformHandle())) return;
+            _chatFocusHandoff = null;
+            handoff.Dispose();
+        };
         RootTabs.SelectionChanged += (_, e) =>
         {
             if (ReferenceEquals(e.Source, RootTabs)) UpdateChatViewport();
+        };
+        SessionsWorkbench.PairedChatLayoutChanged += (_, _) => UpdateChatViewport();
+        SessionsWorkbench.PairedChatFocusRequested += (_, _) =>
+        {
+            if (!ReferenceEquals(RootTabs.SelectedItem, SessionsTab)) return;
+            _focusChatWhenVisible = true;
+            UpdateChatViewport();
         };
         LayoutUpdated += (_, _) => UpdateChatViewport();
         if (OperatingSystem.IsWindows())
@@ -87,12 +109,15 @@ public partial class MainWindow : Window
         _ = InitializeAgentLabAsync();
     }
 
-    // The slot belongs to the selected tab; the native browser does not.
-    // Hide the native child on tab changes without removing its visual parent.
+    // Both ChatGPT and the paired Sessions layout can present the same native child.
+    // Its visual parent stays attached when either viewport changes or is hidden.
     // LayoutUpdated also handles resize, scaling, and template layout changes.
     private void UpdateChatViewport()
     {
-        if (RootTabs.SelectedIndex != 0)
+        var viewport = RootTabs.SelectedIndex == 0
+            ? ChatViewportSlot
+            : ReferenceEquals(RootTabs.SelectedItem, SessionsTab) ? SessionsWorkbench.PairedChatViewport : null;
+        if (viewport is null)
         {
             _focusChatWhenVisible = false;
             ChatView.IsVisible = false;
@@ -100,8 +125,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        var position = ChatViewportSlot.TranslatePoint(new Point(0, 0), ChatViewportLayer);
-        var bounds = ChatViewportSlot.Bounds;
+        var position = viewport.TranslatePoint(new Point(0, 0), ChatViewportLayer);
+        var bounds = viewport.Bounds;
         if (position is not { } origin || bounds.Width <= 0 || bounds.Height <= 0 ||
             !double.IsFinite(origin.X) || !double.IsFinite(origin.Y))
         {
@@ -121,6 +146,23 @@ public partial class MainWindow : Window
             _focusChatWhenVisible = false;
             ChatView.Focus();
         }
+    }
+
+    private bool FocusPairedTerminal(bool reverse)
+    {
+        if (!IsActive || !ChatView.IsVisible || !ReferenceEquals(RootTabs.SelectedItem, SessionsTab) ||
+            SessionsWorkbench.PairedChatViewport is null ||
+            SessionsWorkbench.FindControl<TextBox>("TerminalCommandInput") is not
+                { IsEffectivelyVisible: true, IsEffectivelyEnabled: true, Focusable: true } terminal ||
+            TryGetPlatformHandle() is not { Handle: var window } ||
+            !WindowsChatFocusHandoff.IsActiveHost(window))
+            return false;
+
+        if (!terminal.Focus(NavigationMethod.Tab, reverse ? KeyModifiers.Shift : KeyModifiers.None))
+            return false;
+
+        // Avalonia can change logical focus while WebView2's child HWND still has native focus.
+        return WindowsChatFocusHandoff.TryFocusHost(window) && terminal.IsFocused;
     }
 
     private void MainWindow_KeyDown(object? sender, KeyEventArgs e)
@@ -1999,6 +2041,8 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.WindowClosed, _chatWebViewMountEpoch);
+        _chatFocusHandoff?.Dispose();
+        _chatFocusHandoff = null;
         _nativeMetadataWindow?.Close();
         _trace.Dispose();
         try
