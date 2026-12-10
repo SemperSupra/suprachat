@@ -9,19 +9,27 @@ public partial class WorkbenchView
 {
     private WindowsLocalSessionsPipe? _localControl;
     private string? _terminalCommandSession;
+    private string? _terminalCommandId;
+    private string? _paneTextScope;
+    private string _terminalDraftRevision = "";
+    private long? _observedTerminalDraftVersion;
     internal Func<(bool Ready, bool Visible)>? ReadPairedWebUi { get; set; }
+    internal Func<string?, string, string?, string?, CancellationToken, Task<WindowsWebUiDraft.Result>>?
+        RequestPairedWebUiText { get; set; }
 
     private void SelectLocalSession(string? session)
     {
         if (_selectedId != session) EndLocalControl();
         _selectedId = session;
         LocalControlButton.IsEnabled = session is not null;
+        LocalControlTextAccess.IsEnabled = session is not null && _localControl is null;
     }
 
     private void LocalControl_Click(object? sender, RoutedEventArgs e)
     {
         if (!OperatingSystem.IsWindows() || _selectedId is not { } target || !IsEffectivelyVisible) return;
         var wasListening = _localControl?.IsListening == true;
+        var allowText = LocalControlTextAccess.IsChecked == true;
         EndLocalControl();
         if (wasListening) return;
 
@@ -29,10 +37,13 @@ public partial class WorkbenchView
         {
             WindowsLocalSessionsPipe? listener = null;
             listener = new WindowsLocalSessionsPipe(async (request, token) =>
-                await Dispatcher.UIThread.InvokeAsync(() => ApplyLocalControl(listener, target, request, token),
-                    DispatcherPriority.Normal, token));
+                await (await Dispatcher.UIThread.InvokeAsync(() => ApplyLocalControlAsync(listener, target, request, token),
+                    DispatcherPriority.Normal, token)));
             _localControl = listener;
+            _paneTextScope = allowText ? Guid.NewGuid().ToString("N") : null;
             LocalControlButton.Content = "Disable local controls";
+            LocalControlTextAccess.IsChecked = allowText;
+            LocalControlTextAccess.IsEnabled = false;
             LocalControlEndpoint.Text = listener.Endpoint;
             LocalControlEndpoint.IsVisible = true;
         }
@@ -47,24 +58,31 @@ public partial class WorkbenchView
     {
         var previous = _localControl;
         _localControl = null;
+        _paneTextScope = null;
+        _observedTerminalDraftVersion = null;
         if (OperatingSystem.IsWindows()) previous?.Dispose();
         LocalControlButton.Content = "Enable local controls";
         LocalControlEndpoint.Text = null;
         LocalControlEndpoint.IsVisible = false;
         LocalControlError.IsVisible = false;
+        LocalControlTextAccess.IsChecked = false;
+        LocalControlTextAccess.IsEnabled = _selectedId is not null;
     }
 
-    private LocalSessionsResponse ApplyLocalControl(WindowsLocalSessionsPipe? listener, string target,
+    private bool IsLocalControlActive(WindowsLocalSessionsPipe? listener, string target, CancellationToken token) =>
+        !token.IsCancellationRequested && listener is not null && ReferenceEquals(_localControl, listener) &&
+        _selectedId == target && IsEffectivelyVisible;
+
+    private async Task<LocalSessionsResponse> ApplyLocalControlAsync(WindowsLocalSessionsPipe? listener, string target,
         LocalSessionsRequest request, CancellationToken token)
     {
-        if (token.IsCancellationRequested || listener is null || !ReferenceEquals(_localControl, listener) ||
-            _selectedId != target || !IsEffectivelyVisible)
+        if (!IsLocalControlActive(listener, target, token))
             return new("SESSION_REVOKED");
         switch (request)
         {
-            case { Operation: "read", Session: null, Pane: null }:
+            case { Operation: "read", Session: null, Pane: null, Revision: null, Text: null }:
                 return new("OBSERVED", ReadLocalControlState(target));
-            case { Operation: "show" }:
+            case { Operation: "show", Revision: null, Text: null }:
                 if (request.Session != target) return new("SESSION_MISMATCH");
                 if (request.Pane is not ("ledger" or "split" or "webui" or "terminal"))
                     return new("INVALID_PANE");
@@ -76,9 +94,57 @@ public partial class WorkbenchView
                     PairedPaneView.SelectedIndex = request.Pane switch { "webui" => 1, "terminal" => 2, _ => 0 };
                 }
                 return new("APPLIED", ReadLocalControlState(target));
+            case { Operation: "terminal/read" or "terminal/stage" or "webui/read" or "webui/stage", Pane: null }:
+                if (request.Session != target) return new("SESSION_MISMATCH");
+                if (_paneTextScope is not { } scope) return new("TEXT_ACCESS_REQUIRED");
+                var stage = request.Operation.EndsWith("/stage", StringComparison.Ordinal);
+                var webUi = request.Operation.StartsWith("webui/", StringComparison.Ordinal);
+                if (stage
+                    ? !Guid.TryParse(request.Revision, out _) || !LocalSessionsControl.IsDraftText(request.Text, webUi)
+                    : request.Text is not null || request.Revision is not null)
+                    return new("INVALID_DRAFT_REQUEST");
+                if (!webUi) return ApplyTerminalText(target, request, stage);
+                if (RequestPairedWebUiText is not { } access) return new("WEBUI_UNAVAILABLE");
+                var session = await _authority.InspectAsync(target, token);
+                if (!IsLocalControlActive(listener, target, token) || session is null || session.IsArchived)
+                    return new("SESSION_REVOKED");
+                var text = stage ? request.Text!.ReplaceLineEndings("\n") : null;
+                var result = await access(session.ConversationUrl, scope, request.Revision, text, token);
+                if (!IsLocalControlActive(listener, target, token))
+                    return new(stage ? "DRAFT_STATE_UNKNOWN" : "SESSION_REVOKED");
+                return new(result.Status, result.WebUi is null ? null : ReadLocalControlState(target), result.WebUi);
             default:
                 return new("OPERATION_REFUSED");
         }
+    }
+
+    private LocalSessionsResponse ApplyTerminalText(string session, LocalSessionsRequest request, bool stage)
+    {
+        if (_drafts.SelectedId != session) return new("SESSION_REVOKED");
+        var local = ReadTerminalText(session);
+        if (!stage) return new("OBSERVED", ReadLocalControlState(session), Terminal: local);
+        if (request.Revision != local.Draft.Revision) return new("STALE_DRAFT");
+        if (!local.Draft.CanStage || !_drafts.TryStageEmptyTerminalDraft(session, request.Text!))
+            return new("DRAFT_OCCUPIED");
+        RefreshDraftFields();
+        return new("STAGED", ReadLocalControlState(session), Terminal: ReadTerminalText(session));
+    }
+
+    private LocalTerminalText ReadTerminalText(string session)
+    {
+        var draft = _drafts.ReadSelected().TerminalInput;
+        if (_observedTerminalDraftVersion != _drafts.TerminalDraftVersion)
+        {
+            _observedTerminalDraftVersion = _drafts.TerminalDraftVersion;
+            _terminalDraftRevision = Guid.NewGuid().ToString("N");
+        }
+        var content = new LocalPaneText(draft[..Math.Min(draft.Length, LocalSessionsControl.DraftLimit)],
+            draft.Length > LocalSessionsControl.DraftLimit);
+        var output = _terminalCommandSession == session ? _terminalHost.LastOutput : null;
+        var tail = output is null ? null : new LocalPaneText(
+            output[Math.Max(output.Length - LocalSessionsControl.OutputLimit, 0)..],
+            output.Length > LocalSessionsControl.OutputLimit);
+        return new(new(_terminalDraftRevision, content, draft.Length == 0 && !_drafts.HasPendingReview), tail);
     }
 
     private LocalSessionsState ReadLocalControlState(string session)
@@ -95,6 +161,7 @@ public partial class WorkbenchView
         var ownsCommand = _terminalCommandSession == session;
         var phase = ownsCommand ? terminal.Phase.ToString() : _terminalHost.IsRunning ? "Unbound" : "Ready";
         return new(session, pane, web.Ready, web.Visible, TerminalCommandInput.IsEffectivelyVisible,
-            phase, ownsCommand ? terminal.ExitCode : null);
+            phase, ownsCommand ? terminal.ExitCode : null, _paneTextScope is not null,
+            ownsCommand ? _terminalCommandId : null);
     }
 }

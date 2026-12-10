@@ -6,12 +6,23 @@ using System.Text.Json.Serialization;
 
 namespace SupraChat.Core;
 
-public sealed record LocalSessionsRequest(string Operation, string? Session = null, string? Pane = null);
+public sealed record LocalSessionsRequest(string Operation, string? Session = null, string? Pane = null,
+    string? Revision = null, string? Text = null);
 
 public sealed record LocalSessionsState(string Session, string Pane, bool WebUiReady, bool WebUiVisible,
-    bool TerminalVisible, string TerminalPhase, int? TerminalExitCode);
+    bool TerminalVisible, string TerminalPhase, int? TerminalExitCode, bool TextAccess = false,
+    string? TerminalCommandId = null);
 
-public sealed record LocalSessionsResponse(string Status, LocalSessionsState? State = null)
+public sealed record LocalPaneText(string Text, bool Truncated);
+
+public sealed record LocalPaneDraft(string Revision, LocalPaneText Content, bool CanStage);
+
+public sealed record LocalWebUiText(LocalPaneDraft? Draft, LocalPaneText? LatestVisibleReply);
+
+public sealed record LocalTerminalText(LocalPaneDraft Draft, LocalPaneText? LastOutput);
+
+public sealed record LocalSessionsResponse(string Status, LocalSessionsState? State = null,
+    LocalWebUiText? WebUi = null, LocalTerminalText? Terminal = null)
 {
     public string Schema => "suprachat-local-sessions-control/v1";
 }
@@ -19,12 +30,16 @@ public sealed record LocalSessionsResponse(string Status, LocalSessionsState? St
 public static class LocalSessionsControl
 {
     internal const string Prefix = "suprachat-sessions-";
-    private const int FrameLimit = 4096;
+    public const int DraftLimit = 4096;
+    internal const int OutputLimit = 8192;
+    private const int FrameLimit = 128 * 1024;
+    private const int RequestFrameLimit = 32 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         AllowDuplicateProperties = false,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         MaxDepth = 8
     };
 
@@ -53,12 +68,18 @@ public static class LocalSessionsControl
         }
     }
 
+    internal static bool IsDraftText(string? text, bool multiline) =>
+        text is { Length: > 0 and <= DraftLimit } && !string.IsNullOrWhiteSpace(text) &&
+        text.All(character => !char.IsControl(character) ||
+            multiline && character is '\r' or '\n' or '\t');
+
     internal static async Task<T> ReadAsync<T>(Stream stream, CancellationToken token)
     {
         var header = new byte[sizeof(int)];
         await stream.ReadExactlyAsync(header, token).ConfigureAwait(false);
         var length = BinaryPrimitives.ReadInt32LittleEndian(header);
-        if (length is < 1 or > FrameLimit) throw new InvalidDataException("CONTROL_FRAME_REFUSED");
+        var maximum = typeof(T) == typeof(LocalSessionsRequest) ? RequestFrameLimit : FrameLimit;
+        if (length < 1 || length > maximum) throw new InvalidDataException("CONTROL_FRAME_REFUSED");
         var body = new byte[length];
         await stream.ReadExactlyAsync(body, token).ConfigureAwait(false);
         return JsonSerializer.Deserialize<T>(body, JsonOptions) ?? throw new JsonException();

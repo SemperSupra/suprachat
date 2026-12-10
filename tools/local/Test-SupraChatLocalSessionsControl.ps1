@@ -135,11 +135,20 @@ try {
         throw 'INITIAL_PROJECTION_MISMATCH'
     }
     $receipt.checks += 'disabled_by_default','explicit_enable','cli_live_session'
+    $session = $first.state.session
+    Invoke-Cli @('sessions-local-terminal-read','--endpoint',$endpoint,'--session',$session) 'TEXT_ACCESS_REQUIRED'
+    Invoke-DesktopControl 'Sessions.LocalControl'
+    $consent = Wait-DesktopControl 'Sessions.LocalControl.TextAccess' -Enabled
+    $consent.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Invoke-DesktopControl 'Sessions.LocalControl'
+    $endpoint = Read-ControlEndpoint
+    $read = @('sessions-local-read', '--endpoint', $endpoint)
+    if (!(Invoke-Cli $read).state.text_access) { throw 'TEXT_CONSENT_NOT_PROJECTED' }
+    $receipt.checks += 'pane_text_requires_separate_opt_in'
 
     $receipt.phase = 'cli-terminal'
     $show = @('sessions-local-show', '--endpoint', $endpoint, '--session')
     Invoke-Cli ($show + @([guid]::NewGuid().ToString('N'), '--pane', 'webui')) 'SESSION_MISMATCH'
-    $session = $first.state.session
     $terminal = Invoke-Cli ($show + @($session, '--pane', 'terminal'))
     $null = Wait-DesktopControl 'Terminal.CommandInput'
     if ($terminal.status -ne 'APPLIED' -or $terminal.state.pane -ne 'terminal' -or
@@ -163,16 +172,38 @@ try {
     if (!$web.state.web_ui_ready -or !$web.state.web_ui_visible -or $web.state.terminal_visible) {
         throw 'NATIVE_WEBUI_PROJECTION_MISMATCH'
     }
+    Invoke-Cli @('sessions-local-webui-read','--endpoint',$endpoint,'--session',$session) 'CONVERSATION_BINDING_REQUIRED'
     $null = Invoke-Cli ($show + @($session, '--pane', 'split'))
     $input = Wait-DesktopControl 'Terminal.CommandInput'
     $split = Invoke-Cli $read
     if ($split.state.pane -ne 'split' -or !$split.state.web_ui_visible -or !$split.state.terminal_visible) {
         throw 'SPLIT_PROJECTION_MISMATCH'
     }
-    $receipt.checks += 'rpc_webui_visible','native_webview_attached','both_panes_visible'
+    $receipt.checks += 'rpc_webui_visible','native_webview_attached','webui_requires_bound_conversation','both_panes_visible'
 
     $receipt.phase = 'terminal-observation'
-    $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Write-Output LOCAL_CONTROL_FIXTURE')
+    $textRead = @('sessions-local-terminal-read','--endpoint',$endpoint,'--session',$session)
+    $before = Invoke-Cli $textRead
+    if (!$before.terminal.draft.can_stage -or $before.state.terminal_phase -ne 'Ready' -or $before.terminal.last_output) {
+        throw 'TERMINAL_DRAFT_PRECONDITION_FAILED'
+    }
+    $command = 'Write-Output LOCAL_CONTROL_FIXTURE'
+    $stage = @{jsonrpc='2.0'; id=8; method='sessions/local/terminal/stage'; params=@{
+        endpoint=$endpoint; session=$session; revision=$before.terminal.draft.revision; text=$command
+    }}
+    $staged = Invoke-Agent $stage
+    if ($staged.result.status -ne 'STAGED' -or $staged.result.terminal.draft.content.text -ne $command -or
+        $staged.result.state.terminal_phase -ne 'Ready' -or $staged.result.terminal.last_output) {
+        throw 'TERMINAL_DRAFT_STAGING_MISMATCH'
+    }
+    $replay = Invoke-Agent $stage
+    if ($replay.error.data.type -ne 'STALE_DRAFT') { throw 'TERMINAL_DRAFT_REPLAY_NOT_REFUSED' }
+    $receipt.checks += 'rpc_terminal_stages_without_running','stale_draft_refused'
+    Invoke-DesktopControl 'Terminal.PasteDraft'
+    $input = Wait-DesktopControl 'Terminal.CommandInput'
+    if ($input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne $command) {
+        throw 'TERMINAL_DRAFT_NOT_VISIBLE_AFTER_PASTE'
+    }
     Invoke-DesktopControl 'Terminal.Run'
     $deadline.Restart()
     do {
@@ -180,10 +211,16 @@ try {
         if ($status.state.terminal_phase -eq 'Exited') { break }
         Start-Sleep -Milliseconds 150
     } while ($deadline.Elapsed.TotalSeconds -lt 20)
-    if ($status.state.terminal_phase -ne 'Exited' -or $status.state.terminal_exit_code -ne 0) {
+    if ($status.state.terminal_phase -ne 'Exited' -or $status.state.terminal_exit_code -ne 0 -or
+        $status.state.terminal_command_id -notmatch '^[a-f0-9]{32}$') {
         throw 'REMOTE_TERMINAL_EXIT_UNVERIFIED'
     }
-    $receipt.checks += 'human_terminal_exit_observed_by_cli'
+    $output = Invoke-Cli $textRead
+    if ($output.state.terminal_command_id -ne $status.state.terminal_command_id -or
+        $output.terminal.last_output.text.Trim() -ne 'LOCAL_CONTROL_FIXTURE') {
+        throw 'TERMINAL_OUTPUT_MISMATCH'
+    }
+    $receipt.checks += 'human_terminal_exit_observed_by_cli','terminal_output_available_to_client'
 
     $receipt.phase = 'revocation'
     Invoke-DesktopControl 'Sessions.LocalControl'

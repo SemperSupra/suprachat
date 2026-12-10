@@ -1,0 +1,64 @@
+using Microsoft.Web.WebView2.Core;
+using SupraChat.Core;
+
+namespace SupraChat.WebViewProbe;
+
+internal static class WebUiDraftChecks
+{
+    internal static async Task<object> RunAsync(CoreWebView2 core, Uri page, Uri alternatePage)
+    {
+        var uri = page.AbsoluteUri;
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var scope = Guid.NewGuid().ToString("N");
+        core.Navigate(uri);
+        await PairedAttemptChecks.WaitAsync(() => core.Source == uri && core.DocumentTitle == "composer-ready");
+        await core.ExecuteScriptAsync("""
+            window.fixtureEffects = {inputs: 0, submits: 0};
+            document.querySelector('#prompt-textarea').addEventListener('input', () => fixtureEffects.inputs++);
+            document.querySelector('form').addEventListener('submit', event => {
+                event.preventDefault();
+                fixtureEffects.submits++;
+            });
+            """).WaitAsync(lifetime.Token);
+
+        Task<WindowsWebUiDraft.Result> Request(string? revision = null, string? draft = null, string? grant = null) =>
+            WindowsWebUiDraft.RequestAsync(core, uri, grant ?? scope, revision, draft, lifetime.Token);
+
+        var initial = await Request();
+        Require(initial is { Status: "OBSERVED", WebUi: { Draft: { CanStage: true, Content.Text: "" },
+            LatestVisibleReply.Text: "Latest visible reply" } }, "initial-draft-and-latest-visible-reply");
+        var revision = initial.WebUi!.Draft!.Revision;
+        await core.ExecuteScriptAsync("""
+            const editor = document.querySelector('#prompt-textarea');
+            editor.textContent = 'Human input';
+            editor.dispatchEvent(new InputEvent('input'));
+            editor.textContent = '';
+            editor.dispatchEvent(new InputEvent('input'));
+            """).WaitAsync(lifetime.Token);
+        Require((await Request(revision, "Agent proposal")).Status == "STALE_DRAFT", "human-edit-invalidated-revision");
+
+        var current = (await Request()).WebUi!.Draft!;
+        Require((await Request(current.Revision, "Agent proposal", "another-scope")).Status == "STALE_DRAFT",
+            "other-grant-invalidated-revision");
+        current = (await Request()).WebUi!.Draft!;
+        const string text = "Agent proposal: <literal> & 'quoted'";
+        var staged = await Request(current.Revision, text);
+        Require(staged is { Status: "STAGED", WebUi.Draft: { CanStage: false } } &&
+            staged.WebUi.Draft.Content.Text == text, "draft-staged-as-text");
+        Require((await Request(current.Revision, "Replay")).Status == "STALE_DRAFT", "replay-refused");
+        Require((await Request(staged.WebUi!.Draft!.Revision, "Replacement")).Status is "DRAFT_OCCUPIED" or "DRAFT_IN_USE",
+            "existing-draft-preserved");
+        Require(await core.ExecuteScriptAsync("fixtureEffects.inputs >= 3 && fixtureEffects.submits === 0")
+            .WaitAsync(lifetime.Token) == "true", "input-observed-without-submission");
+        core.Navigate(alternatePage.AbsoluteUri);
+        await PairedAttemptChecks.WaitAsync(() => core.Source == alternatePage.AbsoluteUri);
+        Require((await Request()).Status == "CONVERSATION_CHANGED", "foreign-document-refused");
+        return new { latest_visible_reply = true, intervening_edit_refused = true, existing_draft_preserved = true,
+            foreign_document_refused = true, staged_without_send = true };
+    }
+
+    private static void Require(bool condition, string check)
+    {
+        if (!condition) throw new ProbeApp.ProbeAssertionException(check);
+    }
+}

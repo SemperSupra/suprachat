@@ -54,6 +54,9 @@
                 Click="LocalControl_Click"
                 AutomationProperties.AutomationId="Sessions.LocalControl"
                 AutomationProperties.HelpText="Allow programs in this Windows sign-in to inspect the paired panes and change which pane is shown." />
+        <CheckBox x:Name="LocalControlTextAccess" Content="Allow pane text access" IsVisible="False" IsEnabled="False"
+                  AutomationProperties.AutomationId="Sessions.LocalControl.TextAccess"
+                  AutomationProperties.HelpText="Allow local clients to read the bound WebUI and terminal text and stage unsent drafts. Select before enabling local controls." />
         <TextBox x:Name="LocalControlEndpoint" IsReadOnly="True" IsVisible="False" Width="305"
                  AutomationProperties.AutomationId="Sessions.LocalControl.Endpoint"
                  AutomationProperties.Name="Local Sessions control endpoint" />
