@@ -22,18 +22,8 @@ public partial class WorkbenchView : UserControl
     private readonly IWorkbenchSessionAuthority _authority;
     private readonly LedgerLocalDrafts _drafts;
     private readonly SessionTerminalHost _terminalHost = new();
-    private readonly ColumnDefinitions _pairedChatColumns =
-    [
-        new ColumnDefinition(new GridLength(1, GridUnitType.Star)) { MinWidth = 240 },
-        new ColumnDefinition(GridLength.Auto),
-        new ColumnDefinition(new GridLength(1, GridUnitType.Star)) { MinWidth = 240 }
-    ];
-    private readonly RowDefinitions _pairedChatRows =
-    [
-        new RowDefinition(new GridLength(1, GridUnitType.Star)) { MinHeight = 120 },
-        new RowDefinition(GridLength.Auto),
-        new RowDefinition(new GridLength(1, GridUnitType.Star)) { MinHeight = 190 }
-    ];
+    private (GridLength Chat, GridLength Terminal) _pairedColumnWidths = (GridLength.Star, GridLength.Star);
+    private (GridLength Chat, GridLength Terminal) _pairedRowHeights = (GridLength.Star, GridLength.Star);
     private string? _w2ReviewId;
     private bool _refreshing;
     private bool _recordFieldsWide;
@@ -101,6 +91,16 @@ public partial class WorkbenchView : UserControl
             : _chatTerminalLayout.Stacked);
         var layout = (paired, stacked);
         if (layout == _chatTerminalLayout) return;
+
+        var columns = SplitPaneGrid.ColumnDefinitions;
+        var rows = SplitPaneGrid.RowDefinitions;
+        if (_chatTerminalLayout.Paired)
+        {
+            if (_chatTerminalLayout.Stacked)
+                _pairedRowHeights = (rows[0].Height, rows[2].Height);
+            else
+                _pairedColumnWidths = (columns[0].Width, columns[2].Width);
+        }
         _chatTerminalLayout = layout;
 
         SessionLedgerPane.IsVisible = !paired;
@@ -109,10 +109,19 @@ public partial class WorkbenchView : UserControl
         FocusPairedChat.IsVisible = paired;
         SessionTerminalPane.Margin = paired ? default : new(8, 0, 0, 0);
 
-        // GridSplitter writes to these definitions. Keep its proportions when the layout changes.
-        SplitPaneGrid.ColumnDefinitions = stacked ? new ColumnDefinitions("*")
-            : paired ? _pairedChatColumns : new ColumnDefinitions("*,0,*");
-        SplitPaneGrid.RowDefinitions = stacked ? _pairedChatRows : new RowDefinitions("*");
+        // Keep the grid's definitions attached. Changing their unit types invalidates
+        // Avalonia's cell caches and preserves each orientation's splitter weights.
+        var zero = new GridLength(0);
+        var sideBySide = paired && !stacked;
+        columns[0].Width = sideBySide ? _pairedColumnWidths.Chat : GridLength.Star;
+        columns[1].Width = sideBySide ? GridLength.Auto : zero;
+        columns[2].Width = stacked ? zero : sideBySide ? _pairedColumnWidths.Terminal : GridLength.Star;
+        columns[0].MinWidth = columns[2].MinWidth = sideBySide ? 240 : 0;
+        rows[0].Height = stacked ? _pairedRowHeights.Chat : GridLength.Star;
+        rows[1].Height = stacked ? GridLength.Auto : zero;
+        rows[2].Height = stacked ? _pairedRowHeights.Terminal : zero;
+        rows[0].MinHeight = stacked ? 120 : 0;
+        rows[2].MinHeight = stacked ? 190 : 0;
         Grid.SetColumn(ChatTerminalDivider, stacked ? 0 : 1);
         Grid.SetRow(ChatTerminalDivider, stacked ? 1 : 0);
         Grid.SetColumn(SessionTerminalPane, stacked ? 0 : 2);
