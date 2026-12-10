@@ -92,14 +92,25 @@ internal static class WebUiDraftChecks
 
         await core.ExecuteScriptAsync("""
             document.querySelector('dialog').remove();
-            document.querySelector('#mobile-composer-prompt').id = 'synthetic-new-composer';
+            const editor = document.querySelector('#mobile-composer-prompt');
+            editor.id = 'synthetic-new-composer';
+            Object.assign(fixtureEffects, {
+                beforeDriftFocus: document.activeElement,
+                beforeDriftInputs: fixtureEffects.inputs,
+                beforeDriftText: editor.textContent
+            });
             """).WaitAsync(lifetime.Token);
         var drift = await Diagnose();
         Require(drift is { Status: "OBSERVED", WebUi: null, Diagnostic:
             { Composer: "missing", DesktopCandidates: 0, CompactCandidates: 0, OtherEditableTextboxes: 1 } } &&
             (await Request()).Status == "COMPOSER_UNAVAILABLE", "unknown-composer-reports-redacted-drift");
-        Require(await core.ExecuteScriptAsync(
-            "document.querySelector('#synthetic-new-composer').textContent.includes('Agent proposal') && fixtureEffects.submits === 0")
+        Require((await Request(compactStaged.WebUi!.Draft!.Revision, "Replacement")).Status == "COMPOSER_UNAVAILABLE",
+            "unknown-composer-stage-refused");
+        Require(await core.ExecuteScriptAsync("""
+            document.querySelector('#synthetic-new-composer').textContent === fixtureEffects.beforeDriftText &&
+                document.activeElement === fixtureEffects.beforeDriftFocus &&
+                fixtureEffects.inputs === fixtureEffects.beforeDriftInputs && fixtureEffects.submits === 0
+            """)
             .WaitAsync(lifetime.Token) == "true", "drift-left-draft-and-send-untouched");
         core.Navigate(alternatePage.AbsoluteUri);
         await PairedAttemptChecks.WaitAsync(() => core.Source == alternatePage.AbsoluteUri);

@@ -170,7 +170,7 @@ $reported = $null
 for ($sample = 0; $sample -lt $Samples; $sample++) {
     if ($sample -gt 0) { Start-Sleep -Seconds $IntervalSeconds }
     $raw = & $Dotnet $dll sessions-local-webui-diagnose --endpoint $Endpoint --session $Session
-    $result = $raw | ConvertFrom-Json
+    $result = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
     if (!$result.ok) {
         if ($result.error.code -cne 'WEBUI_NOT_VISIBLE') { throw 'The bound Sessions diagnostic is unavailable.' }
         $previous = $null
