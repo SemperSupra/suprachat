@@ -19,6 +19,8 @@ namespace SupraChat;
 
 public partial class WorkbenchView : UserControl
 {
+    private enum PaneLayout { Ledger, SideBySide, Stacked, ChatOnly, TerminalOnly }
+
     private readonly IWorkbenchSessionAuthority _authority;
     private readonly LedgerLocalDrafts _drafts;
     private readonly SessionTerminalHost _terminalHost = new();
@@ -27,7 +29,7 @@ public partial class WorkbenchView : UserControl
     private string? _w2ReviewId;
     private bool _refreshing;
     private bool _recordFieldsWide;
-    private (bool Paired, bool Stacked) _chatTerminalLayout;
+    private PaneLayout _paneLayout;
     private string? _selectedId;
     private int _refreshGeneration;
     private IReadOnlyList<CodeSnippet> _extractedSnippets = Array.Empty<CodeSnippet>();
@@ -52,7 +54,12 @@ public partial class WorkbenchView : UserControl
         _authority = authority ?? throw new ArgumentNullException(nameof(authority));
         _drafts = new LedgerLocalDrafts(_authority);
         InitializeComponent();
-        PairedChatLayout.IsCheckedChanged += (_, _) => UpdateChatTerminalLayout();
+        PairedChatLayout.IsCheckedChanged += (_, _) =>
+        {
+            if (PairedChatLayout.IsChecked != true) PairedPaneView.SelectedIndex = 0;
+            UpdateChatTerminalLayout();
+        };
+        PairedPaneView.SelectionChanged += (_, _) => UpdateChatTerminalLayout();
         SplitPaneGrid.SizeChanged += (_, _) => UpdateChatTerminalLayout();
         W0RecordFields.SizeChanged += (_, _) => UpdateRecordFieldLayout();
         PropertyChanged += (_, change) =>
@@ -73,7 +80,17 @@ public partial class WorkbenchView : UserControl
         _ = RefreshAsync();
     }
 
-    public Control? PairedChatViewport => _chatTerminalLayout.Paired ? SessionChatViewport : null;
+    public Control? PairedChatViewport => _paneLayout is PaneLayout.SideBySide or PaneLayout.Stacked or PaneLayout.ChatOnly
+        ? SessionChatViewport
+        : null;
+
+    internal Control? PairedChatExitFocusTarget => _paneLayout switch
+    {
+        PaneLayout.ChatOnly => PairedPaneView,
+        PaneLayout.SideBySide or PaneLayout.Stacked => TerminalCommandInput,
+        _ => null
+    };
+
     public event EventHandler? PairedChatLayoutChanged;
     public event EventHandler? PairedChatFocusRequested;
 
@@ -91,19 +108,25 @@ public partial class WorkbenchView : UserControl
         const double minimumChatHeight = 48;
         const double defaultTerminalMinimumHeight = 190;
         const double defaultInterfaceFontSize = 14;
-        var paired = PairedChatLayout.IsChecked == true;
         var width = SplitPaneGrid.Bounds.Width;
-        var stacked = paired && (width > 0
-            ? width < sideBySideWidth * Math.Max(1, FontSize / 14)
-            : _chatTerminalLayout.Stacked);
+        var narrow = width > 0
+            ? width < sideBySideWidth * Math.Max(1, FontSize / defaultInterfaceFontSize)
+            : _paneLayout == PaneLayout.Stacked;
+        var layout = PairedPaneView.SelectedItem switch
+        {
+            _ when PairedChatLayout.IsChecked != true => PaneLayout.Ledger,
+            var selection when selection == ChatOnlyChoice => PaneLayout.ChatOnly,
+            var selection when selection == TerminalOnlyChoice => PaneLayout.TerminalOnly,
+            _ => narrow ? PaneLayout.Stacked : PaneLayout.SideBySide
+        };
+        var stacked = layout == PaneLayout.Stacked;
         var height = SplitPaneGrid.Bounds.Height;
         var terminalMinimumHeight = defaultTerminalMinimumHeight + Math.Max(0, FontSize - defaultInterfaceFontSize);
         // In a short stacked window, leave room for the terminal's input and review actions.
         var stackedChatMinimum = height > 0
             ? Math.Clamp(height - dividerSize - terminalMinimumHeight, minimumChatHeight, defaultChatMinimumHeight)
             : defaultChatMinimumHeight;
-        var layout = (paired, stacked);
-        if (layout == _chatTerminalLayout)
+        if (layout == _paneLayout)
         {
             if (stacked)
             {
@@ -115,29 +138,32 @@ public partial class WorkbenchView : UserControl
 
         var columns = SplitPaneGrid.ColumnDefinitions;
         var rows = SplitPaneGrid.RowDefinitions;
-        if (_chatTerminalLayout.Paired)
-        {
-            if (_chatTerminalLayout.Stacked)
-                _pairedRowHeights = (rows[0].Height, rows[2].Height);
-            else
-                _pairedColumnWidths = (columns[0].Width, columns[2].Width);
-        }
-        _chatTerminalLayout = layout;
+        if (_paneLayout == PaneLayout.Stacked)
+            _pairedRowHeights = (rows[0].Height, rows[2].Height);
+        else if (_paneLayout == PaneLayout.SideBySide)
+            _pairedColumnWidths = (columns[0].Width, columns[2].Width);
+        _paneLayout = layout;
 
-        SessionLedgerPane.IsVisible = !paired;
-        SessionChatViewport.IsVisible = paired;
-        ChatTerminalDivider.IsVisible = paired;
-        FocusPairedChat.IsVisible = paired;
-        FocusPairedTerminal.IsVisible = paired;
-        SessionTerminalPane.Margin = paired ? default : new(8, 0, 0, 0);
+        var ledger = layout == PaneLayout.Ledger;
+        var sideBySide = layout == PaneLayout.SideBySide;
+        var chatOnly = layout == PaneLayout.ChatOnly;
+        var terminalOnly = layout == PaneLayout.TerminalOnly;
+        SessionLedgerPane.IsVisible = ledger;
+        SessionChatViewport.IsVisible = PairedChatViewport is not null;
+        SessionTerminalPane.IsVisible = !chatOnly;
+        ChatTerminalDivider.IsVisible = sideBySide || stacked;
+        PairedPaneView.IsVisible = !ledger;
+        FocusPairedChat.IsVisible = SessionChatViewport.IsVisible;
+        FocusPairedTerminal.IsVisible = !ledger && !chatOnly;
+        UpdateChatOnlyStop(_terminalHost.IsRunning);
+        SessionTerminalPane.Margin = ledger ? new(8, 0, 0, 0) : default;
 
         // Keep the grid's definitions attached. Changing their unit types invalidates
         // Avalonia's cell caches and preserves each orientation's splitter weights.
         var zero = new GridLength(0);
-        var sideBySide = paired && !stacked;
         columns[0].Width = sideBySide ? _pairedColumnWidths.Chat : GridLength.Star;
         columns[1].Width = sideBySide ? GridLength.Auto : zero;
-        columns[2].Width = stacked ? zero : sideBySide ? _pairedColumnWidths.Terminal : GridLength.Star;
+        columns[2].Width = sideBySide ? _pairedColumnWidths.Terminal : ledger ? GridLength.Star : zero;
         columns[0].MinWidth = columns[2].MinWidth = sideBySide ? 240 : 0;
         rows[0].Height = stacked ? _pairedRowHeights.Chat : GridLength.Star;
         rows[1].Height = stacked ? GridLength.Auto : zero;
@@ -146,7 +172,7 @@ public partial class WorkbenchView : UserControl
         rows[2].MinHeight = stacked ? terminalMinimumHeight : 0;
         Grid.SetColumn(ChatTerminalDivider, stacked ? 0 : 1);
         Grid.SetRow(ChatTerminalDivider, stacked ? 1 : 0);
-        Grid.SetColumn(SessionTerminalPane, stacked ? 0 : 2);
+        Grid.SetColumn(SessionTerminalPane, stacked || terminalOnly ? 0 : 2);
         Grid.SetRow(SessionTerminalPane, stacked ? 2 : 0);
         ChatTerminalDivider.Width = stacked ? double.NaN : dividerSize;
         ChatTerminalDivider.Height = stacked ? dividerSize : double.NaN;
@@ -200,8 +226,17 @@ public partial class WorkbenchView : UserControl
         {
             TerminalRunButton.IsEnabled = !isRunning;
             TerminalStopButton.IsEnabled = isRunning;
+            UpdateChatOnlyStop(isRunning);
             TerminalStatusText.Text = isRunning ? "Running..." : "Shell Ready";
         });
+    }
+
+    private void UpdateChatOnlyStop(bool isRunning)
+    {
+        var showStop = _paneLayout == PaneLayout.ChatOnly && isRunning;
+        if (!showStop && ChatOnlyStop.IsFocused && _paneLayout == PaneLayout.ChatOnly)
+            PairedPaneView.Focus();
+        ChatOnlyStop.IsVisible = showStop;
     }
 
     // A remote owner may reply asynchronously. Never block the Avalonia UI thread
@@ -783,7 +818,7 @@ public partial class WorkbenchView : UserControl
 
     private void RevealTerminalTransferReview()
     {
-        if (!_chatTerminalLayout.Paired) return;
+        if (_paneLayout == PaneLayout.Ledger) return;
         PairedChatLayout.IsChecked = false;
         Dispatcher.UIThread.Post(() =>
         {
