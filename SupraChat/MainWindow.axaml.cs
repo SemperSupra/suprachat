@@ -53,6 +53,13 @@ public partial class MainWindow : Window
         {
             if (ReferenceEquals(e.Source, RootTabs)) UpdateChatViewport();
         };
+        SessionsWorkbench.PairedChatLayoutChanged += (_, _) => UpdateChatViewport();
+        SessionsWorkbench.PairedChatFocusRequested += (_, _) =>
+        {
+            if (!ReferenceEquals(RootTabs.SelectedItem, SessionsTab)) return;
+            _focusChatWhenVisible = true;
+            UpdateChatViewport();
+        };
         LayoutUpdated += (_, _) => UpdateChatViewport();
         if (OperatingSystem.IsWindows())
             _nativeMetadataOwnerLifetime = NativeReviewOwnerLifetime.Attach(this, () => _nativeMetadataWindow as NativeMetadataReviewWindow);
@@ -87,12 +94,15 @@ public partial class MainWindow : Window
         _ = InitializeAgentLabAsync();
     }
 
-    // The slot belongs to the selected tab; the native browser does not.
-    // Hide the native child on tab changes without removing its visual parent.
+    // Both ChatGPT and the paired Sessions layout can present the same native child.
+    // Its visual parent stays attached when either viewport changes or is hidden.
     // LayoutUpdated also handles resize, scaling, and template layout changes.
     private void UpdateChatViewport()
     {
-        if (RootTabs.SelectedIndex != 0)
+        var viewport = RootTabs.SelectedIndex == 0
+            ? ChatViewportSlot
+            : ReferenceEquals(RootTabs.SelectedItem, SessionsTab) ? SessionsWorkbench.PairedChatViewport : null;
+        if (viewport is null)
         {
             _focusChatWhenVisible = false;
             ChatView.IsVisible = false;
@@ -100,8 +110,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        var position = ChatViewportSlot.TranslatePoint(new Point(0, 0), ChatViewportLayer);
-        var bounds = ChatViewportSlot.Bounds;
+        var position = viewport.TranslatePoint(new Point(0, 0), ChatViewportLayer);
+        var bounds = viewport.Bounds;
         if (position is not { } origin || bounds.Width <= 0 || bounds.Height <= 0 ||
             !double.IsFinite(origin.X) || !double.IsFinite(origin.Y))
         {

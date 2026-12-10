@@ -705,7 +705,7 @@
                AutomationProperties.AutomationId="Tab.Sessions"
                AutomationProperties.AcceleratorKey="Command+4 / Control+4"
                AutomationProperties.HelpText="Session workbench for human, automation, and agent coordination.">
-        <local:WorkbenchView />
+        <local:WorkbenchView x:Name="SessionsWorkbench" />
       </TabItem>
     </TabControl>
     <!-- Keep the browser attached to the top-level visual tree independently of tab content. -->

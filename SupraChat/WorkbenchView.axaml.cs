@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
@@ -21,9 +22,22 @@ public partial class WorkbenchView : UserControl
     private readonly IWorkbenchSessionAuthority _authority;
     private readonly LedgerLocalDrafts _drafts;
     private readonly SessionTerminalHost _terminalHost = new();
+    private readonly ColumnDefinitions _pairedChatColumns =
+    [
+        new ColumnDefinition(new GridLength(1, GridUnitType.Star)) { MinWidth = 240 },
+        new ColumnDefinition(GridLength.Auto),
+        new ColumnDefinition(new GridLength(1, GridUnitType.Star)) { MinWidth = 240 }
+    ];
+    private readonly RowDefinitions _pairedChatRows =
+    [
+        new RowDefinition(new GridLength(1, GridUnitType.Star)) { MinHeight = 120 },
+        new RowDefinition(GridLength.Auto),
+        new RowDefinition(new GridLength(1, GridUnitType.Star)) { MinHeight = 190 }
+    ];
     private string? _w2ReviewId;
     private bool _refreshing;
     private bool _recordFieldsWide;
+    private (bool Paired, bool Stacked) _chatTerminalLayout;
     private string? _selectedId;
     private int _refreshGeneration;
     private IReadOnlyList<CodeSnippet> _extractedSnippets = Array.Empty<CodeSnippet>();
@@ -48,10 +62,14 @@ public partial class WorkbenchView : UserControl
         _authority = authority ?? throw new ArgumentNullException(nameof(authority));
         _drafts = new LedgerLocalDrafts(_authority);
         InitializeComponent();
+        PairedChatLayout.IsCheckedChanged += (_, _) => UpdateChatTerminalLayout();
+        SplitPaneGrid.SizeChanged += (_, _) => UpdateChatTerminalLayout();
         W0RecordFields.SizeChanged += (_, _) => UpdateRecordFieldLayout();
         PropertyChanged += (_, change) =>
         {
-            if (change.Property == FontSizeProperty) UpdateRecordFieldLayout();
+            if (change.Property != FontSizeProperty) return;
+            UpdateRecordFieldLayout();
+            UpdateChatTerminalLayout();
         };
         foreach (var target in new Control[] { W0NewTitle, W0Conversation, W0Workspace,
                      W0CreateAction, W0RenameAction, W0CloseAction, W0RestoreAction })
@@ -63,6 +81,50 @@ public partial class WorkbenchView : UserControl
         _terminalHost.StateChanged += OnTerminalStateChanged;
 
         _ = RefreshAsync();
+    }
+
+    public Control? PairedChatViewport => _chatTerminalLayout.Paired ? SessionChatViewport : null;
+    public event EventHandler? PairedChatLayoutChanged;
+    public event EventHandler? PairedChatFocusRequested;
+
+    private void FocusPairedChat_Click(object? sender, RoutedEventArgs e) =>
+        PairedChatFocusRequested?.Invoke(this, EventArgs.Empty);
+
+    private void UpdateChatTerminalLayout()
+    {
+        const double sideBySideWidth = 720;
+        const double dividerSize = 8;
+        var paired = PairedChatLayout.IsChecked == true;
+        var width = SplitPaneGrid.Bounds.Width;
+        var stacked = paired && (width > 0
+            ? width < sideBySideWidth * Math.Max(1, FontSize / 14)
+            : _chatTerminalLayout.Stacked);
+        var layout = (paired, stacked);
+        if (layout == _chatTerminalLayout) return;
+        _chatTerminalLayout = layout;
+
+        SessionLedgerPane.IsVisible = !paired;
+        SessionChatViewport.IsVisible = paired;
+        ChatTerminalDivider.IsVisible = paired;
+        FocusPairedChat.IsVisible = paired;
+        SessionTerminalPane.Margin = paired ? default : new(8, 0, 0, 0);
+
+        // GridSplitter writes to these definitions. Keep its proportions when the layout changes.
+        SplitPaneGrid.ColumnDefinitions = stacked ? new ColumnDefinitions("*")
+            : paired ? _pairedChatColumns : new ColumnDefinitions("*,0,*");
+        SplitPaneGrid.RowDefinitions = stacked ? _pairedChatRows : new RowDefinitions("*");
+        Grid.SetColumn(ChatTerminalDivider, stacked ? 0 : 1);
+        Grid.SetRow(ChatTerminalDivider, stacked ? 1 : 0);
+        Grid.SetColumn(SessionTerminalPane, stacked ? 0 : 2);
+        Grid.SetRow(SessionTerminalPane, stacked ? 2 : 0);
+        ChatTerminalDivider.Width = stacked ? double.NaN : dividerSize;
+        ChatTerminalDivider.Height = stacked ? dividerSize : double.NaN;
+        ChatTerminalDivider.ResizeDirection = stacked ? GridResizeDirection.Rows : GridResizeDirection.Columns;
+        AutomationProperties.SetHelpText(ChatTerminalDivider, stacked
+            ? "Use the up and down arrow keys to resize the panes."
+            : "Use the left and right arrow keys to resize the panes.");
+
+        PairedChatLayoutChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void UpdateRecordFieldLayout()
@@ -639,6 +701,7 @@ public partial class WorkbenchView : UserControl
 
     private void TerminalSendLastOutput_Click(object? sender, RoutedEventArgs e)
     {
+        RevealTerminalTransferReview();
         var last = _terminalHost.LastOutput;
         if (string.IsNullOrWhiteSpace(last))
         {
@@ -660,6 +723,7 @@ public partial class WorkbenchView : UserControl
 
     private void TerminalSendErrorTrace_Click(object? sender, RoutedEventArgs e)
     {
+        RevealTerminalTransferReview();
         var last = _terminalHost.LastOutput;
         if (string.IsNullOrWhiteSpace(last))
         {
@@ -684,5 +748,16 @@ public partial class WorkbenchView : UserControl
 
         W2DraftInput.Text = sb.ToString();
         W2Status.Text = "Extracted error trace and formatted for ChatGPT debugging draft.";
+    }
+
+    private void RevealTerminalTransferReview()
+    {
+        if (!_chatTerminalLayout.Paired) return;
+        PairedChatLayout.IsChecked = false;
+        Dispatcher.UIThread.Post(() =>
+        {
+            W2DraftInput.Focus();
+            W2DraftInput.BringIntoView();
+        }, DispatcherPriority.Loaded);
     }
 }

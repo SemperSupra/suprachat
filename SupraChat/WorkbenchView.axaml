@@ -24,13 +24,21 @@
       <TextBlock TextWrapping="Wrap" FontSize="12"
                  Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                  Text="Pair interactive ChatGPT discussions with an autonomous local CLI terminal. Ephemeral ledger isolation ensures no unconsented execution or credential leak." />
+      <WrapPanel ItemSpacing="8">
+        <ToggleButton x:Name="PairedChatLayout" Content="Chat + Terminal"
+                      AutomationProperties.AutomationId="Sessions.PairedChatLayout"
+                      AutomationProperties.Name="Chat and terminal layout"
+                      AutomationProperties.HelpText="Show the ChatGPT view alongside the session terminal. Turn off to return to the session ledger." />
+        <Button x:Name="FocusPairedChat" Content="Focus ChatGPT" IsVisible="False"
+                Click="FocusPairedChat_Click"
+                AutomationProperties.AutomationId="Sessions.FocusChat" />
+      </WrapPanel>
     </StackPanel>
 
-    <!-- Main Split Pane: Left = Session Ledger & Draft Staging, Right = Paired Terminal Host -->
-    <Grid Grid.Row="1" ColumnDefinitions="1*,1*" x:Name="SplitPaneGrid">
+    <Grid Grid.Row="1" ColumnDefinitions="*,0,*" x:Name="SplitPaneGrid">
       
       <!-- ================= LEFT PANE: SESSIONS & DRAFT STAGING ================= -->
-      <ScrollViewer Grid.Column="0" Margin="0,0,8,0">
+      <ScrollViewer x:Name="SessionLedgerPane" Grid.Column="0" Margin="0,0,8,0">
         <StackPanel Spacing="12">
           
           <!-- Card 1: Session Ledger Manager -->
@@ -272,8 +280,22 @@
         </StackPanel>
       </ScrollViewer>
 
+      <Border x:Name="SessionChatViewport" Grid.Column="0" IsVisible="False"
+              Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+              AutomationProperties.AutomationId="Sessions.ChatViewport"
+              AutomationProperties.Name="ChatGPT pane"
+              AutomationProperties.AccessibilityView="Control" />
+      <GridSplitter x:Name="ChatTerminalDivider" Grid.Column="1" IsVisible="False"
+                    Width="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                    ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                    KeyboardIncrement="24"
+                    Background="{DynamicResource SystemControlBackgroundBaseLowBrush}"
+                    Focusable="True"
+                    AutomationProperties.AutomationId="Sessions.ChatTerminalDivider"
+                    AutomationProperties.Name="Resize ChatGPT and terminal panes" />
+
       <!-- ================= RIGHT PANE: PAIRED TERMINAL HOST ================= -->
-      <Border Grid.Column="1"
+      <Border x:Name="SessionTerminalPane" Grid.Column="2"
               Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
               BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
               BorderThickness="1" CornerRadius="8" Padding="12" Margin="8,0,0,0">
