@@ -246,6 +246,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $out = Join-Path $PWD 'out/${{ matrix.rid }}'
           if ($IsMacOS) {
             $singleFile = @(
@@ -309,6 +310,38 @@ jobs:
             runtime_identifier = '${{ matrix.rid }}'
             built_at_utc = [DateTime]::UtcNow.ToString('O', [Globalization.CultureInfo]::InvariantCulture)
           } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $out 'build-info.json')
+
+      - name: Verify patched self-contained dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rid = '${{ matrix.rid }}'
+          $patch = [version]'10.0.16'
+          $runtime = "runtimepack.Microsoft.NETCore.App.Runtime.$rid"
+          $aspNetRuntime = "runtimepack.Microsoft.AspNetCore.App.Runtime.$rid"
+          foreach ($project in @('SupraChat', 'SupraChat.Automation')) {
+            # The SDK embeds its intermediate publish manifest in macOS single-file bundles.
+            $manifestPath = if ($IsMacOS) {
+              "$project/obj/Release/net10.0/$rid/$project.deps.json"
+            } else {
+              "out/$rid/$project.deps.json"
+            }
+            $deps = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+            $target = $deps.targets[$deps.runtimeTarget.name]
+            $required = @("$runtime/$patch", "Microsoft.Bcl.Cryptography/$patch")
+            if ($project -eq 'SupraChat.Automation') { $required += "$aspNetRuntime/$patch" }
+            foreach ($entry in $required) {
+              if (!$target.Contains($entry)) { throw "Missing patched publish dependency $entry in $project" }
+            }
+            foreach ($entry in $target.Keys) {
+              $package, $version = $entry -split '/', 2
+              if ($package -in @($runtime, $aspNetRuntime, 'Microsoft.Bcl.Cryptography', 'System.Formats.Cbor', 'System.Text.Json') -and
+                  [version]$version -lt $patch) {
+                throw "Unpatched publish dependency $entry in $project"
+              }
+            }
+            Write-Host "$project ($rid) publish manifest verified: $($required -join ', ')"
+          }
 
       - name: Bundle pinned Playwright Chromium runtime
         shell: pwsh
