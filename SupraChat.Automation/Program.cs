@@ -1404,8 +1404,7 @@ internal static class Program
                 try
                 {
                     using var request = JsonDocument.Parse(line);
-                    concurrent = request.RootElement.ValueKind == JsonValueKind.Object && request.RootElement.TryGetProperty("method", out var method) &&
-                        method.ValueKind == JsonValueKind.String && method.GetString() is "responses/create" or "responses/raw";
+                    concurrent = ReadRpcMethod(request.RootElement) is "responses/create" or "responses/raw";
                 }
                 catch (JsonException) { }
                 if (concurrent)
@@ -1434,14 +1433,13 @@ internal static class Program
         {
             using var document = JsonDocument.Parse(line);
             var root = document.RootElement;
-            var id = root.TryGetProperty("id", out var idValue) ? idValue.Clone() : default(JsonElement?);
-            var method = root.TryGetProperty("method", out var methodValue)
-                ? methodValue.GetString()
-                : null;
-            var parameters = root.TryGetProperty("params", out var p) ? p.Clone() : default(JsonElement?);
-
+            var method = ReadRpcMethod(root);
             if (string.IsNullOrWhiteSpace(method))
-                throw new MachineException(2, "INVALID_REQUEST", "JSON-RPC method is required.");
+                throw new MachineException(2, "INVALID_REQUEST",
+                    "Expected a request object with a nonempty string method, a string, number or null id if supplied, and JSON-RPC 2.0 if specified.");
+
+            var id = root.TryGetProperty("id", out var idValue) ? idValue.Clone() : default(JsonElement?);
+            var parameters = root.TryGetProperty("params", out var p) ? p.Clone() : default(JsonElement?);
 
             var result = await DispatchRpcAsync(method, parameters, brokerSession);
             response = new
@@ -1453,7 +1451,14 @@ internal static class Program
         }
         catch (MachineException ex)
         {
-            response = RpcError(line, -32000, ex.Code, ex.Message);
+            var code = ex.Code switch
+            {
+                "INVALID_REQUEST" => -32600,
+                "METHOD_NOT_FOUND" => -32601,
+                "INVALID_PARAMS" => -32602,
+                _ => -32000
+            };
+            response = RpcError(line, code, ex.Code, ex.Message);
         }
         catch (JsonException ex)
         {
@@ -1466,6 +1471,22 @@ internal static class Program
 
         await WriteRpcLineAsync(response);
     }
+
+    private static string? ReadRpcMethod(JsonElement request)
+    {
+        if (request.ValueKind != JsonValueKind.Object ||
+            request.TryGetProperty("jsonrpc", out var version) &&
+            (version.ValueKind != JsonValueKind.String || !version.ValueEquals("2.0")) ||
+            request.TryGetProperty("id", out var id) && !IsRpcId(id))
+            return null;
+        // Continue accepting existing unversioned request lines.
+        return request.TryGetProperty("method", out var method) && method.ValueKind == JsonValueKind.String
+            ? method.GetString()
+            : null;
+    }
+
+    private static bool IsRpcId(JsonElement id) =>
+        id.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.Null;
 
     private static async Task<object> DispatchRpcAsync(string method, JsonElement? parameters, BrokerStdioSession brokerSession)
     {
@@ -2303,10 +2324,11 @@ internal static class Program
         try
         {
             using var doc = JsonDocument.Parse(line);
-            if (doc.RootElement.TryGetProperty("id", out var value))
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("id", out var value) && IsRpcId(value))
                 id = value.Clone();
         }
-        catch
+        catch (JsonException)
         {
         }
 
