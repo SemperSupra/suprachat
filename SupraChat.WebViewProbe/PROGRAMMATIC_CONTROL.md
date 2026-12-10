@@ -37,3 +37,29 @@ second terminal launch. There is a bounded session lifetime and frame size.
 The fixture admits no provider credentials, arbitrary JavaScript or shell
 commands. Signed-in provider control and authenticated owner admission remain
 separate production qualification gates under issue #195.
+
+## Capture the plaintext application protocol
+
+Pass a fresh directory to the external test driver to collect the application
+messages alongside its completion and Stop trials.
+
+```powershell
+./tools/local/Test-SupraChatProgrammaticPairedControl.ps1 `
+    -ReceiptPath ./paired-control.json `
+    -ProtocolCaptureDirectory ./paired-plaintext
+```
+
+`complete.json` and `hold.json` contain the accepted-shape JSON-RPC request
+lines and emitted reply lines, the loopback HTTP action request and reply
+bodies, the Terminal's exact synthetic stdout line, and independent file
+readback. The capture omits HTTP headers and the fixture nonce. The plaintext
+mode uses fixed loopback content and a disposable WebView profile.
+
+Each receipt uses a single monotonic clock for recorder observations. The
+WebUI HTTP response supplies an attempt identifier. The native browser
+witness and the external controller's terminal launch bind to that attempt.
+Independent native stream and event identifiers preserve observed browser,
+launch and process exit order. The test verifies the file effect, stdout,
+natural exit or verified Stop, and refusal of a replay. Recorder order is
+the order the host observed the evidence. It does not resolve intervals
+inside either runtime.

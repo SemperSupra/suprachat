@@ -43,7 +43,7 @@ jobs:
       - name: Drive the paired WebUI and terminal from a separate process
         shell: pwsh
         run: |
-          ./tools/local/Test-SupraChatProgrammaticPairedControl.ps1 -ReceiptPath "$env:RUNNER_TEMP/programmatic-paired-control.json"
+          ./tools/local/Test-SupraChatProgrammaticPairedControl.ps1 -ReceiptPath "$env:RUNNER_TEMP/programmatic-paired-control.json" -ProtocolCaptureDirectory "$env:RUNNER_TEMP/paired-plaintext"
       - name: Preserve sanitized receipt only
         if: always()
         uses: actions/upload-artifact@v4
@@ -52,4 +52,5 @@ jobs:
           path: |
             ${{ runner.temp }}/webview-probe-receipt.json
             ${{ runner.temp }}/programmatic-paired-control.json
+            ${{ runner.temp }}/paired-plaintext/*.json
           if-no-files-found: ignore
