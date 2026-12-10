@@ -36,6 +36,7 @@ internal sealed class FixtureServer : IAsyncDisposable
     public Uri Page(string session, string phase, bool retain = false) => new(Origin, $"{Nonce}/{session}/{phase}/page?private={Sentinel}&retain={(retain ? 1 : 0)}");
     public Uri ManualPage(string session) => new(Origin, $"{Nonce}/{session}/observed/page?manual=1");
     public Uri PairedPage() => new(Origin, $"{Nonce}/a/observed/paired-page");
+    public Uri ComposerPage() => new(Origin, $"{Nonce}/a/observed/composer-page");
     public Guid? AcceptedPairedAttempt => Volatile.Read(ref _pairedActionAccepted) == 1 ? _pairedAttempt : null;
     public int Count(string session, string phase, string route) => _requests.GetValueOrDefault($"{session}/{phase}/{route}");
 
@@ -60,6 +61,20 @@ internal sealed class FixtureServer : IAsyncDisposable
                     context.Response.Headers["Content-Security-Policy"] =
                         "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'";
                     await WriteAsync(context, PairedHtml);
+                    break;
+                case "composer-page" when parts[1] == "a" && parts[2] == "observed":
+                    context.Response.ContentType = "text/html";
+                    context.Response.Headers["Content-Security-Policy"] =
+                        "default-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'";
+                    await WriteAsync(context, """
+                        <!doctype html><title>composer-ready</title>
+                        <article data-message-author-role="assistant">Older reply</article>
+                        <article data-message-author-role="assistant">Latest visible reply</article>
+                        <article data-message-author-role="assistant" hidden>Hidden reply</article>
+                        <article data-message-author-role="user">A newer user message</article>
+                        <form><div id="prompt-textarea" contenteditable="true"
+                          aria-label="Synthetic prompt"><p><br></p></div><button>Send</button></form>
+                        """);
                     break;
                 case "paired-action" when parts[1] == "a" && parts[2] == "observed":
                     if (!HttpMethods.IsPost(context.Request.Method))

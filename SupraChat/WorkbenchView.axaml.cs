@@ -78,6 +78,7 @@ public partial class WorkbenchView : UserControl
         _terminalHost.OutputReceived += OnTerminalOutputReceived;
         _terminalHost.StatusChanged += OnTerminalStatusChanged;
         LocalControlButton.IsVisible = OperatingSystem.IsWindows();
+        LocalControlTextAccess.IsVisible = OperatingSystem.IsWindows();
         DetachedFromVisualTree += (_, _) => EndLocalControl();
 
         _ = RefreshAsync();
@@ -757,6 +758,7 @@ public partial class WorkbenchView : UserControl
 
         TerminalCommandInput.Text = string.Empty;
         _terminalCommandSession = _selectedId;
+        _terminalCommandId = _selectedId is null ? null : Guid.NewGuid().ToString("N");
         try
         {
             var execution = _terminalHost.ExecuteCommandAsync(cmd, TerminalTrace);

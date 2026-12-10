@@ -107,6 +107,10 @@ internal static class Program
                 "sessions-local-read" => WriteSuccess(await ReadLocalSessionsAsync(RequiredOption(args[1..], "--endpoint"))),
                 "sessions-local-show" => WriteSuccess(await LocalSessionsAsync(RequiredOption(args[1..], "--endpoint"),
                     new("show", RequiredOption(args[1..], "--session"), RequiredOption(args[1..], "--pane")))),
+                "sessions-local-webui-read" => WriteSuccess(await LocalPaneCliAsync(args[1..], "webui/read")),
+                "sessions-local-webui-stage" => WriteSuccess(await LocalPaneCliAsync(args[1..], "webui/stage")),
+                "sessions-local-terminal-read" => WriteSuccess(await LocalPaneCliAsync(args[1..], "terminal/read")),
+                "sessions-local-terminal-stage" => WriteSuccess(await LocalPaneCliAsync(args[1..], "terminal/stage")),
                 "session-ledger-host" => await RunSessionLedgerHostAsync(args[1..]),
                 "session-ledger-list" => WriteSuccess(await SessionLedgerClient.RequestAsync(
                     ParseLedgerPort(Option(args[1..], "--port")), "list")),
@@ -215,6 +219,10 @@ internal static class Program
             new { name = "session-export", description = "Export metadata-only session representation in JSON or Markdown.", syntax = "session-export --format <json|markdown> [--output <path>] [--session <id>] [--port <port>]" },
             new { name = "sessions-local-read", description = "Read the opted-in Windows desktop Sessions panes.", syntax = "sessions-local-read --endpoint <name>" },
             new { name = "sessions-local-show", description = "Change the pane shown in the opted-in Windows desktop Sessions window.", syntax = "sessions-local-show --endpoint <name> --session <id> --pane <ledger|split|webui|terminal>" },
+            new { name = "sessions-local-webui-read", description = "Read the bound WebUI draft and latest visible reply.", syntax = "sessions-local-webui-read --endpoint <name> --session <id>" },
+            new { name = "sessions-local-webui-stage", description = "Stage text from stdin in an empty WebUI draft.", syntax = "sessions-local-webui-stage --endpoint <name> --session <id> --revision <id>" },
+            new { name = "sessions-local-terminal-read", description = "Read the session's terminal draft and last captured output.", syntax = "sessions-local-terminal-read --endpoint <name> --session <id>" },
+            new { name = "sessions-local-terminal-stage", description = "Stage a terminal draft from stdin for local review.", syntax = "sessions-local-terminal-stage --endpoint <name> --session <id> --revision <id>" },
             new { name = "session-status", description = "Update parallel session indicator state (idle, running, waiting, error).", syntax = "session-status --session <id> --status <idle|running|waiting|error> [--port <port>]" },
             new { name = "session-close", description = "Archive and close an active session, isolating draft buffers.", syntax = "session-close --session <id> [--port <port>]" },
             new { name = "session-restore", description = "Restore an archived session back to the active list.", syntax = "session-restore --session <id> [--port <port>]" },
@@ -246,6 +254,10 @@ internal static class Program
             "session/ledger/read",
             "sessions/local/read",
             "sessions/local/show",
+            "sessions/local/webui/read",
+            "sessions/local/webui/stage",
+            "sessions/local/terminal/read",
+            "sessions/local/terminal/stage",
             "session/ledger/list",
             "session/ledger/open",
             "session/ledger/change",
@@ -1481,6 +1493,10 @@ internal static class Program
             "session/ledger/read" => SharedSessionLedger.DescribeContract(),
             "sessions/local/read" => await ReadLocalSessionsAsync(RequiredProperty(RequireObject(parameters), "endpoint")),
             "sessions/local/show" => await ShowLocalSessionsAsync(RequireObject(parameters)),
+            "sessions/local/webui/read" => await LocalPaneRpcAsync(RequireObject(parameters), "webui/read"),
+            "sessions/local/webui/stage" => await LocalPaneRpcAsync(RequireObject(parameters), "webui/stage"),
+            "sessions/local/terminal/read" => await LocalPaneRpcAsync(RequireObject(parameters), "terminal/read"),
+            "sessions/local/terminal/stage" => await LocalPaneRpcAsync(RequireObject(parameters), "terminal/stage"),
             "session/ledger/list" => await RpcLedgerAsync(parameters, "list"),
             "session/ledger/open" => await RpcLedgerAsync(parameters, "open"),
             "session/ledger/change" => await RpcLedgerAsync(parameters, "change"),
@@ -2442,6 +2458,42 @@ internal static class Program
     private static Task<LocalSessionsResponse> ShowLocalSessionsAsync(JsonElement parameters) =>
         LocalSessionsAsync(RequiredProperty(parameters, "endpoint"),
             new("show", RequiredProperty(parameters, "session"), RequiredProperty(parameters, "pane")));
+
+    private static async Task<LocalSessionsResponse> LocalPaneCliAsync(string[] args, string operation)
+    {
+        var endpoint = RequiredOption(args, "--endpoint");
+        var session = RequiredOption(args, "--session");
+        if (!operation.EndsWith("/stage", StringComparison.Ordinal))
+            return await LocalSessionsAsync(endpoint, new(operation, session));
+        var revision = RequiredOption(args, "--revision");
+        if (!Console.IsInputRedirected)
+            throw new MachineException(2, "DRAFT_STDIN_REQUIRED", "Supply the draft through redirected stdin.");
+        // One extra CR/LF pair allows a terminal command piped as a single line.
+        var buffer = new char[LocalSessionsControl.DraftLimit + 3];
+        var length = 0;
+        while (length < buffer.Length)
+        {
+            var read = await Console.In.ReadAsync(buffer.AsMemory(length));
+            if (read == 0) break;
+            length += read;
+        }
+        var text = new string(buffer, 0, length);
+        if (operation == "terminal/stage")
+            text = text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2] :
+                text.EndsWith('\n') ? text[..^1] : text;
+        if (text.Length > LocalSessionsControl.DraftLimit)
+            throw new MachineException(2, "INVALID_DRAFT_REQUEST", "Draft exceeds the local text limit.");
+        return await LocalSessionsAsync(endpoint, new(operation, session, Revision: revision, Text: text));
+    }
+
+    private static Task<LocalSessionsResponse> LocalPaneRpcAsync(JsonElement parameters, string operation)
+    {
+        var stage = operation.EndsWith("/stage", StringComparison.Ordinal);
+        return LocalSessionsAsync(RequiredProperty(parameters, "endpoint"),
+            new(operation, RequiredProperty(parameters, "session"),
+                Revision: stage ? RequiredProperty(parameters, "revision") : null,
+                Text: stage ? RequiredProperty(parameters, "text") : null));
+    }
 
     private static async Task<LocalSessionsResponse> LocalSessionsAsync(string endpoint, LocalSessionsRequest request)
     {
