@@ -175,6 +175,12 @@ internal sealed class ProbeApp : Application
                     "terminal-private-fixture-marker", StringComparison.Ordinal), "terminal-content-absent");
             }
 
+            phase = "attempt-bound-browser-and-terminal";
+            if (views[0].TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle pairedHandle)
+                throw new InvalidOperationException("Paired fixture handle unavailable.");
+            var pairedAttempt = await PairedAttemptChecks.RunAsync(CoreWebView2.CreateFromComICoreWebView2(pairedHandle.CoreWebView2),
+                server, observers[0], sharedTrace, traceSessions[0], traceSessions[1]);
+
             phase = "detach-with-behavior-preserved";
             foreach (var adapter in sharedAdapters) await adapter.DisposeAsync();
             var typedEventsAtDetach = sharedAdapters.Select(a => a.ObservedEvents).ToArray();
@@ -265,6 +271,7 @@ internal sealed class ProbeApp : Application
                 fixture_behavior_preserved = true,
                 progressive_stream_acknowledged = true,
                 shared_trace_schema = "suprachat-trace/v1",
+                attempt_bound_trace = pairedAttempt,
                 paired_local_trace = new
                 {
                     browser_loopback_and_terminal_observed = true,
@@ -335,7 +342,7 @@ internal sealed class ProbeApp : Application
         if (!condition) throw new ProbeAssertionException(check);
     }
 
-    private sealed class ProbeAssertionException(string check) : Exception
+    internal sealed class ProbeAssertionException(string check) : Exception
     {
         public string Check { get; } = check;
     }

@@ -15,6 +15,8 @@ internal sealed class FixtureServer : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly ConcurrentDictionary<string, int> _requests = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _firstChunkAcks = new();
+    private readonly Guid _pairedAttempt = Guid.NewGuid();
+    private int _pairedActionAccepted;
     public Uri Origin { get; }
     public string Nonce { get; } = Guid.NewGuid().ToString("N");
     public Uri? ForeignRedirectTarget { get; set; }
@@ -33,6 +35,8 @@ internal sealed class FixtureServer : IAsyncDisposable
 
     public Uri Page(string session, string phase, bool retain = false) => new(Origin, $"{Nonce}/{session}/{phase}/page?private={Sentinel}&retain={(retain ? 1 : 0)}");
     public Uri ManualPage(string session) => new(Origin, $"{Nonce}/{session}/observed/page?manual=1");
+    public Uri PairedPage() => new(Origin, $"{Nonce}/a/observed/paired-page");
+    public Guid? AcceptedPairedAttempt => Volatile.Read(ref _pairedActionAccepted) == 1 ? _pairedAttempt : null;
     public int Count(string session, string phase, string route) => _requests.GetValueOrDefault($"{session}/{phase}/{route}");
 
     private async Task ServeAsync(HttpContext context)
@@ -51,6 +55,23 @@ internal sealed class FixtureServer : IAsyncDisposable
             context.Response.Headers["Cache-Control"] = "no-store";
             switch (route)
             {
+                case "paired-page" when parts[1] == "a" && parts[2] == "observed":
+                    context.Response.ContentType = "text/html";
+                    context.Response.Headers["Content-Security-Policy"] =
+                        "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'";
+                    await WriteAsync(context, PairedHtml);
+                    break;
+                case "paired-action" when parts[1] == "a" && parts[2] == "observed":
+                    if (!HttpMethods.IsPost(context.Request.Method))
+                        context.Response.StatusCode = 405;
+                    else if (Interlocked.CompareExchange(ref _pairedActionAccepted, 1, 0) != 0)
+                        context.Response.StatusCode = 409;
+                    else
+                    {
+                        context.Response.ContentType = "text/plain";
+                        await WriteAsync(context, _pairedAttempt.ToString("N"));
+                    }
+                    break;
                 case "redirect-page":
                     context.Response.ContentType = "text/html";
                     context.Response.Headers["Content-Security-Policy"] =
@@ -114,6 +135,22 @@ internal sealed class FixtureServer : IAsyncDisposable
 
     private Task WriteAsync(HttpContext context, string text) =>
         context.Response.Body.WriteAsync(Encoding.UTF8.GetBytes(text), context.RequestAborted).AsTask();
+
+    private const string PairedHtml = """
+        <!doctype html><title>paired-ready</title>
+        <button id="paired-action" type="button">Record fixture action</button>
+        <output id="paired-result" aria-live="polite"></output>
+        <script>
+        document.querySelector('#paired-action').addEventListener('click', async () => {
+          try {
+            const response = await fetch('paired-action', {method:'POST'});
+            const result = await response.text();
+            document.querySelector('#paired-result').textContent = response.ok ? result : '';
+            document.title = response.ok ? 'paired-accepted' : 'paired-refused';
+          } catch { document.title = 'fixture-failed'; }
+        });
+        </script>
+        """;
 
     private const string PageHtml = """
         <!doctype html><html><head><title>SupraChat synthetic WebView probe</title></head>
