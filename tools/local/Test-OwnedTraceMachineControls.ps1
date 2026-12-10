@@ -65,3 +65,35 @@ if ($LASTEXITCODE -ne 0 -or $framingResults.Count -ne 4 -or
     throw 'Rejected raw body consumed or blocked persistent control input.'
 }
 'Persistent control input survives whitespace raw-body rejection PASS.'
+
+$rpcErrorCases = @(
+    @{ Frame = '{"invalid"'; Code = -32700; Type = 'PARSE_ERROR'; Id = $null },
+    @{ Frame = '[]'; Code = -32600; Type = 'INVALID_REQUEST'; Id = $null },
+    @{ Frame = '{"jsonrpc":"2.0","id":"number-method","method":1}'; Code = -32600; Type = 'INVALID_REQUEST'; Id = 'number-method' },
+    @{ Frame = '{"jsonrpc":"2.0","id":"missing-method"}'; Code = -32600; Type = 'INVALID_REQUEST'; Id = 'missing-method' },
+    @{ Frame = '{"jsonrpc":"1.0","id":"bad-version","method":"capabilities/read"}'; Code = -32600; Type = 'INVALID_REQUEST'; Id = 'bad-version' },
+    @{ Frame = '{"jsonrpc":"2.0","id":{"invalid":true},"method":"capabilities/read"}'; Code = -32600; Type = 'INVALID_REQUEST'; Id = $null },
+    @{ Frame = '{"jsonrpc":"2.0","id":"unknown","method":"test/no-such-method"}'; Code = -32601; Type = 'METHOD_NOT_FOUND'; Id = 'unknown' },
+    @{ Frame = '{"jsonrpc":"2.0","id":"bad-params","method":"session/ledger/list","params":[]}'; Code = -32602; Type = 'INVALID_PARAMS'; Id = 'bad-params' }
+)
+$rpcFrames = @($rpcErrorCases | ForEach-Object { $_.Frame })
+$rpcFrames += '{"jsonrpc":"2.0","id":9,"method":"capabilities/read"}'
+$rpcFrames += '{"id":"legacy","method":"session/ledger/read"}'
+$rpcReplies = @($rpcFrames | & $DotNet $traceCli stdio | ForEach-Object { $_ | ConvertFrom-Json })
+if ($LASTEXITCODE -ne 0 -or $rpcReplies.Count -ne $rpcFrames.Count) {
+    throw 'Agent stdio error response framing failed.'
+}
+for ($index = 0; $index -lt $rpcErrorCases.Count; $index++) {
+    $expected = $rpcErrorCases[$index]
+    $reply = $rpcReplies[$index]
+    if ($reply.jsonrpc -ne '2.0' -or $reply.id -cne $expected.Id -or
+        $reply.error.code -ne $expected.Code -or $reply.error.data.type -cne $expected.Type -or
+        $reply.PSObject.Properties.Name -contains 'result') {
+        throw "Agent stdio error classification failed for frame $index."
+    }
+}
+if ($rpcReplies[-2].id -ne 9 -or $rpcReplies[-2].result.schema -ne 'suprachat-machine/v1' -or
+    $rpcReplies[-1].id -cne 'legacy' -or $rpcReplies[-1].result.schema -ne 'suprachat-shared-session-ledger/v1') {
+    throw 'Valid read-only agent requests failed after malformed input.'
+}
+'Agent stdio error codes, request IDs, and read-only recovery PASS.'
