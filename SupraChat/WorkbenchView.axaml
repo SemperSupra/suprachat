@@ -47,6 +47,9 @@
                 Click="TerminalStop_Click"
                 AutomationProperties.AutomationId="Sessions.PaneView.StopTerminal"
                 AutomationProperties.HelpText="Stop the running session terminal command." />
+        <TextBlock x:Name="ChatOnlyTerminalStatus" IsVisible="False" VerticalAlignment="Center"
+                   AutomationProperties.AutomationId="Sessions.PaneView.TerminalStatus"
+                   AutomationProperties.LiveSetting="Polite" />
       </WrapPanel>
     </StackPanel>
 

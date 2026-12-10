@@ -156,7 +156,7 @@ public partial class WorkbenchView : UserControl
         PairedPaneView.IsVisible = !ledger;
         FocusPairedChat.IsVisible = SessionChatViewport.IsVisible;
         FocusPairedTerminal.IsVisible = !ledger && !chatOnly;
-        UpdateChatOnlyStop(_terminalHost.Status);
+        UpdateChatOnlyTerminalControls(_terminalHost.Status);
         SessionTerminalPane.Margin = ledger ? new(8, 0, 0, 0) : default;
 
         // Keep the grid's definitions attached. Changing their unit types invalidates
@@ -242,10 +242,13 @@ public partial class WorkbenchView : UserControl
         TerminalStatusText.Text = label;
         AutomationProperties.SetHelpText(TerminalStatusText, detail);
         ToolTip.SetTip(TerminalStatusText, detail.Length == 0 ? null : detail);
-        UpdateChatOnlyStop(status);
+        ChatOnlyTerminalStatus.Text = label;
+        AutomationProperties.SetHelpText(ChatOnlyTerminalStatus, detail);
+        ToolTip.SetTip(ChatOnlyTerminalStatus, detail.Length == 0 ? null : detail);
+        UpdateChatOnlyTerminalControls(status);
     }
 
-    private void UpdateChatOnlyStop(SessionTerminalHost.TerminalStatus status)
+    private void UpdateChatOnlyTerminalControls(SessionTerminalHost.TerminalStatus status)
     {
         var showStop = _paneLayout == PaneLayout.ChatOnly && status.Phase is
             SessionTerminalHost.TerminalPhase.Running or SessionTerminalHost.TerminalPhase.StopRequested or
@@ -254,6 +257,8 @@ public partial class WorkbenchView : UserControl
             PairedPaneView.Focus();
         ChatOnlyStop.IsVisible = showStop;
         ChatOnlyStop.IsEnabled = status.CanStop;
+        ChatOnlyTerminalStatus.IsVisible = _paneLayout == PaneLayout.ChatOnly &&
+            status.Phase != SessionTerminalHost.TerminalPhase.Ready;
     }
 
     // A remote owner may reply asynchronously. Never block the Avalonia UI thread
