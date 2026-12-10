@@ -77,6 +77,8 @@ public partial class WorkbenchView : UserControl
 
         _terminalHost.OutputReceived += OnTerminalOutputReceived;
         _terminalHost.StatusChanged += OnTerminalStatusChanged;
+        LocalControlButton.IsVisible = OperatingSystem.IsWindows();
+        DetachedFromVisualTree += (_, _) => EndLocalControl();
 
         _ = RefreshAsync();
     }
@@ -275,6 +277,7 @@ public partial class WorkbenchView : UserControl
         {
             if (generation == _refreshGeneration)
             {
+                SelectLocalSession(null);
                 W0Sessions.ItemsSource = null;
                 W0Output.Text = string.Empty;
                 W0Status.Text = "OWNER_UNAVAILABLE: session view cannot connect; no local fallback.";
@@ -285,13 +288,14 @@ public partial class WorkbenchView : UserControl
         if (generation != _refreshGeneration) return;
         if (receipt.Snapshot is null)
         {
+            SelectLocalSession(null);
             W0Sessions.ItemsSource = null;
             W0Output.Text = string.Empty;
             W0Status.Text = "Session view refused: " + receipt.Status;
             W0CollisionBorder.IsVisible = false;
             return;
         }
-        _selectedId = receipt.Snapshot.ActiveSessionId;
+        SelectLocalSession(receipt.Snapshot.ActiveSessionId);
         if (_drafts.SelectedId != _selectedId)
         {
             try
@@ -351,7 +355,7 @@ public partial class WorkbenchView : UserControl
     private async void W0Sessions_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_refreshing || W0Sessions.SelectedItem is not WorkbenchSession item) return;
-        _selectedId = item.Id;
+        SelectLocalSession(item.Id);
         W2ClearReview();
         W0Output.Text = string.Empty;
         await RefreshAsync("Selected a local session");
@@ -379,7 +383,7 @@ public partial class WorkbenchView : UserControl
                 title!, W0Conversation.Text, W0Workspace.Text);
             if (outcome.Applied && outcome.Session is not null)
             {
-                _selectedId = outcome.Session.Id;
+                SelectLocalSession(outcome.Session.Id);
                 W2ClearReview();
                 W0Output.Text = string.Empty;
                 await RefreshAsync("Local metadata created; no browser or terminal started");
@@ -457,7 +461,7 @@ public partial class WorkbenchView : UserControl
             return;
         }
 
-        _selectedId = null;
+        SelectLocalSession(null);
         W2ClearReview();
         W0Output.Text = string.Empty;
         RefreshDraftFields();
@@ -485,7 +489,7 @@ public partial class WorkbenchView : UserControl
                 existing.Id, existing.Version);
             if (outcome.Applied && outcome.Session is not null)
             {
-                _selectedId = outcome.Session.Id;
+                SelectLocalSession(outcome.Session.Id);
                 await RefreshAsync("Session restored to active list");
             }
             else
@@ -752,6 +756,7 @@ public partial class WorkbenchView : UserControl
         if (string.IsNullOrWhiteSpace(cmd) || _terminalHost.IsRunning) return;
 
         TerminalCommandInput.Text = string.Empty;
+        _terminalCommandSession = _selectedId;
         try
         {
             var execution = _terminalHost.ExecuteCommandAsync(cmd, TerminalTrace);

@@ -50,6 +50,15 @@
         <TextBlock x:Name="ChatOnlyTerminalStatus" IsVisible="False" VerticalAlignment="Center"
                    AutomationProperties.AutomationId="Sessions.PaneView.TerminalStatus"
                    AutomationProperties.LiveSetting="Polite" />
+        <Button x:Name="LocalControlButton" Content="Enable local controls" IsVisible="False" IsEnabled="False"
+                Click="LocalControl_Click"
+                AutomationProperties.AutomationId="Sessions.LocalControl"
+                AutomationProperties.HelpText="Allow programs in this Windows sign-in to inspect the paired panes and change which pane is shown." />
+        <TextBox x:Name="LocalControlEndpoint" IsReadOnly="True" IsVisible="False" Width="305"
+                 AutomationProperties.AutomationId="Sessions.LocalControl.Endpoint"
+                 AutomationProperties.Name="Local Sessions control endpoint" />
+        <TextBlock x:Name="LocalControlError" IsVisible="False" VerticalAlignment="Center"
+                   AutomationProperties.LiveSetting="Polite" />
       </WrapPanel>
     </StackPanel>
 

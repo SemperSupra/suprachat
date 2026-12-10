@@ -1,0 +1,38 @@
+name: Qualify Windows desktop Sessions control
+on:
+  pull_request:
+    paths:
+      - 'SupraChat/Core/LocalSessionsControl.cs'
+      - 'SupraChat/WindowsLocalSessionsPipe.cs'
+      - 'SupraChat/WorkbenchLocalControl.cs'
+      - 'SupraChat/WorkbenchView.axaml*'
+      - 'SupraChat/MainWindow.axaml*'
+      - 'SupraChat.Automation/Program.cs'
+      - 'tools/local/Test-SupraChatLocalSessionsControl.ps1'
+      - '.github/workflows/qualify-local-sessions-control.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build SupraChat.Automation/SupraChat.Automation.csproj -c Release
+      - name: Verify the native desktop, machine CLI and agent JSON-RPC
+        shell: pwsh
+        run: ./tools/local/Test-SupraChatLocalSessionsControl.ps1 -ReceiptPath "$env:RUNNER_TEMP/local-sessions-control.json"
+      - name: Retain the metadata receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-sessions-control
+          path: ${{ runner.temp }}/local-sessions-control.json
+          if-no-files-found: ignore
