@@ -124,6 +124,7 @@ public sealed class SessionTerminalHost : IDisposable
             var psi = new ProcessStartInfo(shell, args)
             {
                 WorkingDirectory = resolvedDir,
+                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -169,6 +170,9 @@ public sealed class SessionTerminalHost : IDisposable
         {
             run.Process.BeginOutputReadLine();
             run.Process.BeginErrorReadLine();
+            // This runner has no interactive input channel. Inheriting stdin can
+            // make a shell wait on or consume the owning application's protocol.
+            run.Process.StandardInput.Close();
             // With both asynchronous readers started, this waits for the exact
             // process to exit and for both redirected streams to reach EOF.
             await run.Process.WaitForExitAsync().ConfigureAwait(false);

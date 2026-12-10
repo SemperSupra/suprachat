@@ -6,6 +6,7 @@ on:
       - 'SupraChat/Core/WindowsWebViewTraceAdapter.cs'
       - 'SupraChat/Core/LocalTraceController.cs'
       - 'SupraChat/Core/TrafficTrace.cs'
+      - 'SupraChat/Core/SessionTerminalHost.cs'
       - 'SupraChat/Core/MetadataCaptureConsent.cs'
       - 'SupraChat/Core/NativeMetadata*.cs'
       - 'SupraChat/Core/NativeCaptureDiagnostics.cs'
@@ -17,6 +18,7 @@ on:
       - 'SupraChat/ReviewOperationFence.cs'
       - 'SupraChat/MainWindow.axaml*'
       - 'tools/local/Test-SupraChatWebViewProbe.ps1'
+      - 'tools/local/Test-SupraChatProgrammaticPairedControl.ps1'
       - '.github/workflows/qualify-webview-probe.yml'
   workflow_dispatch:
 permissions:
@@ -36,10 +38,16 @@ jobs:
         shell: pwsh
         run: |
           ./tools/local/Test-SupraChatWebViewProbe.ps1 -ReceiptPath "$env:RUNNER_TEMP/webview-probe-receipt.json"
+      - name: Drive the paired WebUI and terminal from a separate process
+        shell: pwsh
+        run: |
+          ./tools/local/Test-SupraChatProgrammaticPairedControl.ps1 -ReceiptPath "$env:RUNNER_TEMP/programmatic-paired-control.json"
       - name: Preserve sanitized receipt only
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: synthetic-webview-probe-receipt
-          path: ${{ runner.temp }}/webview-probe-receipt.json
+          path: |
+            ${{ runner.temp }}/webview-probe-receipt.json
+            ${{ runner.temp }}/programmatic-paired-control.json
           if-no-files-found: ignore
