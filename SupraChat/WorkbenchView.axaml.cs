@@ -22,6 +22,7 @@ public partial class WorkbenchView : UserControl
     private readonly IWorkbenchSessionAuthority _authority;
     private readonly LedgerLocalDrafts _drafts;
     private readonly SessionTerminalHost _terminalHost = new();
+    internal OwnedTransportTrace? TerminalTrace { get; set; }
     private (GridLength Chat, GridLength Terminal) _pairedColumnWidths = (GridLength.Star, GridLength.Star);
     private (GridLength Chat, GridLength Terminal) _pairedRowHeights = (GridLength.Star, GridLength.Star);
     private string? _w2ReviewId;
@@ -688,7 +689,7 @@ public partial class WorkbenchView : UserControl
         TerminalCommandInput.Text = string.Empty;
         try
         {
-            var execution = _terminalHost.ExecuteCommandAsync(cmd);
+            var execution = _terminalHost.ExecuteCommandAsync(cmd, TerminalTrace);
             UpdateTerminalStatus();
             await execution;
         }

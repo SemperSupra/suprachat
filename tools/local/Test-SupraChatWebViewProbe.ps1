@@ -61,13 +61,20 @@ try {
         !$probeReceipt.details.native_review_ui.close_during_enable -or !$probeReceipt.details.native_review_ui.close_during_prepare -or
         !$probeReceipt.details.native_review_ui.owner_waits_for_review_close -or !$probeReceipt.details.native_review_ui.owner_close_default_off -or
         !$probeReceipt.details.native_review_ui.owner_without_review_unblocked -or
-        $probeReceipt.details.consented_native.first_party_live_executed) {
+        $probeReceipt.details.consented_native.first_party_live_executed -or
+        $probeReceipt.details.paired_local_trace.browser_loopback_and_terminal_observed -ne $true -or
+        $probeReceipt.details.paired_local_trace.same_recorder_session_and_run -ne $true -or
+        $probeReceipt.details.paired_local_trace.distinct_operation_ids -ne $true -or
+        $probeReceipt.details.paired_local_trace.foreign_session_isolated -ne $true -or
+        $probeReceipt.details.paired_local_trace.terminal_content_exported -ne $false -or
+        $probeReceipt.details.paired_local_trace.causality_established -ne $false) {
         throw 'Probe receipt scope/qualification contract failed.'
     }
     [ordered]@{
         ok = $true
         qualification_scope = $probeReceipt.qualification_scope
         stream_lifecycle_disagreement = $probeReceipt.stream_lifecycle_disagreement
+        paired_local_trace = $probeReceipt.details.paired_local_trace
         production_admitted = $false
         assembly_sha256 = (Get-FileHash -LiteralPath $probeDll -Algorithm SHA256).Hash.ToLowerInvariant()
     } | ConvertTo-Json

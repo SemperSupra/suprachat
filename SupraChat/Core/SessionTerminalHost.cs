@@ -31,8 +31,10 @@ public sealed class SessionTerminalHost : IDisposable
     internal enum TerminalPhase { Ready, Running, StopRequested, StopUnverified, Stopped, Exited, Failed }
     internal sealed record TerminalStatus(TerminalPhase Phase, int? ExitCode = null, bool CanStop = false);
 
-    private sealed class CommandRun(Process process)
+    private sealed class CommandRun(Process process, OwnedTransportTrace? trace)
     {
+        private readonly string _traceId = trace is null ? string.Empty : Guid.NewGuid().ToString("N");
+
         internal Process Process { get; } = process;
         internal Task? StopAttempt { get; set; }
         internal bool StopFailed { get; set; }
@@ -40,6 +42,10 @@ public sealed class SessionTerminalHost : IDisposable
         internal bool ObservationFailed { get; set; }
         internal bool CleanupScheduled { get; set; }
         internal bool CanStop => !ExitAndOutputObserved && !CleanupScheduled && (StopAttempt is null || StopFailed);
+
+        internal void Observe(TraceEventKind kind, TraceOutcome outcome) =>
+            trace?.Record(TraceSurface.SessionTerminal, TraceAdapter.LocalProcess, TraceDirection.Local,
+                kind, _traceId, outcome: outcome);
     }
 
     internal TerminalStatus Status
@@ -84,7 +90,11 @@ public sealed class SessionTerminalHost : IDisposable
 
     public string WorkingDirectory { get; set; } = Directory.GetCurrentDirectory();
 
-    public async Task<int> ExecuteCommandAsync(string command, CancellationToken externalCt = default)
+    public Task<int> ExecuteCommandAsync(string command, CancellationToken externalCt = default) =>
+        ExecuteCommandAsync(command, trace: null, externalCt: externalCt);
+
+    internal async Task<int> ExecuteCommandAsync(string command, OwnedTransportTrace? trace,
+        CancellationToken externalCt = default)
     {
         if (string.IsNullOrWhiteSpace(command))
             throw new ArgumentException("Command cannot be empty", nameof(command));
@@ -122,23 +132,26 @@ public sealed class SessionTerminalHost : IDisposable
                 StandardErrorEncoding = Encoding.UTF8
             };
 
-            run = new(new Process { StartInfo = psi });
+            run = new(new Process { StartInfo = psi }, trace);
             run.Process.OutputDataReceived += (_, e) => RecordOutput(e.Data, string.Empty);
             run.Process.ErrorDataReceived += (_, e) => RecordOutput(e.Data, "[stderr] ");
             try
             {
                 if (!externalCt.IsCancellationRequested)
                 {
+                    run.Observe(TraceEventKind.Request, TraceOutcome.Requested);
                     if (!run.Process.Start()) throw new InvalidOperationException("The terminal could not start a process.");
                     started = true;
                     _activeRun = run;
                     _status = new(TerminalPhase.Running);
+                    run.Observe(TraceEventKind.Response, TraceOutcome.Observed);
                 }
             }
             catch (Exception ex)
             {
                 AppendToBuffer($"\n[Terminal execution error: {ex.Message}]\n");
                 _status = new(TerminalPhase.Failed);
+                run.Observe(TraceEventKind.Error, TraceOutcome.Observed);
             }
         }
 
@@ -168,6 +181,7 @@ public sealed class SessionTerminalHost : IDisposable
                 AppendToBuffer($"\n[Terminal execution error: {ex.Message}]\n");
                 run.ObservationFailed = true;
                 _status = new(TerminalPhase.StopUnverified);
+                run.Observe(TraceEventKind.CaptureGap, TraceOutcome.Unknown);
             }
             ReleaseFailedObservationOnDispose();
             StatusChanged?.Invoke();
@@ -201,6 +215,7 @@ public sealed class SessionTerminalHost : IDisposable
         lock (_lock)
         {
             _status = new(pendingStop is null ? TerminalPhase.Exited : TerminalPhase.Stopped, exitCode);
+            run.Observe(TraceEventKind.Completed, TraceOutcome.Observed);
             _activeRun = null;
         }
         run.Process.Dispose();
@@ -223,6 +238,7 @@ public sealed class SessionTerminalHost : IDisposable
             run = current;
             if (!run.ObservationFailed) _status = new(TerminalPhase.StopRequested);
             run.StopFailed = false;
+            run.Observe(TraceEventKind.Cancelled, TraceOutcome.Requested);
             stopAttempt = run.StopAttempt = Task.Run(() => SignalStop(run));
         }
         _ = MarkStopUnverifiedAfterGraceAsync(run, stopAttempt);
@@ -237,6 +253,7 @@ public sealed class SessionTerminalHost : IDisposable
             if (_activeRun != run || run.StopAttempt != stopAttempt || _status.Phase != TerminalPhase.StopRequested)
                 return;
             _status = new(TerminalPhase.StopUnverified);
+            run.Observe(TraceEventKind.Cancelled, TraceOutcome.Unknown);
         }
         StatusChanged?.Invoke();
     }
@@ -253,6 +270,8 @@ public sealed class SessionTerminalHost : IDisposable
             {
                 if (_activeRun != run || run.ExitAndOutputObserved) return;
                 run.StopFailed = true;
+                if (_status.Phase != TerminalPhase.StopUnverified)
+                    run.Observe(TraceEventKind.Cancelled, TraceOutcome.Unknown);
                 _status = new(TerminalPhase.StopUnverified);
             }
             StatusChanged?.Invoke();

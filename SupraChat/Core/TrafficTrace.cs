@@ -6,8 +6,8 @@ using System.Text.Json.Serialization;
 
 namespace SupraChat.Core;
 
-public enum TraceSurface { ChatGptWebView, ResponsesSse, ResponsesWebSocket, CodexJsonRpc, Synthetic }
-public enum TraceAdapter { WebView2, Http, WebSocket, Stdio, Fixture }
+public enum TraceSurface { ChatGptWebView, ResponsesSse, ResponsesWebSocket, CodexJsonRpc, Synthetic, SessionTerminal }
+public enum TraceAdapter { WebView2, Http, WebSocket, Stdio, Fixture, LocalProcess }
 public enum TraceOrigin { Unknown, ChatGpt, OpenAiApi, Loopback }
 public enum TraceDirection { Ingress, Egress, Local }
 public enum TraceEventKind { Request, Response, Chunk, Completed, Cancelled, Reconnected, Error, CaptureGap }

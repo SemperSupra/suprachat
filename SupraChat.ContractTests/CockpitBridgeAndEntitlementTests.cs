@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
+using System.Text.Json;
 using SupraChat.Core;
 
 namespace SupraChat.ContractTests;
@@ -198,8 +200,9 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         // 3. SessionTerminalHost Execution & State Checks
         // ====================================================================
         using var terminalHost = new SessionTerminalHost();
+        using var terminalTrace = new LocalTraceController();
         Require(!terminalHost.IsRunning, "Terminal host must be initially idle");
-        var exit = await terminalHost.ExecuteCommandAsync("echo test-cockpit-terminal");
+        var exit = await terminalHost.ExecuteCommandAsync("echo test-cockpit-terminal", terminalTrace.Binding);
         Require(exit == 0, "Echo command exit code must be 0, got " + exit);
         Require(terminalHost.LastOutput.Contains("test-cockpit-terminal"), "LastOutput must contain echoed text");
         Require(terminalHost.LastCommand == "echo test-cockpit-terminal", "LastCommand mismatch");
@@ -208,13 +211,40 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         terminalHost.ClearScrollback();
         Require(string.IsNullOrEmpty(terminalHost.LastOutput), "LastOutput must be empty after ClearScrollback");
 
-        await VerifyStopAfterShellExitAsync(terminalHost);
-        await VerifyTerminalStopAsync(terminalHost);
+        Require(ReadTrace(terminalTrace).Events.Count == 0, "Terminal metadata starts off");
+        terminalTrace.Execute("start");
+        await VerifyStopAfterShellExitAsync(terminalHost, terminalTrace);
+        await VerifyTerminalStopAsync(terminalHost, terminalTrace);
+        var events = ReadTrace(terminalTrace).Events;
+        var runs = events.GroupBy(e => e.StreamId).ToArray();
+        Require(runs.Length == 2 && runs.All(run => run.Key is { Length: 64 }) &&
+            events.All(e => e.ProviderSurface == TraceSurface.SessionTerminal &&
+                e.Adapter == TraceAdapter.LocalProcess && e.Direction == TraceDirection.Local &&
+                e.ObservedOrigin == TraceOrigin.Unknown && e.ByteCount == 0 && e.Status is null),
+            "Terminal trace must use two opaque run IDs and typed local lifecycle fields");
+        var stopSequence = new[]
+        {
+            (TraceEventKind.Request, TraceOutcome.Requested), (TraceEventKind.Response, TraceOutcome.Observed),
+            (TraceEventKind.Cancelled, TraceOutcome.Requested), (TraceEventKind.Completed, TraceOutcome.Observed)
+        };
+        var interrupted = runs[1].Select(e => (e.EventKind, e.Outcome)).ToArray();
+        var lateStopSequence = stopSequence.Take(3).Append((TraceEventKind.Cancelled, TraceOutcome.Unknown)).Append(stopSequence[^1]);
+        Require(interrupted.SequenceEqual(stopSequence) || interrupted.SequenceEqual(lateStopSequence),
+            "A repeated stop must record one request and one observed completion");
+        var export = terminalTrace.Execute("export").GetRawText();
+        Require(!export.Contains("terminal-stop-fixture-ready") && !export.Contains("Write-Output") &&
+            !export.Contains("sleep") && terminalTrace.Binding.RecorderFailures == 0,
+            "Terminal trace must exclude command and output text");
+        Console.WriteLine("TERMINAL_LIFECYCLE_METADATA_PASS capture_off=true separate_attempts=2 exit_and_drain=true command_output_exported=false");
 
         return;
     }
 
-    private static async Task VerifyStopAfterShellExitAsync(SessionTerminalHost terminalHost)
+    private static TracePage ReadTrace(LocalTraceController trace) =>
+        trace.Execute("read").GetProperty("page").Deserialize<TracePage>(TraceNormalizer.JsonOptions) ??
+        throw new InvalidOperationException("Trace page missing");
+
+    private static async Task VerifyStopAfterShellExitAsync(SessionTerminalHost terminalHost, LocalTraceController trace)
     {
         var shellPid = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var stopUnverified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -233,7 +263,7 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
 
         terminalHost.OutputReceived += HoldOutput;
         terminalHost.StatusChanged += ObserveUnverifiedStop;
-        var executing = terminalHost.ExecuteCommandAsync(OperatingSystem.IsWindows() ? "Write-Output $PID" : "echo $$");
+        var executing = terminalHost.ExecuteCommandAsync(OperatingSystem.IsWindows() ? "Write-Output $PID" : "echo $$", trace.Binding);
         try
         {
             var pid = await shellPid.Task.WaitAsync(TimeSpan.FromSeconds(20));
@@ -253,6 +283,11 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
             try { await terminalHost.ExecuteCommandAsync("echo shell-first-replacement-must-refuse"); }
             catch (InvalidOperationException) { refused = true; }
             Require(refused, "Unverified output completion must fence a replacement command");
+            var beforeDrain = ReadTrace(trace).Events;
+            Require(beforeDrain.Count == 4 && beforeDrain[^1] is
+                { EventKind: TraceEventKind.Cancelled, Outcome: TraceOutcome.Unknown } &&
+                beforeDrain.All(e => e.EventKind != TraceEventKind.Completed),
+                "A child exit with pending output must remain unverified in telemetry");
         }
         finally
         {
@@ -263,9 +298,14 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         Require(await executing.WaitAsync(TimeSpan.FromSeconds(20)) == -1 &&
             terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.Stopped && !terminalHost.IsRunning,
             "Late verified output drainage must resolve the stop and release the terminal");
+        var afterDrain = ReadTrace(trace).Events;
+        Require(afterDrain.Count == 5 && afterDrain[^1] is
+            { EventKind: TraceEventKind.Completed, Outcome: TraceOutcome.Observed } &&
+            afterDrain.All(e => e.StreamId == afterDrain[0].StreamId),
+            "Exit and drained output must close only the witnessed attempt");
     }
 
-    private static async Task VerifyTerminalStopAsync(SessionTerminalHost terminalHost)
+    private static async Task VerifyTerminalStopAsync(SessionTerminalHost terminalHost, LocalTraceController trace)
     {
         const string marker = "terminal-stop-fixture-ready";
         var inertWait = OperatingSystem.IsWindows()
@@ -281,7 +321,7 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         }
 
         terminalHost.OutputReceived += HoldOutput;
-        var executing = terminalHost.ExecuteCommandAsync(inertWait);
+        var executing = terminalHost.ExecuteCommandAsync(inertWait, trace.Binding);
         try
         {
             await outputReady.Task.WaitAsync(TimeSpan.FromSeconds(20));

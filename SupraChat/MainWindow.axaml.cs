@@ -47,6 +47,7 @@ public partial class MainWindow : Window
         _responses = new ResponsesClient(_trace.Binding, _trace.Controls);
         _core = new SupraChatCore(responses: _responses);
         InitializeComponent();
+        SessionsWorkbench.TerminalTrace = _trace.Binding;
         ChatView.AttachedToVisualTree += (_, _) =>
             StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, ++_chatWebViewMountEpoch);
         ChatView.DetachedFromVisualTree += (_, _) =>
