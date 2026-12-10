@@ -1825,11 +1825,11 @@ jobs:
                     function Wait-WorkspaceSplitState([scriptblock]$probe, [string]$failure) {
                       $until = (Get-Date).AddSeconds(8)
                       do {
-                        Assert-UiaHostAlive -Process $p -Phase $uiaPhase
+                        Assert-UiaHostAlive -Process $p -Phase SemanticPeers
                         try {
                           $ready = & $probe
                           if ($ready) {
-                            Assert-UiaHostAlive -Process $p -Phase $uiaPhase
+                            Assert-UiaHostAlive -Process $p -Phase SemanticPeers
                             return $ready
                           }
                         }
