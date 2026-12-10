@@ -346,7 +346,7 @@
 
           <!-- Terminal Output Console -->
           <TextBox Grid.Row="1" x:Name="TerminalConsoleOutput" IsReadOnly="True" AcceptsReturn="True"
-                   BorderThickness="1" CornerRadius="4"
+                   MinHeight="0" BorderThickness="1" CornerRadius="4"
                    FontFamily="Consolas, Cascadia Code, monospace" FontSize="12"
                    TextWrapping="Wrap" Margin="0,0,0,8"
                    AutomationProperties.AutomationId="Terminal.ConsoleOutput"

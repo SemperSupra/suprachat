@@ -89,13 +89,15 @@ public partial class WorkbenchView : UserControl
         const double dividerSize = 8;
         const double defaultChatMinimumHeight = 120;
         const double minimumChatHeight = 48;
-        const double terminalMinimumHeight = 190;
+        const double defaultTerminalMinimumHeight = 190;
+        const double defaultInterfaceFontSize = 14;
         var paired = PairedChatLayout.IsChecked == true;
         var width = SplitPaneGrid.Bounds.Width;
         var stacked = paired && (width > 0
             ? width < sideBySideWidth * Math.Max(1, FontSize / 14)
             : _chatTerminalLayout.Stacked);
         var height = SplitPaneGrid.Bounds.Height;
+        var terminalMinimumHeight = defaultTerminalMinimumHeight + Math.Max(0, FontSize - defaultInterfaceFontSize);
         // In a short stacked window, leave room for the terminal's input and review actions.
         var stackedChatMinimum = height > 0
             ? Math.Clamp(height - dividerSize - terminalMinimumHeight, minimumChatHeight, defaultChatMinimumHeight)
@@ -103,7 +105,11 @@ public partial class WorkbenchView : UserControl
         var layout = (paired, stacked);
         if (layout == _chatTerminalLayout)
         {
-            if (stacked) SplitPaneGrid.RowDefinitions[0].MinHeight = stackedChatMinimum;
+            if (stacked)
+            {
+                SplitPaneGrid.RowDefinitions[0].MinHeight = stackedChatMinimum;
+                SplitPaneGrid.RowDefinitions[2].MinHeight = terminalMinimumHeight;
+            }
             return;
         }
 
