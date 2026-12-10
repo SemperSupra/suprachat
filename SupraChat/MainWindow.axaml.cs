@@ -118,7 +118,7 @@ public partial class MainWindow : Window
     }
 
     private async Task<WindowsWebUiDraft.Result> RequestPairedWebUiTextAsync(string? conversationUrl, string scope,
-        string? revision, string? draft, CancellationToken token)
+        string? revision, string? draft, CancellationToken token, bool diagnosticOnly)
     {
         if (!ReferenceEquals(RootTabs.SelectedItem, SessionsTab) || !ChatView.IsVisible ||
             ChatView.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle { CoreWebView2: var handle } ||
@@ -133,7 +133,7 @@ public partial class MainWindow : Window
             var actual = ChatGptControlContract.Inspect(source);
             if (!actual.Recognized || actual.CanonicalUrl != binding.CanonicalUrl)
                 return new("CONVERSATION_CHANGED");
-            return await WindowsWebUiDraft.RequestAsync(core, source, scope, revision, draft, token);
+            return await WindowsWebUiDraft.RequestAsync(core, source, scope, revision, draft, token, diagnosticOnly);
         }
         catch (System.Runtime.InteropServices.COMException)
         {

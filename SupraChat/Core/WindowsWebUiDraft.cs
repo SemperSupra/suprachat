@@ -6,16 +6,16 @@ namespace SupraChat.Core;
 
 internal static class WindowsWebUiDraft
 {
-    internal sealed record Result(string Status, LocalWebUiText? WebUi = null);
+    internal sealed record Result(string Status, LocalWebUiText? WebUi = null, LocalWebUiDiagnostic? Diagnostic = null);
 
     internal static async Task<Result> RequestAsync(CoreWebView2 core, string expectedUri, string scope,
-        string? revision, string? draft, CancellationToken token)
+        string? revision, string? draft, CancellationToken token, bool diagnosticOnly = false)
     {
         token.ThrowIfCancellationRequested();
         if (!string.Equals(core.Source, expectedUri, StringComparison.Ordinal))
             return new("CONVERSATION_CHANGED");
 
-        var arguments = JsonSerializer.Serialize(new { expectedUri, scope, revision, draft,
+        var arguments = JsonSerializer.Serialize(new { expectedUri, scope, revision, draft, diagnosticOnly,
             draftLimit = LocalSessionsControl.DraftLimit, outputLimit = LocalSessionsControl.OutputLimit });
         try
         {
@@ -31,15 +31,38 @@ internal static class WindowsWebUiDraft
     }
 
     private const string Script = """
-        ({expectedUri, scope, revision, draft, draftLimit, outputLimit}) => {
+        ({expectedUri, scope, revision, draft, draftLimit, outputLimit, diagnosticOnly}) => {
             if (window !== window.top || location.href !== expectedUri)
                 return {Status: 'CONVERSATION_CHANGED'};
 
             const visible = element =>
                 element.checkVisibility({visibilityProperty: true, opacityProperty: true});
-            const composers = [...document.querySelectorAll('#prompt-textarea')].filter(visible);
-            if (composers.length !== 1 || !composers[0].isContentEditable ||
-                composers[0].closest('[inert], [aria-disabled="true"]'))
+            const desktop = '#prompt-textarea';
+            const compact = '#mobile-composer-prompt';
+            const known = desktop + ', ' + compact;
+            const findComposers = () => [...document.querySelectorAll(known)].filter(visible);
+            const usable = element => element.isContentEditable &&
+                !element.closest('[inert], [aria-disabled="true"], [aria-readonly="true"]');
+            const modalOpen = () => [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')]
+                .some(visible);
+            const composers = findComposers();
+            const modal = modalOpen();
+            if (diagnosticOnly) {
+                const count = elements => Math.min(elements.length, 20);
+                const others = [...document.querySelectorAll('form [contenteditable], [role="textbox"][contenteditable]')]
+                    .filter(element => !element.matches(known) && visible(element) && usable(element));
+                return {Status: 'OBSERVED', Diagnostic: {
+                    Adapter: 'chatgpt-webui-composer/v1',
+                    Layout: innerWidth < 768 ? 'narrow' : 'wide',
+                    Composer: modal ? 'blocked' : composers.length > 1 ? 'ambiguous' :
+                        composers.length === 0 ? 'missing' : usable(composers[0]) ? 'ready' : 'unavailable',
+                    DesktopCandidates: count(composers.filter(element => element.matches(desktop))),
+                    CompactCandidates: count(composers.filter(element => element.matches(compact))),
+                    OtherEditableTextboxes: count(others),
+                    ModalOpen: modal
+                }};
+            }
+            if (modal || composers.length !== 1 || !usable(composers[0]))
                 return {Status: 'COMPOSER_UNAVAILABLE'};
             const composer = composers[0];
             const draftText = () => composer.textContent.length === 0 ? '' : composer.innerText;
@@ -86,7 +109,9 @@ internal static class WindowsWebUiDraft
             try {
                 composer.focus({preventScroll: true});
                 // Focusing can synchronously replace or populate the editor.
-                if (location.href !== expectedUri || !composer.isConnected ||
+                const current = findComposers();
+                if (location.href !== expectedUri || current.length !== 1 || current[0] !== composer ||
+                    !usable(composer) || modalOpen() ||
                     !composer.contains(document.activeElement) || !empty())
                     return {Status: 'COMPOSER_CHANGED'};
                 selection?.selectAllChildren(composer);
