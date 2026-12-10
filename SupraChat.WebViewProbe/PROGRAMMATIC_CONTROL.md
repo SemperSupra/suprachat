@@ -63,3 +63,37 @@ launch and process exit order. The test verifies the file effect, stdout,
 natural exit or verified Stop, and refusal of a replay. Recorder order is
 the order the host observed the evidence. It does not resolve intervals
 inside either runtime.
+
+## Detect and review composer drift
+
+The Windows Sessions endpoint exposes `sessions/local/webui/diagnose`
+over JSON-RPC, and `sessions-local-webui-diagnose` in the CLI. Use the
+selected session's endpoint and session ID with local controls enabled.
+The WebView stays bound to that session's ChatGPT conversation. The response
+classifies the composer as ready, missing, ambiguous, unavailable, or blocked
+by a modal. It carries candidate counts and the viewport class and works
+with pane text access disabled.
+
+Run the watcher alongside the desktop to sample this capability:
+
+```powershell
+./tools/local/Watch-SupraChatWebUiDrift.ps1 -AutomationDll $automationDll `
+    -Endpoint $endpoint -Session $session -OutputDirectory ./webui-drift
+```
+
+By default the watcher samples every 15 seconds for 120 samples. It writes
+an incident after two matching actionable observations and deduplicates
+the result by structure and adapter hash. A missing composer with no
+other candidate and a visible modal remain health observations only.
+The incident contains no conversation URL, draft, reply, raw DOM, or
+arbitrary selector values.
+
+Add `-SubmitToChatGPT` to ask the locally signed-in Codex CLI, in a fresh
+ephemeral session, to review the incident and the checked-out adapter
+source. It saves a structured diagnosis, candidate diff and regression
+test proposal. The watcher writes proposals as data. A coding worker
+can take the proposal into a draft branch for the normal fixture and
+live-layout review before release. Gemini can review the same incident
+and adapter source as an independent reviewer. The probe's synthetic
+missing-composer receipt can be passed as `-ProbeReceipt` in place of
+the three live endpoint arguments.

@@ -8,7 +8,7 @@ internal static class WebUiDraftChecks
     internal static async Task<object> RunAsync(CoreWebView2 core, Uri page, Uri alternatePage)
     {
         var uri = page.AbsoluteUri;
-        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var scope = Guid.NewGuid().ToString("N");
         core.Navigate(uri);
         await PairedAttemptChecks.WaitAsync(() => core.Source == uri && core.DocumentTitle == "composer-ready");
@@ -23,7 +23,12 @@ internal static class WebUiDraftChecks
 
         Task<WindowsWebUiDraft.Result> Request(string? revision = null, string? draft = null, string? grant = null) =>
             WindowsWebUiDraft.RequestAsync(core, uri, grant ?? scope, revision, draft, lifetime.Token);
+        Task<WindowsWebUiDraft.Result> Diagnose() =>
+            WindowsWebUiDraft.RequestAsync(core, uri, "", null, null, lifetime.Token, diagnosticOnly: true);
 
+        Require(await Diagnose() is { Status: "OBSERVED", WebUi: null,
+            Diagnostic: { Composer: "ready", DesktopCandidates: 1, CompactCandidates: 0 } },
+            "desktop-structural-observation-without-text");
         var initial = await Request();
         Require(initial is { Status: "OBSERVED", WebUi: { Draft: { CanStage: true, Content.Text: "" },
             LatestVisibleReply.Text: "Latest visible reply" } }, "initial-draft-and-latest-visible-reply");
@@ -50,11 +55,58 @@ internal static class WebUiDraftChecks
             "existing-draft-preserved");
         Require(await core.ExecuteScriptAsync("fixtureEffects.inputs >= 3 && fixtureEffects.submits === 0")
             .WaitAsync(lifetime.Token) == "true", "input-observed-without-submission");
+
+        await core.ExecuteScriptAsync("""
+            const editor = document.querySelector('#prompt-textarea');
+            editor.id = 'mobile-composer-prompt';
+            editor.textContent = '';
+            editor.dispatchEvent(new InputEvent('input'));
+            """).WaitAsync(lifetime.Token);
+        Require(await Diagnose() is { WebUi: null,
+            Diagnostic: { Composer: "ready", DesktopCandidates: 0, CompactCandidates: 1 } }, "compact-composer-ready");
+        var compact = (await Request()).WebUi!.Draft!;
+        var compactStaged = await Request(compact.Revision, text);
+        Require(compactStaged is { Status: "STAGED", WebUi: { Draft.Content.Text: text,
+            LatestVisibleReply.Text: "Latest visible reply" } }, "compact-exact-text-and-reply-readback");
+        Require((await Request(compactStaged.WebUi!.Draft!.Revision, "Replacement")).Status is
+            "DRAFT_OCCUPIED" or "DRAFT_IN_USE", "compact-existing-draft-preserved");
+
+        await core.ExecuteScriptAsync("""
+            const duplicate = document.createElement('div');
+            duplicate.id = 'prompt-textarea';
+            duplicate.contentEditable = 'true';
+            duplicate.textContent = 'Other editor';
+            document.querySelector('form').appendChild(duplicate);
+            """).WaitAsync(lifetime.Token);
+        Require(await Diagnose() is { Diagnostic: { Composer: "ambiguous", DesktopCandidates: 1, CompactCandidates: 1 } } &&
+            (await Request()).Status == "COMPOSER_UNAVAILABLE", "ambiguous-composer-refused");
+
+        await core.ExecuteScriptAsync("""
+            document.querySelector('#prompt-textarea').remove();
+            const modal = document.createElement('dialog');
+            document.body.appendChild(modal);
+            modal.showModal();
+            """).WaitAsync(lifetime.Token);
+        Require(await Diagnose() is { Diagnostic: { Composer: "blocked", ModalOpen: true } } &&
+            (await Request()).Status == "COMPOSER_UNAVAILABLE", "modal-classified-without-repair");
+
+        await core.ExecuteScriptAsync("""
+            document.querySelector('dialog').remove();
+            document.querySelector('#mobile-composer-prompt').id = 'synthetic-new-composer';
+            """).WaitAsync(lifetime.Token);
+        var drift = await Diagnose();
+        Require(drift is { Status: "OBSERVED", WebUi: null, Diagnostic:
+            { Composer: "missing", DesktopCandidates: 0, CompactCandidates: 0, OtherEditableTextboxes: 1 } } &&
+            (await Request()).Status == "COMPOSER_UNAVAILABLE", "unknown-composer-reports-redacted-drift");
+        Require(await core.ExecuteScriptAsync(
+            "document.querySelector('#synthetic-new-composer').textContent.includes('Agent proposal') && fixtureEffects.submits === 0")
+            .WaitAsync(lifetime.Token) == "true", "drift-left-draft-and-send-untouched");
         core.Navigate(alternatePage.AbsoluteUri);
         await PairedAttemptChecks.WaitAsync(() => core.Source == alternatePage.AbsoluteUri);
         Require((await Request()).Status == "CONVERSATION_CHANGED", "foreign-document-refused");
         return new { latest_visible_reply = true, intervening_edit_refused = true, existing_draft_preserved = true,
-            foreign_document_refused = true, staged_without_send = true };
+            foreign_document_refused = true, staged_without_send = true, compact_composer_verified = true,
+            ambiguous_and_blocked_refused = true, drift = drift.Diagnostic };
     }
 
     private static void Require(bool condition, string check)
