@@ -346,8 +346,6 @@
 
           <!-- Terminal Output Console -->
           <TextBox Grid.Row="1" x:Name="TerminalConsoleOutput" IsReadOnly="True" AcceptsReturn="True"
-                   Background="#1E1E1E" Foreground="#E0E0E0"
-                   BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                    BorderThickness="1" CornerRadius="4"
                    FontFamily="Consolas, Cascadia Code, monospace" FontSize="12"
                    TextWrapping="Wrap" Margin="0,0,0,8"
@@ -383,10 +381,10 @@
 
           <!-- Draft review actions -->
           <WrapPanel Grid.Row="3" ItemSpacing="6">
-            <Button Content="Review output" Click="TerminalSendLastOutput_Click" FontSize="11"
+            <Button Content="Review output" Click="TerminalSendLastOutput_Click"
                     AutomationProperties.AutomationId="Terminal.SendLastOutput"
                     AutomationProperties.HelpText="Open the session ledger and put the last command output in the local draft editor." />
-            <Button Content="Review errors" Click="TerminalSendErrorTrace_Click" FontSize="11"
+            <Button Content="Review errors" Click="TerminalSendErrorTrace_Click"
                     AutomationProperties.AutomationId="Terminal.SendErrorTrace"
                     AutomationProperties.HelpText="Open the session ledger and put the last command's error trace in the local draft editor." />
           </WrapPanel>
