@@ -24,9 +24,9 @@ Every packaged desktop target must preserve:
 
 Keyboard baseline:
 
-- macOS: `Command+1`, `Command+2`, `Command+3`, `Command+L`;
-- Windows/Linux: `Control+1`, `Control+2`, `Control+3`, `Control+L`;
-- the actions are identical: ChatGPT tab, Agent Lab, Automation & Agents, and focus interview input.
+- On macOS, use `Command+1`, `Command+2`, `Command+3`, `Command+4`, and `Command+L`.
+- On Windows and Linux, use `Control+1`, `Control+2`, `Control+3`, `Control+4`, and `Control+L`.
+- These shortcuts open ChatGPT, Agent Lab, Automation & Agents, and Sessions, and focus the interview input, respectively.
 - standard Tab / Shift+Tab, arrow-key, Enter/Space, text-selection and platform accessibility navigation remain primary.
 
 The Windows `Alt+Space` companion shortcut is additive and must never be the only way to summon the application.

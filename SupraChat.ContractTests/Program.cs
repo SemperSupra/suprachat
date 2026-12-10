@@ -497,6 +497,26 @@ Require(accessibilityDoc.Contains("Accessibility regressions are qualification f
 var mainWindowXamlPath = Path.Combine("SupraChat", "MainWindow.axaml");
 Require(File.Exists(mainWindowXamlPath), "MainWindow accessibility surface missing");
 var mainWindowXaml = File.ReadAllText(mainWindowXamlPath);
+var expectedAccelerators = new (string Key, string ControlId)[]
+{
+    ("1", "Tab.ChatGPT"),
+    ("2", "Tab.AgentLab"),
+    ("3", "Tab.AutomationAgents"),
+    ("4", "Tab.Sessions"),
+    ("L", "AgentLab.Prompt")
+};
+var declaredAccelerators = XDocument.Parse(mainWindowXaml).Descendants()
+    .Where(control => control.Attribute("AutomationProperties.AcceleratorKey") is not null)
+    .Select(control => (
+        ControlId: (string?)control.Attribute("AutomationProperties.AutomationId"),
+        Key: (string?)control.Attribute("AutomationProperties.AcceleratorKey")))
+    .ToArray();
+Require(declaredAccelerators.Length == expectedAccelerators.Length && expectedAccelerators.All(expected =>
+        declaredAccelerators.Contains((expected.ControlId, $"Command+{expected.Key} / Control+{expected.Key}"))),
+    "native shortcuts must identify the five intended controls and advertise each accelerator once");
+Require(accessibilityContract.Human.Shortcuts.SequenceEqual(expectedAccelerators.Select(
+        expected => $"{AccessibilityContract.PrimaryModifierName}+{expected.Key}"), StringComparer.Ordinal),
+    "machine accessibility shortcut metadata must match the native shortcuts for this platform");
 
 var workbenchXamlPath = Path.Combine("SupraChat", "WorkbenchView.axaml");
 Require(File.Exists(workbenchXamlPath), "WorkbenchView accessibility surface missing");
