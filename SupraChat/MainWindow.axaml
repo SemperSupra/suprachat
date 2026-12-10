@@ -6,7 +6,7 @@
     Width="1280"
     Height="900"
     MinWidth="900"
-    MinHeight="650"
+    MinHeight="520"
     Title="SupraChat"
     KeyDown="MainWindow_KeyDown"
     AutomationProperties.AutomationId="SupraChat.MainWindow"

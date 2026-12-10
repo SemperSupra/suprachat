@@ -56,7 +56,7 @@ public partial class MainWindow : Window
         {
             if (e.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle adapter) return;
             _chatFocusHandoff?.Dispose();
-            _chatFocusHandoff = WindowsChatFocusHandoff.TryAttach(adapter, FocusPairedTerminal);
+            _chatFocusHandoff = WindowsChatFocusHandoff.TryAttach(adapter, FocusFromPairedChat);
         };
         ChatView.AdapterDestroyed += (_, e) =>
         {
@@ -149,21 +149,20 @@ public partial class MainWindow : Window
         }
     }
 
-    private bool FocusPairedTerminal(bool reverse)
+    private bool FocusFromPairedChat(bool reverse)
     {
         if (!IsActive || !ChatView.IsVisible || !ReferenceEquals(RootTabs.SelectedItem, SessionsTab) ||
-            SessionsWorkbench.PairedChatViewport is null ||
-            SessionsWorkbench.FindControl<TextBox>("TerminalCommandInput") is not
-                { IsEffectivelyVisible: true, IsEffectivelyEnabled: true, Focusable: true } terminal ||
+            SessionsWorkbench.PairedChatExitFocusTarget is not
+                { IsEffectivelyVisible: true, IsEffectivelyEnabled: true, Focusable: true } target ||
             TryGetPlatformHandle() is not { Handle: var window } ||
             !WindowsChatFocusHandoff.IsActiveHost(window))
             return false;
 
-        if (!terminal.Focus(NavigationMethod.Tab, reverse ? KeyModifiers.Shift : KeyModifiers.None))
+        if (!target.Focus(NavigationMethod.Tab, reverse ? KeyModifiers.Shift : KeyModifiers.None))
             return false;
 
         // Avalonia can change logical focus while WebView2's child HWND still has native focus.
-        return WindowsChatFocusHandoff.TryFocusHost(window) && terminal.IsFocused;
+        return WindowsChatFocusHandoff.TryFocusHost(window) && target.IsFocused;
     }
 
     private void MainWindow_KeyDown(object? sender, KeyEventArgs e)

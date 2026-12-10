@@ -6,8 +6,8 @@
   <Grid RowDefinitions="Auto,*" Margin="16" x:Name="RootWorkbenchGrid">
     <!-- Header / Overview -->
     <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,12">
-      <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-        <TextBlock Text="Local Session Workbench &amp; Paired Terminal" FontSize="20" FontWeight="SemiBold"
+      <WrapPanel ItemSpacing="10" VerticalAlignment="Center">
+        <TextBlock Text="Session workbench" FontSize="20" FontWeight="SemiBold"
                    AutomationProperties.ControlTypeOverride="Header"
                    AutomationProperties.HeadingLevel="1"
                    AutomationProperties.AutomationId="Sessions.Heading" />
@@ -17,21 +17,36 @@
                 BorderThickness="1" CornerRadius="12" Padding="8,2" VerticalAlignment="Center">
           <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
             <PathIcon Data="{StaticResource IconTerminal}" Width="11" Height="11" />
-            <TextBlock x:Name="WorkbenchPairStatusText" Text="Local Execution Bound" FontSize="11" FontWeight="Medium" />
+            <TextBlock x:Name="WorkbenchPairStatusText" Text="No session selected" FontSize="11" FontWeight="Medium" MaxWidth="300" TextTrimming="CharacterEllipsis" />
           </StackPanel>
         </Border>
-      </StackPanel>
+      </WrapPanel>
       <TextBlock TextWrapping="Wrap" FontSize="12"
                  Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
-                 Text="Pair interactive ChatGPT discussions with an autonomous local CLI terminal. Ephemeral ledger isolation ensures no unconsented execution or credential leak." />
+                 Text="Open ChatGPT beside the terminal. Review terminal output before staging a chat draft." />
       <WrapPanel ItemSpacing="8">
         <ToggleButton x:Name="PairedChatLayout" Content="Chat + Terminal"
                       AutomationProperties.AutomationId="Sessions.PairedChatLayout"
                       AutomationProperties.Name="Chat and terminal layout"
-                      AutomationProperties.HelpText="Show the ChatGPT view alongside the session terminal. Turn off to return to the session ledger." />
+                      AutomationProperties.HelpText="Open the paired work area. Turn off to return to the session ledger." />
+        <ComboBox x:Name="PairedPaneView" SelectedIndex="0" IsVisible="False"
+                  AutomationProperties.AutomationId="Sessions.PaneView"
+                  AutomationProperties.Name="Pane view">
+          <ComboBoxItem Content="Split view" AutomationProperties.AutomationId="Sessions.PaneView.Split" />
+          <ComboBoxItem x:Name="ChatOnlyChoice" Content="ChatGPT only" AutomationProperties.AutomationId="Sessions.PaneView.Chat" />
+          <ComboBoxItem x:Name="TerminalOnlyChoice" Content="Terminal only" AutomationProperties.AutomationId="Sessions.PaneView.Terminal" />
+        </ComboBox>
         <Button x:Name="FocusPairedChat" Content="Focus ChatGPT" IsVisible="False"
                 Click="FocusPairedChat_Click"
                 AutomationProperties.AutomationId="Sessions.FocusChat" />
+        <Button x:Name="FocusPairedTerminal" Content="Focus terminal" IsVisible="False"
+                Click="FocusPairedTerminal_Click"
+                AutomationProperties.AutomationId="Sessions.FocusTerminal"
+                AutomationProperties.HelpText="Move keyboard focus to the terminal command input." />
+        <Button x:Name="ChatOnlyStop" Content="Stop terminal" IsVisible="False"
+                Click="TerminalStop_Click"
+                AutomationProperties.AutomationId="Sessions.PaneView.StopTerminal"
+                AutomationProperties.HelpText="Stop the running session terminal command." />
       </WrapPanel>
     </StackPanel>
 
@@ -305,7 +320,7 @@
           <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
             <StackPanel Grid.Column="0" Spacing="2">
               <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <TextBlock Text="Paired Session Terminal" FontSize="16" FontWeight="SemiBold"
+                <TextBlock Text="Terminal" FontSize="16" FontWeight="SemiBold"
                            AutomationProperties.AutomationId="Terminal.Heading" />
                 <Border x:Name="TerminalStatusPill"
                         Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"
@@ -342,9 +357,7 @@
 
           <!-- Terminal Output Console -->
           <TextBox Grid.Row="1" x:Name="TerminalConsoleOutput" IsReadOnly="True" AcceptsReturn="True"
-                   Background="#1E1E1E" Foreground="#E0E0E0"
-                   BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
-                   BorderThickness="1" CornerRadius="4"
+                   MinHeight="0" BorderThickness="1" CornerRadius="4"
                    FontFamily="Consolas, Cascadia Code, monospace" FontSize="12"
                    TextWrapping="Wrap" Margin="0,0,0,8"
                    AutomationProperties.AutomationId="Terminal.ConsoleOutput"
@@ -354,7 +367,7 @@
           <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,8">
             <TextBox Grid.Column="0" x:Name="TerminalCommandInput"
                      FontFamily="Consolas, Cascadia Code, monospace" FontSize="12"
-                     PlaceholderText="Enter shell command (e.g. dir, git status, dotnet test)..."
+                     PlaceholderText="Enter a shell command"
                      KeyDown="TerminalCommandInput_KeyDown"
                      AutomationProperties.AutomationId="Terminal.CommandInput"
                      AutomationProperties.Name="Terminal command input line" />
@@ -377,38 +390,15 @@
             </Button>
           </Grid>
 
-          <!-- Selective Bi-Directional Transfer to ChatGPT Draft Bar -->
-          <Border Grid.Row="3"
-                  Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"
-                  BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
-                  BorderThickness="1" CornerRadius="6" Padding="8">
-            <StackPanel Spacing="6">
-              <TextBlock Text="Selective Output Transfer to Chat Draft" FontSize="12" FontWeight="SemiBold" />
-              <WrapPanel Orientation="Horizontal">
-                <Button Click="TerminalSendLastOutput_Click"
-                        Margin="0,0,6,4" FontSize="11"
-                        AutomationProperties.AutomationId="Terminal.SendLastOutput"
-                        AutomationProperties.HelpText="Transfers clean, ANSI-stripped output of last command to draft input.">
-                  <StackPanel Orientation="Horizontal" Spacing="4">
-                    <PathIcon Data="{StaticResource IconSend}" Width="10" Height="10" />
-                    <TextBlock Text="Send Output to Chat Draft" />
-                  </StackPanel>
-                </Button>
-                <Button Click="TerminalSendErrorTrace_Click"
-                        Margin="0,0,6,4" FontSize="11"
-                        AutomationProperties.AutomationId="Terminal.SendErrorTrace"
-                        AutomationProperties.HelpText="Extracts error stack traces and captures for ChatGPT triage.">
-                  <StackPanel Orientation="Horizontal" Spacing="4">
-                    <PathIcon Data="{StaticResource IconWarning}" Width="10" Height="10" />
-                    <TextBlock Text="Send Error Trace to Chat Draft" />
-                  </StackPanel>
-                </Button>
-              </WrapPanel>
-              <TextBlock Text="Transfers strip terminal ANSI codes and apply secret redaction before staging."
-                         FontSize="10"
-                         Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-            </StackPanel>
-          </Border>
+          <!-- Draft review actions -->
+          <WrapPanel Grid.Row="3" ItemSpacing="6">
+            <Button Content="Review output" Click="TerminalSendLastOutput_Click"
+                    AutomationProperties.AutomationId="Terminal.SendLastOutput"
+                    AutomationProperties.HelpText="Open the session ledger and put the last command output in the local draft editor." />
+            <Button Content="Review errors" Click="TerminalSendErrorTrace_Click"
+                    AutomationProperties.AutomationId="Terminal.SendErrorTrace"
+                    AutomationProperties.HelpText="Open the session ledger and put the last command's error trace in the local draft editor." />
+          </WrapPanel>
 
         </Grid>
       </Border>
