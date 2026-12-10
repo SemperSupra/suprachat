@@ -12,14 +12,18 @@ internal static class WebUiDraftChecks
         var scope = Guid.NewGuid().ToString("N");
         core.Navigate(uri);
         await PairedAttemptChecks.WaitAsync(() => core.Source == uri && core.DocumentTitle == "composer-ready");
-        await core.ExecuteScriptAsync("""
+        async Task Mutate(string script, string check) =>
+            Require(await core.ExecuteScriptAsync("(() => {\n" + script + "\nreturn true; })()")
+                .WaitAsync(lifetime.Token) == "true", check);
+
+        await Mutate("""
             window.fixtureEffects = {inputs: 0, submits: 0};
             document.querySelector('#prompt-textarea').addEventListener('input', () => fixtureEffects.inputs++);
             document.querySelector('form').addEventListener('submit', event => {
                 event.preventDefault();
                 fixtureEffects.submits++;
             });
-            """).WaitAsync(lifetime.Token);
+            """, "fixture-listeners-installed");
 
         Task<WindowsWebUiDraft.Result> Request(string? revision = null, string? draft = null, string? grant = null) =>
             WindowsWebUiDraft.RequestAsync(core, uri, grant ?? scope, revision, draft, lifetime.Token);
@@ -33,13 +37,13 @@ internal static class WebUiDraftChecks
         Require(initial is { Status: "OBSERVED", WebUi: { Draft: { CanStage: true, Content.Text: "" },
             LatestVisibleReply.Text: "Latest visible reply" } }, "initial-draft-and-latest-visible-reply");
         var revision = initial.WebUi!.Draft!.Revision;
-        await core.ExecuteScriptAsync("""
+        await Mutate("""
             const editor = document.querySelector('#prompt-textarea');
             editor.textContent = 'Human input';
             editor.dispatchEvent(new InputEvent('input'));
             editor.textContent = '';
             editor.dispatchEvent(new InputEvent('input'));
-            """).WaitAsync(lifetime.Token);
+            """, "fixture-human-edit");
         Require((await Request(revision, "Agent proposal")).Status == "STALE_DRAFT", "human-edit-invalidated-revision");
 
         var current = (await Request()).WebUi!.Draft!;
@@ -56,12 +60,12 @@ internal static class WebUiDraftChecks
         Require(await core.ExecuteScriptAsync("fixtureEffects.inputs >= 3 && fixtureEffects.submits === 0")
             .WaitAsync(lifetime.Token) == "true", "input-observed-without-submission");
 
-        await core.ExecuteScriptAsync("""
+        await Mutate("""
             const editor = document.querySelector('#prompt-textarea');
             editor.id = 'mobile-composer-prompt';
             editor.textContent = '';
             editor.dispatchEvent(new InputEvent('input'));
-            """).WaitAsync(lifetime.Token);
+            """, "fixture-compact-editor");
         Require(await Diagnose() is { WebUi: null,
             Diagnostic: { Composer: "ready", DesktopCandidates: 0, CompactCandidates: 1 } }, "compact-composer-ready");
         var compact = (await Request()).WebUi!.Draft!;
@@ -71,26 +75,26 @@ internal static class WebUiDraftChecks
         Require((await Request(compactStaged.WebUi!.Draft!.Revision, "Replacement")).Status is
             "DRAFT_OCCUPIED" or "DRAFT_IN_USE", "compact-existing-draft-preserved");
 
-        await core.ExecuteScriptAsync("""
+        await Mutate("""
             const duplicate = document.createElement('div');
             duplicate.id = 'prompt-textarea';
             duplicate.contentEditable = 'true';
             duplicate.textContent = 'Other editor';
             document.querySelector('form').appendChild(duplicate);
-            """).WaitAsync(lifetime.Token);
+            """, "fixture-duplicate-editor");
         Require(await Diagnose() is { Diagnostic: { Composer: "ambiguous", DesktopCandidates: 1, CompactCandidates: 1 } } &&
             (await Request()).Status == "COMPOSER_UNAVAILABLE", "ambiguous-composer-refused");
 
-        await core.ExecuteScriptAsync("""
+        await Mutate("""
             document.querySelector('#prompt-textarea').remove();
             const modal = document.createElement('dialog');
             document.body.appendChild(modal);
             modal.showModal();
-            """).WaitAsync(lifetime.Token);
+            """, "fixture-open-modal");
         Require(await Diagnose() is { Diagnostic: { Composer: "blocked", ModalOpen: true } } &&
             (await Request()).Status == "COMPOSER_UNAVAILABLE", "modal-classified-without-repair");
 
-        await core.ExecuteScriptAsync("""
+        await Mutate("""
             document.querySelector('dialog').remove();
             const editor = document.querySelector('#mobile-composer-prompt');
             editor.id = 'synthetic-new-composer';
@@ -99,7 +103,7 @@ internal static class WebUiDraftChecks
                 beforeDriftInputs: fixtureEffects.inputs,
                 beforeDriftText: editor.textContent
             });
-            """).WaitAsync(lifetime.Token);
+            """, "fixture-rename-editor");
         var drift = await Diagnose();
         Require(drift is { Status: "OBSERVED", WebUi: null, Diagnostic:
             { Composer: "missing", DesktopCandidates: 0, CompactCandidates: 0, OtherEditableTextboxes: 1 } } &&
