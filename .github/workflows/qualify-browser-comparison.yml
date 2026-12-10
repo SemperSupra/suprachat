@@ -27,6 +27,44 @@ jobs:
       - name: Build independent synthetic oracle
         shell: pwsh
         run: dotnet build SupraChat.WebViewOracle -c Release
+      - name: Refuse wrong fixed-Chromium SHA before browser startup
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP ("fixed-chromium-preflight-" + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          $candidate = Join-Path $directory 'inert-synthetic-data.txt'
+          $receipt = Join-Path $directory 'refused.json'
+          Set-Content -LiteralPath $candidate -Value 'Synthetic non-executable comparator input'
+
+          $PSNativeCommandUseErrorActionPreference = $false
+          dotnet ./SupraChat.WebViewOracle/bin/Release/net10.0-windows/SupraChat.WebViewOracle.dll --engine playwright --receipt $receipt --fixed-chromium $candidate
+          if ($LASTEXITCODE -ne 1) { throw 'FIXED_CHROMIUM_WRONG_SHA_EXIT_UNQUALIFIED' }
+
+          $result = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+          if ($result -isnot [System.Collections.IDictionary] -or
+              $result.counts -isnot [System.Collections.IDictionary] -or $result.counts.Count -ne 0) {
+            throw 'FIXED_CHROMIUM_WRONG_SHA_PREFLIGHT_RECEIPT_UNQUALIFIED'
+          }
+          $expected = @{
+            schema = 'suprachat-independent-browser-oracle/v1'
+            engine = 'playwright-chromium'
+            phase = 'playwright-exact-version-preflight:host-error'
+            fixture = 'SYNTHETIC_LOOPBACK_ONLY'
+            runtime_version = 'unknown'
+          }
+          foreach ($field in $expected.Keys) {
+            if ($result[$field] -isnot [string] -or $result[$field] -cne $expected[$field]) {
+              throw 'FIXED_CHROMIUM_WRONG_SHA_PREFLIGHT_RECEIPT_UNQUALIFIED'
+            }
+          }
+          foreach ($field in @('passed', 'fixture_complete', 'response_retained', 'production_admitted', 'raw_payload_exported')) {
+            if ($result[$field] -isnot [bool] -or $result[$field]) {
+              throw 'FIXED_CHROMIUM_WRONG_SHA_FAIL_CLOSED_RECEIPT_UNQUALIFIED'
+            }
+          }
+          Write-Output 'Fixed Chromium wrong-SHA synthetic input refused at preflight.'
+          exit 0
       - name: Provision exact fixed Chromium 157 for default comparison
         if: env.R3F_EXPERIMENT != 'true'
         shell: pwsh
