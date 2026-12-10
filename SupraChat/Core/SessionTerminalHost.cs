@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -15,22 +16,51 @@ namespace SupraChat.Core;
 public sealed class SessionTerminalHost : IDisposable
 {
     private readonly object _lock = new();
-    private Process? _activeProcess;
-    private CancellationTokenSource? _activeCts;
+    private CommandRun? _activeRun;
+    private TerminalStatus _status = new(TerminalPhase.Ready);
+    private bool _disposed;
     private readonly StringBuilder _consoleBuffer = new();
     private readonly StringBuilder _lastCommandOutput = new();
     private const int MaxBufferLength = 256 * 1024; // 256 KiB console scrollback limit
+    private static readonly TimeSpan StopObservationGrace = TimeSpan.FromSeconds(3);
 
     public event Action<string>? OutputReceived;
     public event Action<bool>? StateChanged;
+    internal event Action? StatusChanged;
 
+    internal enum TerminalPhase { Ready, Running, StopRequested, StopUnverified, Stopped, Exited, Failed }
+    internal sealed record TerminalStatus(TerminalPhase Phase, int? ExitCode = null, bool CanStop = false);
+
+    private sealed class CommandRun(Process process, OwnedTransportTrace? trace)
+    {
+        private readonly string _traceId = trace is null ? string.Empty : Guid.NewGuid().ToString("N");
+
+        internal Process Process { get; } = process;
+        internal Task? StopAttempt { get; set; }
+        internal bool StopFailed { get; set; }
+        internal bool ExitAndOutputObserved { get; set; }
+        internal bool ObservationFailed { get; set; }
+        internal bool CleanupScheduled { get; set; }
+        internal bool CanStop => !ExitAndOutputObserved && !CleanupScheduled && (StopAttempt is null || StopFailed);
+
+        internal void Observe(TraceEventKind kind, TraceOutcome outcome) =>
+            trace?.Record(TraceSurface.SessionTerminal, TraceAdapter.LocalProcess, TraceDirection.Local,
+                kind, _traceId, outcome: outcome);
+    }
+
+    internal TerminalStatus Status
+    {
+        get { lock (_lock) return _status with { CanStop = _activeRun?.CanStop == true }; }
+    }
+
+    // The slot stays busy through exit observation and output drainage.
     public bool IsRunning
     {
         get
         {
             lock (_lock)
             {
-                return _activeProcess is not null && !_activeProcess.HasExited;
+                return _activeRun is not null;
             }
         }
     }
@@ -60,22 +90,24 @@ public sealed class SessionTerminalHost : IDisposable
 
     public string WorkingDirectory { get; set; } = Directory.GetCurrentDirectory();
 
-    public async Task<int> ExecuteCommandAsync(string command, CancellationToken externalCt = default)
+    public Task<int> ExecuteCommandAsync(string command, CancellationToken externalCt = default) =>
+        ExecuteCommandAsync(command, trace: null, externalCt: externalCt);
+
+    internal async Task<int> ExecuteCommandAsync(string command, OwnedTransportTrace? trace,
+        CancellationToken externalCt = default)
     {
         if (string.IsNullOrWhiteSpace(command))
             throw new ArgumentException("Command cannot be empty", nameof(command));
 
-        CancellationTokenSource linkedCts;
-        Process process;
+        CommandRun run;
+        bool started = false;
 
         lock (_lock)
         {
-            if (_activeProcess is not null && !_activeProcess.HasExited)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_activeRun is not null)
                 throw new InvalidOperationException("A command is already executing in this paired terminal.");
-
-            _activeCts?.Dispose();
-            _activeCts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
-            linkedCts = _activeCts;
+            if (externalCt.IsCancellationRequested) return -1;
 
             LastCommand = command;
             _lastCommandOutput.Clear();
@@ -100,90 +132,149 @@ public sealed class SessionTerminalHost : IDisposable
                 StandardErrorEncoding = Encoding.UTF8
             };
 
-            process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            _activeProcess = process;
+            run = new(new Process { StartInfo = psi }, trace);
+            run.Process.OutputDataReceived += (_, e) => RecordOutput(e.Data, string.Empty);
+            run.Process.ErrorDataReceived += (_, e) => RecordOutput(e.Data, "[stderr] ");
+            try
+            {
+                if (!externalCt.IsCancellationRequested)
+                {
+                    run.Observe(TraceEventKind.Request, TraceOutcome.Requested);
+                    if (!run.Process.Start()) throw new InvalidOperationException("The terminal could not start a process.");
+                    started = true;
+                    _activeRun = run;
+                    _status = new(TerminalPhase.Running);
+                    run.Observe(TraceEventKind.Response, TraceOutcome.Observed);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendToBuffer($"\n[Terminal execution error: {ex.Message}]\n");
+                _status = new(TerminalPhase.Failed);
+                run.Observe(TraceEventKind.Error, TraceOutcome.Observed);
+            }
         }
 
+        if (!started)
+        {
+            run.Process.Dispose();
+            StatusChanged?.Invoke();
+            return -1;
+        }
         StateChanged?.Invoke(true);
-
+        StatusChanged?.Invoke();
+        using var cancellation = externalCt.Register(() => RequestStop(run));
+        int exitCode;
         try
         {
-            process.OutputDataReceived += (s, e) =>
-            {
-                if (e.Data is not null)
-                {
-                    lock (_lock)
-                    {
-                        AppendToBuffer(e.Data + Environment.NewLine);
-                        _lastCommandOutput.AppendLine(e.Data);
-                    }
-                    OutputReceived?.Invoke(e.Data);
-                }
-            };
-
-            process.ErrorDataReceived += (s, e) =>
-            {
-                if (e.Data is not null)
-                {
-                    lock (_lock)
-                    {
-                        AppendToBuffer("[stderr] " + e.Data + Environment.NewLine);
-                        _lastCommandOutput.AppendLine("[stderr] " + e.Data);
-                    }
-                    OutputReceived?.Invoke("[stderr] " + e.Data);
-                }
-            };
-
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            using var reg = linkedCts.Token.Register(() =>
-            {
-                try
-                {
-                    if (!process.HasExited)
-                        process.Kill(entireProcessTree: true);
-                }
-                catch { /* Ignore race on exit */ }
-            });
-
-            await process.WaitForExitAsync(linkedCts.Token);
-            return process.ExitCode;
-        }
-        catch (OperationCanceledException)
-        {
-            AppendToBuffer("\n[Command cancelled by operator]\n");
-            return -1;
+            run.Process.BeginOutputReadLine();
+            run.Process.BeginErrorReadLine();
+            // With both asynchronous readers started, this waits for the exact
+            // process to exit and for both redirected streams to reach EOF.
+            await run.Process.WaitForExitAsync().ConfigureAwait(false);
+            exitCode = run.Process.ExitCode;
         }
         catch (Exception ex)
         {
-            AppendToBuffer($"\n[Terminal execution error: {ex.Message}]\n");
+            lock (_lock)
+            {
+                AppendToBuffer($"\n[Terminal execution error: {ex.Message}]\n");
+                run.ObservationFailed = true;
+                _status = new(TerminalPhase.StopUnverified);
+                run.Observe(TraceEventKind.CaptureGap, TraceOutcome.Unknown);
+            }
+            ReleaseFailedObservationOnDispose();
+            StatusChanged?.Invoke();
             return -1;
         }
-        finally
+        return await FinishAsync(run, exitCode).ConfigureAwait(false);
+    }
+
+    private void RecordOutput(string? data, string prefix)
+    {
+        if (data is null) return;
+        var line = prefix + data;
+        lock (_lock)
+        {
+            AppendToBuffer(line + Environment.NewLine);
+            _lastCommandOutput.AppendLine(line);
+        }
+        OutputReceived?.Invoke(line);
+    }
+
+    private async Task<int> FinishAsync(CommandRun run, int exitCode)
+    {
+        Task? pendingStop;
+        lock (_lock)
+        {
+            run.ExitAndOutputObserved = true;
+            pendingStop = run.StopAttempt;
+        }
+        if (pendingStop is not null) await pendingStop.ConfigureAwait(false);
+
+        lock (_lock)
+        {
+            _status = new(pendingStop is null ? TerminalPhase.Exited : TerminalPhase.Stopped, exitCode);
+            run.Observe(TraceEventKind.Completed, TraceOutcome.Observed);
+            _activeRun = null;
+        }
+        run.Process.Dispose();
+        StateChanged?.Invoke(false);
+        StatusChanged?.Invoke();
+        return pendingStop is null ? exitCode : -1;
+    }
+
+    public void Stop() => RequestStop(null);
+
+    private void RequestStop(CommandRun? expected)
+    {
+        CommandRun run;
+        Task stopAttempt;
+        lock (_lock)
+        {
+            if (_activeRun is not { CanStop: true } current ||
+                expected is not null && current != expected)
+                return;
+            run = current;
+            if (!run.ObservationFailed) _status = new(TerminalPhase.StopRequested);
+            run.StopFailed = false;
+            run.Observe(TraceEventKind.Cancelled, TraceOutcome.Requested);
+            stopAttempt = run.StopAttempt = Task.Run(() => SignalStop(run));
+        }
+        _ = MarkStopUnverifiedAfterGraceAsync(run, stopAttempt);
+        StatusChanged?.Invoke();
+    }
+
+    private async Task MarkStopUnverifiedAfterGraceAsync(CommandRun run, Task stopAttempt)
+    {
+        await Task.Delay(StopObservationGrace).ConfigureAwait(false);
+        lock (_lock)
+        {
+            if (_activeRun != run || run.StopAttempt != stopAttempt || _status.Phase != TerminalPhase.StopRequested)
+                return;
+            _status = new(TerminalPhase.StopUnverified);
+            run.Observe(TraceEventKind.Cancelled, TraceOutcome.Unknown);
+        }
+        StatusChanged?.Invoke();
+    }
+
+    private void SignalStop(CommandRun run)
+    {
+        try
+        {
+            if (!run.Process.HasExited) run.Process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException or AggregateException)
         {
             lock (_lock)
             {
-                _activeProcess = null;
+                if (_activeRun != run || run.ExitAndOutputObserved) return;
+                run.StopFailed = true;
+                if (_status.Phase != TerminalPhase.StopUnverified)
+                    run.Observe(TraceEventKind.Cancelled, TraceOutcome.Unknown);
+                _status = new(TerminalPhase.StopUnverified);
             }
-            StateChanged?.Invoke(false);
-        }
-    }
-
-    public void Stop()
-    {
-        lock (_lock)
-        {
-            try
-            {
-                _activeCts?.Cancel();
-                if (_activeProcess is not null && !_activeProcess.HasExited)
-                {
-                    _activeProcess.Kill(entireProcessTree: true);
-                }
-            }
-            catch { /* Ignore */ }
+            StatusChanged?.Invoke();
         }
     }
 
@@ -213,8 +304,32 @@ public sealed class SessionTerminalHost : IDisposable
 
     public void Dispose()
     {
+        lock (_lock) _disposed = true;
         Stop();
-        _activeCts?.Dispose();
-        _activeProcess?.Dispose();
+        ReleaseFailedObservationOnDispose();
+    }
+
+    private void ReleaseFailedObservationOnDispose()
+    {
+        Process process;
+        Task pendingStop;
+        lock (_lock)
+        {
+            if (!_disposed || _activeRun is not { ObservationFailed: true, CleanupScheduled: false } run ||
+                run.StopAttempt is not { } stopAttempt)
+                return;
+            // Only a disposed host can release an unverified process handle.
+            // Wait for the scoped stop worker to finish using that handle first.
+            run.CleanupScheduled = true;
+            process = run.Process;
+            pendingStop = stopAttempt;
+        }
+        _ = DisposeProcessAfterStopAsync(process, pendingStop);
+    }
+
+    private static async Task DisposeProcessAfterStopAsync(Process process, Task stopAttempt)
+    {
+        try { await stopAttempt.ConfigureAwait(false); }
+        finally { process.Dispose(); }
     }
 }
