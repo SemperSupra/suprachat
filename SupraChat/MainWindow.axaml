@@ -475,10 +475,10 @@
 
             <TextBlock FontSize="18" FontWeight="SemiBold" Text="Transport metadata trace"
                        AutomationProperties.ControlTypeOverride="Header" AutomationProperties.HeadingLevel="2" />
-            <TextBlock TextWrapping="Wrap" Text="Capture scope: this window's Agent Lab Responses and Codex connections. Metadata stays in memory; payloads are excluded." />
+            <TextBlock TextWrapping="Wrap" Text="This window records metadata for Responses and Codex connections and the paired terminal's process lifecycle. For browser metadata, use the separate review." />
             <WrapPanel Orientation="Horizontal">
               <Button Content="Start metadata capture" Margin="0,0,8,8" Click="TraceStart_Click"
-                      AutomationProperties.AutomationId="Trace.Start" AutomationProperties.HelpText="Enable metadata capture for this window's owned transports." />
+                      AutomationProperties.AutomationId="Trace.Start" AutomationProperties.HelpText="Enable metadata capture for this window's owned transports and paired terminal." />
               <Button Content="Stop capture" Margin="0,0,8,8" Click="TraceStop_Click"
                       AutomationProperties.AutomationId="Trace.Stop" AutomationProperties.HelpText="Stop metadata capture; retained events remain readable." />
               <Button Content="Read trace" Margin="0,0,8,8" Click="TraceRead_Click"
