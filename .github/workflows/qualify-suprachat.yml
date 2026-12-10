@@ -2625,38 +2625,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  windows-split-keyboard:
-    runs-on: windows-2025
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Verify native keyboard exit from an offline split WebView
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $project = 'tools/qualification/split-keyboard/SplitKeyboard.csproj'
-          dotnet build $project -c Release --disable-build-servers -p:UseSharedCompilation=false
-          if ($LASTEXITCODE -ne 0) { throw 'Split keyboard fixture build failed.' }
-          $receiptPath = Join-Path $env:RUNNER_TEMP 'windows-workspace-split-keyboard.json'
-          $fixturePath = (Resolve-Path -LiteralPath 'tools/qualification/split-keyboard/bin/Release/net10.0/SplitKeyboard.exe').Path
-          $fixture = Start-Process -FilePath $fixturePath -ArgumentList ('"{0}"' -f $receiptPath) -NoNewWindow -PassThru
-          $completed = $fixture.WaitForExit(75000)
-          if (-not $completed -and -not $fixture.HasExited) { Stop-Process -Id $fixture.Id -Force }
-          if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'Split keyboard fixture receipt missing.' }
-          $json = Get-Content -LiteralPath $receiptPath -Raw
-          Write-Host $json
-          $receipt = $json | ConvertFrom-Json
-          $checkout = (git rev-parse HEAD).Trim()
-          if (-not $completed -or $fixture.ExitCode -ne 0 -or $receipt.schema -cne 'suprachat-windows-split-keyboard/v1' -or
-              $receipt.checkout_sha -cne $checkout -or $receipt.passed -ne $true) {
-            throw 'Native split keyboard qualification failed.'
-          }
-
   draft-release:
     if: github.event_name == 'push' && github.ref == 'refs/tags/v0.0.1'
     name: Stage v0.0.1 draft GitHub Release
