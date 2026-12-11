@@ -8,6 +8,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace SupraChat.Core;
 
+internal enum ConPtyOutputState { Pending, Eof, ReadFailed, ReceiverFailed }
+
 internal sealed class WindowsInteractiveTerminal
 {
     private const uint ExtendedStartup = 0x00080000;
@@ -24,6 +26,7 @@ internal sealed class WindowsInteractiveTerminal
 
     internal Task<int> Completion { get; }
     internal bool ScopeEmptyObserved { get; private set; }
+    internal ConPtyOutputState OutputState { get; private set; }
     [SupportedOSPlatformGuard("windows")]
     internal static bool IsSupported => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763);
 
@@ -88,6 +91,7 @@ internal sealed class WindowsInteractiveTerminal
                 try
                 {
                     await Task.WhenAll(read, write);
+                    OutputState = await read;
                     await ObserveEmptyScopeAsync(scope);
                     ScopeEmptyObserved = true;
                 }
@@ -140,21 +144,37 @@ internal sealed class WindowsInteractiveTerminal
             ClosePseudoConsole(console);
     }
 
-    private static void DrainOutput(SafeFileHandle pipe, Action<string> output)
+    private static ConPtyOutputState DrainOutput(SafeFileHandle pipe, Action<string> output)
     {
         using (pipe)
         using (var reader = new StreamReader(new FileStream(pipe, FileAccess.Read), new UTF8Encoding(false)))
+            return DrainOutput(reader, output);
+    }
+
+    internal static ConPtyOutputState DrainOutput(TextReader reader, Action<string> output)
+    {
+        const int brokenPipe = unchecked((int)0x8007006D);
+        var buffer = new char[4096];
+        var state = ConPtyOutputState.Eof;
+        while (true)
         {
-            var buffer = new char[4096];
+            int count;
             try
             {
-                int count;
-                while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
-                    output(new string(buffer, 0, count));
+                count = reader.Read(buffer, 0, buffer.Length);
             }
-            catch (IOException)
+            catch (IOException ex) when (ex.HResult == brokenPipe) { return state; }
+            catch (IOException) { return ConPtyOutputState.ReadFailed; }
+            if (count == 0) return state;
+
+            if (state == ConPtyOutputState.Eof)
             {
-                // The output pipe closes when the pseudoconsole exits.
+                try { output(new string(buffer, 0, count)); }
+                catch (Exception)
+                {
+                    // Keep the pipe draining for console teardown even if the receiver fails.
+                    state = ConPtyOutputState.ReceiverFailed;
+                }
             }
         }
     }
