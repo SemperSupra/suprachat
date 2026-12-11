@@ -27,7 +27,8 @@ public sealed partial class SharedSessionLedger
     private SyntheticOwnerControlView? _syntheticOwnerView;
 
     // Disposable proof surface only. No UI, CLI, RPC, native identity, executor,
-    // or provider wiring exists. The caller supplies enrolled fixture principals.
+    // or provider wiring exists. The fixture host supplies verified admission
+    // through nonblocking callbacks that do not reenter the ledger.
     internal static SharedSessionLedger OpenSyntheticOwnerControlFixture(SessionLedgerCheckpoint? checkpoint,
         Action<SessionLedgerCheckpoint> persist)
     {
@@ -37,13 +38,17 @@ public sealed partial class SharedSessionLedger
         return new(checkpoint, persist, controlClock: null, syntheticOwnerFixture: true);
     }
 
-    internal void EnrollSyntheticOwnerControl(SyntheticOwnerBinding binding)
+    internal void EnrollSyntheticOwnerControl(SyntheticOwnerBinding binding, Func<SessionLedgerAdmission> admitOwner)
     {
         lock (_gate)
         {
             RequireSyntheticOwnerFixture();
             if (_syntheticOwnerControl is not null) throw new InvalidOperationException("SYNTHETIC_OWNER_ALREADY_ENROLLED");
-            CommitSyntheticOwnerControl(new(binding, []), InitialSyntheticOwnerControl(binding));
+            var view = InitialSyntheticOwnerControl(binding);
+            if (!AdmittedSyntheticActor(binding.SessionId, binding.Owner, "human", admitOwner()) ||
+                !IsActiveSyntheticSession(binding.SessionId))
+                throw new InvalidOperationException("SYNTHETIC_OWNER_ENROLLMENT_REFUSED");
+            CommitSyntheticOwnerControl(new(binding, []), view);
         }
     }
 
@@ -57,7 +62,7 @@ public sealed partial class SharedSessionLedger
     }
 
     internal SyntheticOwnerReceipt ExecuteSyntheticOwnerControl(SyntheticOwnerOperation request,
-        SessionLedgerAdmission actor, Func<SyntheticStopEvidence, bool>? verifyDrain = null)
+        Func<SessionLedgerAdmission> admit, Func<SyntheticStopEvidence, bool>? verifyDrain = null)
     {
         lock (_gate)
         {
@@ -67,8 +72,10 @@ public sealed partial class SharedSessionLedger
             var outcome = Receipt(request, current, "SYNTHETIC_ADMISSION_REFUSED");
             var (seat, audience) = SeatFor(checkpoint.Binding, request.Kind);
             if (!ValidOperation(request) || request.SessionId != checkpoint.Binding.SessionId ||
-                seat is null || !AdmittedSyntheticActor(request.SessionId, seat, audience, actor))
+                seat is null || !AdmittedSyntheticActor(request.SessionId, seat, audience, admit()))
                 return outcome;
+            if (!IsActiveSyntheticSession(request.SessionId))
+                return outcome with { Status = "SYNTHETIC_SESSION_INACTIVE" };
 
             var prior = checkpoint.Journal.FirstOrDefault(e => e.Request.OperationId == request.OperationId);
             if (prior is not null) return prior.Request == request
@@ -80,8 +87,9 @@ public sealed partial class SharedSessionLedger
             (outcome, var next) = ReduceSyntheticOwnerControl(checkpoint, current, request, verifyDrain);
             // Fixture verification runs inside the existing ledger gate and must
             // neither perform external I/O nor change the operation being observed.
-            if (!ReferenceEquals(checkpoint, _syntheticOwnerControl) ||
-                !AdmittedSyntheticActor(request.SessionId, seat, audience, actor))
+            if (!AdmittedSyntheticActor(request.SessionId, seat, audience, admit()) ||
+                !ReferenceEquals(checkpoint, _syntheticOwnerControl) ||
+                !IsActiveSyntheticSession(request.SessionId))
                 return Receipt(request, _syntheticOwnerView!, "SYNTHETIC_ADMISSION_CHANGED");
             CommitSyntheticOwnerControl(checkpoint with { Journal = [.. checkpoint.Journal, new(request, outcome)] }, next);
             return outcome;
@@ -199,6 +207,9 @@ public sealed partial class SharedSessionLedger
 
     private bool AdmittedSyntheticActor(string sessionId, SyntheticOwnerSeat seat, string audience, SessionLedgerAdmission actor) =>
         actor == FixtureActor(sessionId, seat, audience) && !_revokedGrants.Contains(actor.GrantId!);
+
+    private bool IsActiveSyntheticSession(string sessionId) =>
+        _sessions.TryGetValue(sessionId, out var session) && !session.IsArchived;
 
     private static SessionLedgerAdmission FixtureActor(string sessionId, SyntheticOwnerSeat seat, string audience) =>
         new(true, seat.ActorId, audience, sessionId, seat.GrantId.ToString("N"), HumanBootstrapVerified: audience == "human");
