@@ -15,10 +15,10 @@ internal sealed class DesktopLivenessObservation : IDisposable
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(500);
     private const int SampleLimit = 240;
-    private sealed record UiSample(int Sequence, DesktopRendererObservation Renderer);
+    private sealed record UiSample(int Sequence, long ObservedAt, DesktopRendererObservation Renderer);
 
     private readonly DispatcherTimer _timer;
-    private UiSample _ui = new(0, DesktopRendererObservation.Unobserved);
+    private UiSample _ui = new(0, 0, DesktopRendererObservation.Unobserved);
     private volatile bool _stopped;
 
     internal static DesktopLivenessObservation? TryStart(string? path, Dispatcher dispatcher,
@@ -32,7 +32,8 @@ internal sealed class DesktopLivenessObservation : IDisposable
         Func<DesktopRendererObservation> readRenderer)
     {
         _timer = new(DispatcherPriority.Background, dispatcher) { Interval = Interval };
-        _timer.Tick += (_, _) => Volatile.Write(ref _ui, new(_ui.Sequence + 1, readRenderer()));
+        _timer.Tick += (_, _) =>
+            Volatile.Write(ref _ui, new(_ui.Sequence + 1, Stopwatch.GetTimestamp(), readRenderer()));
         _timer.Start();
         _ = Task.Run(() => WriteSamplesAsync(path, dispatcher));
     }
@@ -51,7 +52,8 @@ internal sealed class DesktopLivenessObservation : IDisposable
             {
                 if (_stopped) break;
                 var sample = Volatile.Read(ref _ui);
-                await writer.WriteLineAsync(FormattableString.Invariant($"{seq} {sample.Sequence} {sample.Renderer}"));
+                await writer.WriteLineAsync(FormattableString.Invariant(
+                    $"{seq} {sample.Sequence} {sample.ObservedAt} {sample.Renderer}"));
             }
         }
         catch { /* Optional evidence must never make desktop operation depend on the sink. */ }

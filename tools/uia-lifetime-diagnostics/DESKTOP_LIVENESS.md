@@ -11,7 +11,9 @@ process with the launcher's `System.Diagnostics.Process` handle and the sample
 path. It checks process exit, the background writer's progress, and dispatcher
 progress separately. The renderer field records the last event observable
 through WebView2. Use `renderer_sample_fresh` to see whether the dispatcher
-sampled that observation during the measurement window.
+sampled that observation during the measurement window. The observer uses
+the dispatcher tick's monotonic timestamp to exclude a delayed publication
+of a sample taken before the window.
 
 The local raw file uses process ID and start time for ownership validation.
 The emitted JSON excludes those values, paths, URLs, credentials and content.

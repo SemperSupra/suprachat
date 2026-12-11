@@ -26,10 +26,18 @@ try {
 
     $healthy = Wait-Renderer 'NavigationSucceeded'
     $foreign = Join-Path $root.FullName 'foreign.txt'
-    @('suprachat-desktop-liveness/v1 1 1', '1 1 NavigationSucceeded') | Set-Content -LiteralPath $foreign
+    @("suprachat-desktop-liveness/v1 $($child.Id) 1", '1 1 1 NavigationSucceeded') | Set-Content -LiteralPath $foreign
     $wrongProcess = & $observe -Process $child -SampleFile $foreign -WindowMilliseconds 1000 | ConvertFrom-Json
     if ($wrongProcess.status -cne 'UNOBSERVED' -or $wrongProcess.renderer_sample_fresh) {
         throw 'FOREIGN_PROCESS_SAMPLE_ACCEPTED'
+    }
+    $stale = Join-Path $root.FullName 'stale.txt'
+    $header = "suprachat-desktop-liveness/v1 $($child.Id) $($child.StartTime.ToUniversalTime().Ticks)"
+    [IO.File]::WriteAllText($stale, "$header`n1 1 1 NavigationSucceeded`n2 1 PRIVATE-TRAILING-FRAGMENT")
+    $stalledProducer = & $observe -Process $child -SampleFile $stale -WindowMilliseconds 1000 | ConvertFrom-Json
+    if ($stalledProducer.status -cne 'PRODUCER_NOT_ADVANCING' -or
+        $stalledProducer.renderer_sample_fresh -or $stalledProducer.last_renderer_observation -cne 'NavigationSucceeded') {
+        throw 'STALE_PRODUCER_MISCLASSIFIED'
     }
 
     New-Item -ItemType File -Path (Join-Path $root.FullName 'stall') | Out-Null
@@ -40,11 +48,12 @@ try {
     }
     $blocked = & $observe -Process $child -SampleFile $samples -WindowMilliseconds 1800 | ConvertFrom-Json
     if ($blocked.status -cne 'DISPATCHER_NOT_ADVANCING' -or !$blocked.process_alive -or
-        $blocked.producer_delta -le 0 -or $blocked.dispatcher_delta -ne 0 -or $blocked.renderer_sample_fresh) {
+        $blocked.producer_delta -le 0 -or $blocked.renderer_sample_fresh) {
+        Write-Output ($blocked | ConvertTo-Json -Compress)
         throw 'STALL_VANTAGE_MISMATCH'
     }
-
     New-Item -ItemType File -Path (Join-Path $root.FullName 'renderer-loss') | Out-Null
+    New-Item -ItemType File -Path (Join-Path $root.FullName 'leave-stall') | Out-Null
     $renderer = Wait-Renderer 'RendererExited'
     New-Item -ItemType File -Path (Join-Path $root.FullName 'exit') | Out-Null
     if (!$child.WaitForExit(6000) -or $child.ExitCode -ne 0) { throw 'FIXTURE_EXIT_NOT_OBSERVED' }
@@ -56,12 +65,13 @@ try {
         owned_native_dispatcher = $true
         separate_observer_process = $true
         healthy = $healthy
+        stale_producer = $stalledProducer
         blocked_dispatcher = $blocked
         renderer_loss_with_dispatcher_alive = $renderer
         exited_process = $exited
         foreign_sample_refused = $true
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ReceiptPath -Encoding utf8
-    Write-Output 'DESKTOP_LIVENESS_PASS dispatcher_stall=true renderer_state_separate=true process_exit=true foreign_sample_refused=true'
+    Write-Output 'DESKTOP_LIVENESS_PASS dispatcher_stall=true renderer_state_separate=true process_exit=true foreign_sample_refused=true stale_producer_distinct=true'
 } finally {
     if ($child) {
         if (!$child.HasExited) { $child.Kill(); $null = $child.WaitForExit(5000) }

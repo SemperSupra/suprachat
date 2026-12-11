@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -35,7 +36,13 @@ public sealed class FixtureApp : Application
                     blocked = true;
                     File.WriteAllText(Path.Combine(root, "stall-entered"), "");
                     // Fixture only. Deliberately stop the real dispatcher while leaving the worker alive.
-                    Thread.Sleep(TimeSpan.FromSeconds(5));
+                    Task.Run(async () =>
+                    {
+                        var wait = Stopwatch.StartNew();
+                        while (wait.Elapsed < TimeSpan.FromSeconds(12) &&
+                            !File.Exists(Path.Combine(root, "leave-stall")))
+                            await Task.Delay(25);
+                    }).GetAwaiter().GetResult();
                 }
                 if (File.Exists(Path.Combine(root, "renderer-loss")))
                     renderer = DesktopRendererObservation.RendererExited;

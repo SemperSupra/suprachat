@@ -13,7 +13,12 @@ function Read-BoundSample([string]$expectedHeader) {
             [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         try {
             $buffer = [byte[]]::new(16385)
-            $used = $stream.ReadAtLeast($buffer, $buffer.Length, $false)
+            $used = 0
+            while ($used -lt $buffer.Length) {
+                $count = $stream.Read($buffer, $used, $buffer.Length - $used)
+                if ($count -eq 0) { break }
+                $used += $count
+            }
         } finally { $stream.Dispose() }
     } catch { return }
     if ($used -eq $buffer.Length) { return }
@@ -21,20 +26,26 @@ function Read-BoundSample([string]$expectedHeader) {
     if ($lines.Count -lt 3 -or $lines[0] -cne $expectedHeader) { return }
     $producer = 0
     $dispatcher = 0
+    $observedAt = 0L
     for ($i = 1; $i -lt ($lines.Count - 1); $i++) {
         # A concurrent append can leave a partial last line. Only newline-terminated samples qualify.
-        if ($lines[$i] -cnotmatch '^([1-9][0-9]{0,2}) (0|[1-9][0-9]{0,3}) (Unobserved|Navigating|NavigationSucceeded|NavigationFailed|BrowserExited|RendererExited|RendererUnresponsive)$') {
+        if ($lines[$i] -cnotmatch '^([1-9][0-9]{0,2}) (0|[1-9][0-9]{0,3}) (0|[1-9][0-9]{0,18}) (Unobserved|Navigating|NavigationSucceeded|NavigationFailed|BrowserExited|RendererExited|RendererUnresponsive)$') {
             return
         }
         $nextDispatcher = [int]$Matches[2]
-        if ([int]$Matches[1] -ne ($producer + 1) -or $producer -ge 240 -or $nextDispatcher -lt $dispatcher) {
+        $nextObservedAt = 0L
+        if (![long]::TryParse($Matches[3], [ref]$nextObservedAt) -or
+            [int]$Matches[1] -ne ($producer + 1) -or $producer -ge 240 -or
+            $nextDispatcher -lt $dispatcher -or $nextObservedAt -lt $observedAt) {
             return
         }
         $producer++
         $dispatcher = $nextDispatcher
-        $renderer = $Matches[3]
+        $observedAt = $nextObservedAt
+        $renderer = $Matches[4]
     }
-    [pscustomobject]@{ Producer = $producer; Dispatcher = $dispatcher; Renderer = $renderer }
+    if ($observedAt -gt [Diagnostics.Stopwatch]::GetTimestamp()) { return }
+    [pscustomobject]@{ Producer = $producer; Dispatcher = $dispatcher; ObservedAt = $observedAt; Renderer = $renderer }
 }
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -45,6 +56,7 @@ if (!$Process.HasExited) {
     catch { $header = $null }
     if ($header) {
         $first = Read-BoundSample $header
+        $windowStarted = [Diagnostics.Stopwatch]::GetTimestamp()
         $null = $Process.WaitForExit($WindowMilliseconds)
         $last = Read-BoundSample $header
     }
@@ -55,7 +67,7 @@ $status = if ($Process.HasExited) { 'PROCESS_EXITED' }
     elseif ($last.Producer -eq $first.Producer -and $last.Producer -eq 240) { 'CAPTURE_COMPLETE' }
     elseif ($last.Producer -eq $first.Producer) { 'PRODUCER_NOT_ADVANCING' }
     elseif ($last.Dispatcher -eq 0) { 'DISPATCHER_UNOBSERVED' }
-    elseif ($last.Dispatcher -eq $first.Dispatcher) { 'DISPATCHER_NOT_ADVANCING' }
+    elseif ($last.Dispatcher -eq $first.Dispatcher -or $last.ObservedAt -lt $windowStarted) { 'DISPATCHER_NOT_ADVANCING' }
     else { 'DISPATCHER_ADVANCING' }
 
 [ordered]@{
