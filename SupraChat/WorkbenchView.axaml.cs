@@ -238,7 +238,8 @@ public partial class WorkbenchView : UserControl
             SessionTerminalHost.TerminalPhase.StopRequested => ("Stop requested", DescribeTerminalStop(status.Observation)),
             SessionTerminalHost.TerminalPhase.StopUnverified => ("Stop unverified",
                 DescribeTerminalStop(status.Observation) + " New commands remain blocked."),
-            SessionTerminalHost.TerminalPhase.Stopped => ("Local exit verified", "The local process exited and its output drained after stop was requested."),
+            SessionTerminalHost.TerminalPhase.LocalExitAfterStop => ("Shell exit observed",
+                "The shell exited and both streams drained after Stop. Descendant shutdown remains unverified."),
             SessionTerminalHost.TerminalPhase.Exited => ($"Exit: {status.ExitCode}", ""),
             SessionTerminalHost.TerminalPhase.Failed => ("Launch failed", "The local command could not start."),
             _ => ("Shell Ready", "")

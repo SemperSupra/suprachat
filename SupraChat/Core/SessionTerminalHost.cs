@@ -29,7 +29,7 @@ public sealed class SessionTerminalHost : IDisposable
     public event Action<bool>? StateChanged;
     internal event Action? StatusChanged;
 
-    internal enum TerminalPhase { Ready, Running, StopRequested, StopUnverified, Stopped, Exited, Failed }
+    internal enum TerminalPhase { Ready, Running, StopRequested, StopUnverified, LocalExitAfterStop, Exited, Failed }
     internal sealed record TerminalStatus(TerminalPhase Phase, int? ExitCode = null, bool CanStop = false,
         LocalTerminalObservation? Observation = null);
     private enum CompletionSignal { ProcessExit, StdoutEof, StderrEof }
@@ -276,7 +276,7 @@ public sealed class SessionTerminalHost : IDisposable
 
         lock (_lock)
         {
-            _status = new(pendingStop is null ? TerminalPhase.Exited : TerminalPhase.Stopped, exitCode,
+            _status = new(pendingStop is null ? TerminalPhase.Exited : TerminalPhase.LocalExitAfterStop, exitCode,
                 Observation: run.Observation);
             run.Observe(TraceEventKind.Completed, TraceOutcome.Observed);
             _activeRun = null;
