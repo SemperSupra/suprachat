@@ -8,19 +8,22 @@ internal static class WindowsWebUiDraft
 {
     internal sealed record Result(string Status, LocalWebUiText? WebUi = null, LocalWebUiDiagnostic? Diagnostic = null);
 
-    internal static async Task<Result> RequestAsync(CoreWebView2 core, string expectedUri, string scope,
+    internal static async Task<Result> RequestAsync(WindowsWebUiDocument document, string expectedUri, string scope,
         string? revision, string? draft, CancellationToken token, bool diagnosticOnly = false)
     {
         token.ThrowIfCancellationRequested();
+        if (document.Generation is not { } generation) return new("WEBUI_DOCUMENT_UNAVAILABLE");
+        var core = document.Core;
         if (!string.Equals(core.Source, expectedUri, StringComparison.Ordinal))
             return new("CONVERSATION_CHANGED");
 
-        var arguments = JsonSerializer.Serialize(new { expectedUri, scope, revision, draft, diagnosticOnly,
+        var arguments = JsonSerializer.Serialize(new { expectedUri, scope = scope + "/" + generation.ToString("N"),
+            revision, draft, diagnosticOnly,
             draftLimit = LocalSessionsControl.DraftLimit, outputLimit = LocalSessionsControl.OutputLimit });
         try
         {
             var result = await core.ExecuteScriptAsync($"({Script})({arguments})").WaitAsync(token);
-            if (!string.Equals(core.Source, expectedUri, StringComparison.Ordinal))
+            if (document.Generation != generation || !string.Equals(core.Source, expectedUri, StringComparison.Ordinal))
                 return new(draft is null ? "CONVERSATION_CHANGED" : "DRAFT_STATE_UNKNOWN");
             return JsonSerializer.Deserialize<Result>(result) ?? new("WEBUI_UNAVAILABLE");
         }
