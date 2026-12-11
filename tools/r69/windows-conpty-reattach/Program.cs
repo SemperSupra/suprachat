@@ -108,9 +108,11 @@ static async Task<int> RunSupervisor()
         }
         Require(terminal.Send("q"), "exit_input_refused");
         Require(await terminal.Completion.WaitAsync(token) == 0, "child_exit_failed");
+        Require(terminal.ScopeEmptyObserved, "NATIVE_SCOPE_NOT_EMPTY_AFTER_EXIT");
         Require(!terminal.Send("x"),"POST_EXIT_INPUT_ADMITTED");
         Require(File.ReadAllBytes(product).SequenceEqual(raw),"PRODUCT_REPLACED");
         var digest=Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant();
+        await VerifyOwnedStop(executable, root, token);
         var target=Environment.GetEnvironmentVariable("R84_CONPTY_OUTPUT");
         if(!string.IsNullOrWhiteSpace(target))
         {
@@ -123,12 +125,14 @@ static async Task<int> RunSupervisor()
                 native_conpty=true,separate_clients=true,same_owned_child=true,
                 wrong_attempt_refused=true,duplicate_attach_refused=true,duplicate_input_refused=true,
                 post_exit_input_refused=true,no_product_before_reattach=true,exit_observed=true,exit_code=0,
-                terminal_completion_observed=true,rows=128,result_sha256=digest,attempt_id=attempt,
+                terminal_completion_observed=true,scope_empty_after_exit=true,scope_empty_after_stop=true,
+                rows=128,result_sha256=digest,attempt_id=attempt,
                 production_authority=false,product_integration="NOT_TESTED",host_reboot="NOT_TESTED"
             },new JsonSerializerOptions{WriteIndented=true}));
         }
         Console.WriteLine("PASS distinct_client_processes same_child wrong_attempt_refused duplicate_refused exit_and_pipe_cleanup");
         Console.WriteLine("R84_ACTUAL_CONPTY_PRODUCT_PASS");
+        Console.WriteLine("CONPTY_OWNED_SCOPE_PASS clean_exit=true scoped_stop=true");
         return 0;
 
         async Task ServeClient(string scenario, int count)
@@ -201,6 +205,33 @@ static async Task<int> RunSupervisor()
         }
         // Only the fresh runner-owned directory is eligible for cleanup.
         Directory.Delete(root,recursive:true);
+    }
+}
+
+static async Task VerifyOwnedStop(string executable, string root, CancellationToken token)
+{
+    var started = Channel.CreateUnbounded<string>();
+    var terminal = new WindowsInteractiveTerminal(executable, "child", root, null, 100, 20,
+        chunk => started.Writer.TryWrite(chunk));
+    try
+    {
+        var buffer = "";
+        while (!Regex.IsMatch(buffer, @"\[r69:\d+:0\]"))
+        {
+            Require(buffer.Length < 8192, "STOP_FIXTURE_START_UNOBSERVED");
+            buffer += await started.Reader.ReadAsync(token);
+        }
+        terminal.Stop();
+        Require(await terminal.Completion.WaitAsync(token) == 1 && terminal.ScopeEmptyObserved &&
+            !terminal.Send("x"), "NATIVE_SCOPE_STOP_UNVERIFIED");
+    }
+    finally
+    {
+        if (!terminal.Completion.IsCompleted)
+        {
+            terminal.Stop();
+            await terminal.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 }
 
