@@ -332,7 +332,19 @@ internal sealed class ProbeApp : Application
             };
         }
         catch (ProbeAssertionException ex) { failedCheck = ex.Check; }
-        catch { /* Fixed phase receipts only: no COM/URL/provider error details. */ }
+        catch (Exception ex)
+        {
+            failedCheck = ex switch
+            {
+                TimeoutException => "timeout",
+                OperationCanceledException => "cancelled",
+                IOException => "io",
+                UnauthorizedAccessException => "access-denied",
+                NullReferenceException => "missing-value",
+                InvalidOperationException => "invalid-state",
+                _ => "unexpected"
+            };
+        }
         finally
         {
             foreach (var adapter in sharedAdapters) { try { await adapter.DisposeAsync(); } catch { } }

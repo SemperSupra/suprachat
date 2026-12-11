@@ -21,6 +21,7 @@ internal static class WebUiDraftChecks
             document.Generation is { } generation && generation != initialGeneration);
         Require(document.LastRendererObservation == DesktopRendererObservation.NavigationSucceeded,
             "native-renderer-navigation-not-observed");
+        Phase = "initial-composer";
         async Task Mutate(string script, string check) =>
             Require(await core.ExecuteScriptAsync("(() => {\n" + script + "\nreturn true; })()")
                 .WaitAsync(lifetime.Token) == "true", check);
@@ -55,6 +56,7 @@ internal static class WebUiDraftChecks
             """, "fixture-human-edit");
         Require((await Request(revision, "Agent proposal")).Status == "STALE_DRAFT", "human-edit-invalidated-revision");
 
+        Phase = "composer-mutation-and-staging";
         var current = (await Request()).WebUi!.Draft!;
         await Mutate("""
             const editor = document.querySelector('#prompt-textarea');
@@ -82,6 +84,7 @@ internal static class WebUiDraftChecks
         Require(await core.ExecuteScriptAsync("fixtureEffects.inputs >= 3 && fixtureEffects.submits === 0")
             .WaitAsync(lifetime.Token) == "true", "input-observed-without-submission");
 
+        Phase = "compact-composer";
         await Mutate("""
             const editor = document.querySelector('#prompt-textarea');
             editor.id = 'mobile-composer-prompt';
@@ -97,6 +100,7 @@ internal static class WebUiDraftChecks
         Require((await Request(compactStaged.WebUi!.Draft!.Revision, "Replacement")).Status is
             "DRAFT_OCCUPIED" or "DRAFT_IN_USE", "compact-existing-draft-preserved");
 
+        Phase = "drift-observation";
         await Mutate("""
             const duplicate = document.createElement('div');
             duplicate.id = 'prompt-textarea';
@@ -139,6 +143,7 @@ internal static class WebUiDraftChecks
             """)
             .WaitAsync(lifetime.Token) == "true", "drift-left-draft-and-send-untouched");
 
+        Phase = "composer-replacement";
         await Mutate("""
             const editor = document.querySelector('#synthetic-new-composer');
             editor.id = 'mobile-composer-prompt';

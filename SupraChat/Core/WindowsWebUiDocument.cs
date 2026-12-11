@@ -11,7 +11,7 @@ internal sealed class WindowsWebUiDocument : IDisposable
     private bool _ready = true;
     private bool _disposed;
     private readonly Func<string, Task<string>> _executeScript;
-    private Task? _draftSettlement;
+    private Task? _draftExecution;
 
     internal WindowsWebUiDocument(CoreWebView2 core, Func<string, Task<string>>? executeScript = null)
     {
@@ -35,14 +35,26 @@ internal sealed class WindowsWebUiDocument : IDisposable
     internal DesktopRendererObservation LastRendererObservation { get; private set; }
     internal Guid? Generation => _ready && !_disposed ? _generation : null;
     internal Guid DraftObservationEpoch { get; private set; } = Guid.NewGuid();
-    internal bool DraftDispatchPending => _draftSettlement is { IsCompleted: false };
+    internal bool DraftDispatchPending
+    {
+        get
+        {
+            if (_draftExecution is { IsCompleted: false }) return true;
+            _draftExecution = null;
+            return false;
+        }
+    }
 
     internal void InvalidateDraftObservations() => DraftObservationEpoch = Guid.NewGuid();
 
     internal Task<string> StartScript(string script, bool changesDraft)
     {
         var execution = _executeScript(script);
-        if (changesDraft) _draftSettlement = ObserveSettlementAsync(execution);
+        if (changesDraft)
+        {
+            _draftExecution = execution;
+            _ = ObserveSettlementAsync(execution);
+        }
         return execution;
     }
 
