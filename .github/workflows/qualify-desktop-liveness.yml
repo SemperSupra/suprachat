@@ -1,0 +1,35 @@
+name: Qualify out-of-process desktop liveness
+on:
+  pull_request:
+    paths:
+      - 'SupraChat.DesktopLivenessTests/**'
+      - 'SupraChat/Core/DesktopLivenessObservation.cs'
+      - 'SupraChat/Core/WindowsWebUiDocument.cs'
+      - 'tools/uia-lifetime-diagnostics/Measure-SupraChatDesktopLiveness.ps1'
+      - 'tools/uia-lifetime-diagnostics/tests/Test-DesktopLiveness.ps1'
+      - '.github/workflows/qualify-desktop-liveness.yml'
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build SupraChat.DesktopLivenessTests/SupraChat.DesktopLivenessTests.csproj -c Release
+      - name: Observe the owned desktop from a separate process
+        shell: pwsh
+        run: |
+          ./tools/uia-lifetime-diagnostics/tests/Test-DesktopLiveness.ps1 `
+            -Fixture ./SupraChat.DesktopLivenessTests/bin/Release/net10.0/SupraChat.DesktopLivenessTests.exe `
+            -ReceiptPath (Join-Path $env:RUNNER_TEMP 'desktop-liveness.json')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-liveness
+          path: ${{ runner.temp }}/desktop-liveness.json
+          if-no-files-found: error

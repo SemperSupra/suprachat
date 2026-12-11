@@ -1,0 +1,51 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
+using SupraChat.Core;
+
+public sealed class FixtureApp : Application
+{
+    internal static string? DirectoryPath { get; set; }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (args.Length != 1 || !Directory.Exists(args[0])) return 2;
+        DirectoryPath = args[0];
+        return AppBuilder.Configure<FixtureApp>().UsePlatformDetect().StartWithClassicDesktopLifetime([]);
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop && DirectoryPath is { } root)
+        {
+            var window = new Window { Width = 260, Height = 140, Title = "SupraChat disposable liveness fixture" };
+            desktop.MainWindow = window;
+            var renderer = DesktopRendererObservation.NavigationSucceeded;
+            var observer = DesktopLivenessObservation.TryStart(
+                Path.Combine(root, "samples.txt"), window.Dispatcher, () => renderer);
+            var controls = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher)
+                { Interval = TimeSpan.FromMilliseconds(100) };
+            var blocked = false;
+            controls.Tick += (_, _) =>
+            {
+                if (!blocked && File.Exists(Path.Combine(root, "stall")))
+                {
+                    blocked = true;
+                    File.WriteAllText(Path.Combine(root, "stall-entered"), "");
+                    // Fixture only. Deliberately stop the real dispatcher while leaving the worker alive.
+                    Thread.Sleep(TimeSpan.FromSeconds(5));
+                }
+                if (File.Exists(Path.Combine(root, "renderer-loss")))
+                    renderer = DesktopRendererObservation.RendererExited;
+                if (File.Exists(Path.Combine(root, "exit")))
+                    desktop.Shutdown();
+            };
+            window.Closed += (_, _) => { controls.Stop(); observer?.Dispose(); };
+            controls.Start();
+        }
+
+        base.OnFrameworkInitializationCompleted();
+    }
+}
