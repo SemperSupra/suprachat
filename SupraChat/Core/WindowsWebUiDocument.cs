@@ -10,10 +10,13 @@ internal sealed class WindowsWebUiDocument : IDisposable
     private Guid _generation = Guid.NewGuid();
     private bool _ready = true;
     private bool _disposed;
+    private readonly Func<string, Task<string>> _executeScript;
+    private Task? _draftExecution;
 
-    internal WindowsWebUiDocument(CoreWebView2 core)
+    internal WindowsWebUiDocument(CoreWebView2 core, Func<string, Task<string>>? executeScript = null)
     {
         Core = core;
+        _executeScript = executeScript ?? core.ExecuteScriptAsync;
         try
         {
             core.NavigationStarting += NavigationStarting;
@@ -31,6 +34,36 @@ internal sealed class WindowsWebUiDocument : IDisposable
     internal CoreWebView2 Core { get; }
     internal DesktopRendererObservation LastRendererObservation { get; private set; }
     internal Guid? Generation => _ready && !_disposed ? _generation : null;
+    internal Guid DraftObservationEpoch { get; private set; } = Guid.NewGuid();
+    internal bool DraftDispatchPending
+    {
+        get
+        {
+            if (_draftExecution is { IsCompleted: false }) return true;
+            _draftExecution = null;
+            return false;
+        }
+    }
+
+    internal void InvalidateDraftObservations() => DraftObservationEpoch = Guid.NewGuid();
+
+    internal Task<string> StartScript(string script, bool changesDraft)
+    {
+        var execution = _executeScript(script);
+        if (changesDraft)
+        {
+            _draftExecution = execution;
+            _ = ObserveSettlementAsync(execution);
+        }
+        return execution;
+    }
+
+    private static async Task ObserveSettlementAsync(Task execution)
+    {
+        // A cancelled caller must leave the native task observable until it settles.
+        try { await execution.ConfigureAwait(false); }
+        catch { /* The caller receives the typed uncertainty if it cannot read the result. */ }
+    }
 
     private void NavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs args)
     {

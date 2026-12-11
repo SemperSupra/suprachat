@@ -332,7 +332,19 @@ internal sealed class ProbeApp : Application
             };
         }
         catch (ProbeAssertionException ex) { failedCheck = ex.Check; }
-        catch { /* Fixed phase receipts only: no COM/URL/provider error details. */ }
+        catch (Exception ex)
+        {
+            failedCheck = ex switch
+            {
+                TimeoutException => "timeout",
+                OperationCanceledException => "cancelled",
+                IOException => "io",
+                UnauthorizedAccessException => "access-denied",
+                NullReferenceException => "missing-value",
+                InvalidOperationException => "invalid-state",
+                _ => "unexpected"
+            };
+        }
         finally
         {
             foreach (var adapter in sharedAdapters) { try { await adapter.DisposeAsync(); } catch { } }
@@ -342,6 +354,7 @@ internal sealed class ProbeApp : Application
             {
                 schema = "suprachat-webview-probe/v1", evidence = "WEBVIEW_NATIVE_OBSERVED",
                 fixture = "SYNTHETIC_LOOPBACK_ONLY", passed, phase, failed_check = failedCheck, details,
+                webui_draft_phase = WebUiDraftChecks.Phase,
                 native_review_phase = NativeReviewUiChecks.Phase,
                 qualification_scope = "NATIVE_SHARED_TRACE_SYNTHETIC_ONLY",
                 completeness = "UNKNOWN", production_admitted = false,
