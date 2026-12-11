@@ -4,7 +4,7 @@ internal enum SyntheticOwnerOperationKind { Start, Pause, Stop, ObserveDrain, Re
 
 internal sealed record SyntheticOwnerSeat(string ActorId, Guid GrantId);
 internal sealed record SyntheticOwnerBinding(string SessionId, SyntheticOwnerSeat Owner,
-    SyntheticOwnerSeat Worker, SyntheticOwnerSeat Witness);
+    SyntheticOwnerSeat Worker, SyntheticOwnerSeat Witness, Guid? TargetIncarnation = null);
 internal sealed record SyntheticStopEvidence(Guid EvidenceId, string SessionId, Guid AttemptId,
     long ControlEpoch, bool WorkerExited, bool OutputDrained);
 internal sealed record SyntheticOwnerOperation(Guid OperationId, string SessionId, long ExpectedEpoch,
@@ -15,7 +15,8 @@ internal sealed record SyntheticOwnerReceipt(SyntheticOwnerOperationKind Kind, s
     HumanControlPhase Phase, Guid AttemptId, bool Applied = false, bool IsReplay = false);
 internal sealed record SyntheticOwnerJournalEntry(SyntheticOwnerOperation Request, SyntheticOwnerReceipt Outcome);
 internal sealed record SyntheticOwnerControlCheckpoint(SyntheticOwnerBinding Binding,
-    SyntheticOwnerJournalEntry[] Journal);
+    SyntheticOwnerJournalEntry[] Journal, SyntheticSessionRevision? SessionRevision = null);
+internal sealed record SyntheticSessionRevision(long Version, bool LifecycleKnown);
 
 public sealed partial class SharedSessionLedger
 {
@@ -39,7 +40,8 @@ public sealed partial class SharedSessionLedger
         return new(checkpoint, persist, controlClock: null, syntheticOwnerFixture: true);
     }
 
-    internal void EnrollSyntheticOwnerControl(SyntheticOwnerBinding binding, Func<SessionLedgerAdmission> admitOwner)
+    internal void EnrollSyntheticOwnerControl(SyntheticOwnerBinding binding, Func<SessionLedgerAdmission> admitOwner,
+        Func<Guid?>? observeTarget = null)
     {
         lock (_gate)
         {
@@ -47,9 +49,9 @@ public sealed partial class SharedSessionLedger
             if (_syntheticOwnerControl is not null) throw new InvalidOperationException("SYNTHETIC_OWNER_ALREADY_ENROLLED");
             var view = InitialSyntheticOwnerControl(binding);
             if (!AdmittedSyntheticActor(binding.SessionId, binding.Owner, "human", admitOwner()) ||
-                !IsActiveSyntheticSession(binding.SessionId))
+                !IsActiveSyntheticSession(binding.SessionId) || !MatchesSyntheticTarget(binding, observeTarget))
                 throw new InvalidOperationException("SYNTHETIC_OWNER_ENROLLMENT_REFUSED");
-            CommitSyntheticOwnerControl(new(binding, []), view);
+            CommitSyntheticOwnerControl(new(binding, [], SessionRevisionFor(binding.SessionId)), view);
         }
     }
 
@@ -63,7 +65,8 @@ public sealed partial class SharedSessionLedger
     }
 
     internal SyntheticOwnerReceipt ExecuteSyntheticOwnerControl(SyntheticOwnerOperation request,
-        Func<SessionLedgerAdmission> admit, Func<SyntheticStopEvidence, bool>? verifyDrain = null)
+        Func<SessionLedgerAdmission> admit, Func<SyntheticStopEvidence, bool>? verifyDrain = null,
+        Func<Guid?>? observeTarget = null)
     {
         lock (_gate)
         {
@@ -77,6 +80,10 @@ public sealed partial class SharedSessionLedger
                 return outcome;
             if (!IsActiveSyntheticSession(request.SessionId))
                 return outcome with { Status = "SYNTHETIC_SESSION_INACTIVE" };
+            if (checkpoint.SessionRevision != SessionRevisionFor(request.SessionId))
+                return outcome with { Status = "SYNTHETIC_SESSION_GENERATION_CHANGED" };
+            if (!MatchesSyntheticTarget(checkpoint.Binding, observeTarget))
+                return outcome with { Status = "SYNTHETIC_TARGET_GENERATION_CHANGED" };
 
             var prior = checkpoint.Journal.FirstOrDefault(e => e.Request.OperationId == request.OperationId);
             if (prior is not null) return prior.Request == request
@@ -92,8 +99,10 @@ public sealed partial class SharedSessionLedger
             // Fixture verification runs inside the existing ledger gate and must
             // neither perform external I/O nor change the operation being observed.
             if (!AdmittedSyntheticActor(request.SessionId, seat, audience, admit()) ||
+                !MatchesSyntheticTarget(checkpoint.Binding, observeTarget) ||
                 !ReferenceEquals(checkpoint, _syntheticOwnerControl) ||
-                !IsActiveSyntheticSession(request.SessionId))
+                !IsActiveSyntheticSession(request.SessionId) ||
+                checkpoint.SessionRevision != SessionRevisionFor(request.SessionId))
                 return Receipt(request, _syntheticOwnerView!, "SYNTHETIC_ADMISSION_CHANGED");
             // Only applied Stop and drain transitions may consume the two reserved entries.
             if (useStopReserve && !outcome.Applied)
@@ -160,6 +169,9 @@ public sealed partial class SharedSessionLedger
     private void RestoreSyntheticOwnerControl(SyntheticOwnerControlCheckpoint checkpoint)
     {
         var current = InitialSyntheticOwnerControl(checkpoint.Binding);
+        if (checkpoint.SessionRevision is { } revision &&
+            (revision.Version < 0 || revision.Version > _sessions[checkpoint.Binding.SessionId].Version))
+            throw new InvalidDataException("INVALID_SYNTHETIC_SESSION_REVISION");
         if (checkpoint.Journal is null || checkpoint.Journal.Length > MaxSyntheticOwnerOperations + EmergencyStopJournalEntries)
             throw new InvalidDataException("INVALID_SYNTHETIC_OWNER_JOURNAL");
         var replay = checkpoint with { Journal = [] };
@@ -186,7 +198,8 @@ public sealed partial class SharedSessionLedger
     private SyntheticOwnerControlView InitialSyntheticOwnerControl(SyntheticOwnerBinding binding)
     {
         if (binding?.SessionId is not { Length: > 0 } sessionId || !_sessions.ContainsKey(sessionId) ||
-            binding.Owner is null || binding.Worker is null || binding.Witness is null)
+            binding.Owner is null || binding.Worker is null || binding.Witness is null ||
+            binding.TargetIncarnation == Guid.Empty)
             throw new InvalidDataException("INVALID_SYNTHETIC_OWNER_ENROLLMENT");
         SyntheticOwnerSeat[] seats = [binding.Owner, binding.Worker, binding.Witness];
         if (seats.Any(s => string.IsNullOrEmpty(s.ActorId) || s.ActorId.Length > 80 ||
@@ -220,6 +233,15 @@ public sealed partial class SharedSessionLedger
 
     private bool IsActiveSyntheticSession(string sessionId) =>
         _sessions.TryGetValue(sessionId, out var session) && !session.IsArchived;
+
+    private SyntheticSessionRevision SessionRevisionFor(string sessionId)
+    {
+        var session = _sessions[sessionId];
+        return new(session.LifecycleVersion ?? session.Version, session.LifecycleVersion.HasValue);
+    }
+
+    private static bool MatchesSyntheticTarget(SyntheticOwnerBinding binding, Func<Guid?>? observeTarget) =>
+        binding.TargetIncarnation is not { } target || observeTarget?.Invoke() == target;
 
     private static bool CanUseStopReserve(SyntheticOwnerControlView current, SyntheticOwnerOperationKind kind) =>
         kind switch

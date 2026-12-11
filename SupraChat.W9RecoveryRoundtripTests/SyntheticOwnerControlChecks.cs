@@ -12,6 +12,7 @@ internal static class SyntheticOwnerControlChecks
     {
         VerifyHostAdmission(Path.Combine(root, "verified-synthetic-owner.sqlite"), readRow);
         VerifyStopReserve(Path.Combine(root, "synthetic-owner-stop-reserve.sqlite"), readRow);
+        VerifyTargetLifecycle(Path.Combine(root, "synthetic-owner-target.sqlite"), readRow);
         var path = Path.Combine(root, "synthetic-owner.sqlite");
         var (binding, start) = Seed(path, readRow);
         var owner = Actor(binding, binding.Owner, "human");
@@ -139,6 +140,57 @@ internal static class SyntheticOwnerControlChecks
             Check(readRow(crashPath).Revision == before + 1, "same operation wrote exactly one SQLite revision");
         }
         Console.WriteLine("SYNTHETIC_DURABLE_OWNER_CONTROL_PASS scope=W9_fixture real_owner=false external_stop=false");
+    }
+
+    private static void VerifyTargetLifecycle(string path, Func<string, (long Revision, string Digest, string Json)> readRow)
+    {
+        SyntheticOwnerBinding binding;
+        SyntheticOwnerOperation started;
+        var target = Guid.NewGuid();
+        Guid? observedTarget = target;
+        Guid? Observe() => observedTarget;
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var ledger = Open(store);
+            var session = ledger.Open("target-fixture", "human", "Disposable target").Session!;
+            binding = new(session.Id, new("fixture-owner", Guid.NewGuid()), new("fixture-worker", Guid.NewGuid()),
+                new("fixture-witness", Guid.NewGuid()), TargetIncarnation: target);
+            SessionLedgerAdmission Owner() => Actor(binding, binding.Owner, "human");
+            RefuseEnrollment(() => ledger.EnrollSyntheticOwnerControl(binding, Owner));
+            ledger.EnrollSyntheticOwnerControl(binding, Owner, Observe);
+            started = Request(binding, 0, SyntheticOwnerOperationKind.Start, Guid.NewGuid());
+            SessionLedgerAdmission Worker() => Actor(binding, binding.Worker, "agent");
+            Check(ledger.ExecuteSyntheticOwnerControl(started, Worker, observeTarget: Observe).Applied,
+                "observed fixture target admitted");
+            var pause = Request(binding, 0, SyntheticOwnerOperationKind.Pause, started.AttemptId);
+            var before = readRow(path).Revision;
+            observedTarget = Guid.NewGuid();
+            Check(ledger.ExecuteSyntheticOwnerControl(pause, Owner, observeTarget: Observe).Status ==
+                "SYNTHETIC_TARGET_GENERATION_CHANGED" && readRow(path).Revision == before,
+                "substituted target cannot commit");
+            observedTarget = target;
+            int observations = 0;
+            Guid? ChangedBeforeCommit() => ++observations == 1 ? target : Guid.NewGuid();
+            Check(ledger.ExecuteSyntheticOwnerControl(pause, Owner, observeTarget: ChangedBeforeCommit).Status ==
+                "SYNTHETIC_ADMISSION_CHANGED" && readRow(path).Revision == before, "target changes during admission fence writes");
+
+            var archived = ledger.Change("target-fixture-archive", "human", session.Id, session.Version, "archive", null);
+            Check(archived.Applied, "archive persisted");
+            Check(ledger.Change("target-fixture-restore", "human", session.Id, archived.Session!.Version, "restore", null).Applied,
+                "restore persisted without an intervening operation");
+        }
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var ledger = Open(store);
+            var before = readRow(path).Revision;
+            SessionLedgerAdmission Worker() => Actor(binding, binding.Worker, "agent");
+            Check(ledger.ExecuteSyntheticOwnerControl(started, Worker, observeTarget: Observe).Status ==
+                "SYNTHETIC_SESSION_GENERATION_CHANGED", "reopen cannot replay across archive and restore");
+            Check(ledger.ExecuteSyntheticOwnerControl(started with { OperationId = Guid.NewGuid() }, Worker,
+                observeTarget: Observe).Status == "SYNTHETIC_SESSION_GENERATION_CHANGED", "reopen cannot apply a new stale operation");
+            Check(readRow(path).Revision == before, "generation refusals do not write");
+        }
+        Console.WriteLine("SYNTHETIC_W9_TARGET_LIFECYCLE_FENCE_PASS real_effect=false");
     }
 
     private static void VerifyStopReserve(string path, Func<string, (long Revision, string Digest, string Json)> readRow)
