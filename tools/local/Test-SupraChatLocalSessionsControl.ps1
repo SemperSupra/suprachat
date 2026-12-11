@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$ReceiptPath,
     [string]$DotNet = 'dotnet',
     [string]$DesktopExe,
-    [string]$AutomationDll
+    [string]$AutomationDll,
+    [switch]$SharedArchiveProbe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,6 +109,7 @@ function Invoke-Agent($Request) {
 }
 
 $desktop = $null
+$ledger = $null
 try {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $DesktopExe
@@ -116,6 +118,36 @@ try {
     $start.EnvironmentVariables['SUPRACHAT_INITIAL_TAB'] = 'Sessions'
     $start.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $profile
     $start.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--disable-background-networking --host-resolver-rules="MAP * ~NOTFOUND"'
+    if ($SharedArchiveProbe) {
+        $receipt.phase = 'shared-authority-start'
+        $reservation = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $reservation.Start()
+        try { $port = $reservation.LocalEndpoint.Port } finally { $reservation.Stop() }
+        $ledgerBase = "http://127.0.0.1:$port"
+        $token = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+        $headers = @{ Authorization = "Bearer $token" }
+        $owner = [Diagnostics.ProcessStartInfo]::new()
+        $owner.FileName = $runtime
+        $owner.Arguments = ('"{0}" session-ledger-host --port {1}' -f $AutomationDll, $port)
+        $owner.UseShellExecute = $false
+        $owner.CreateNoWindow = $true
+        foreach ($process in $owner, $start) {
+            $process.EnvironmentVariables['SUPRACHAT_W6_DISPOSABLE_ONLY'] = 'yes'
+            $process.EnvironmentVariables['SUPRACHAT_LEDGER_TOKEN'] = $token
+            $process.EnvironmentVariables.Remove('SUPRACHAT_LEDGER_STORE')
+            $process.EnvironmentVariables.Remove('SUPRACHAT_W12_SCOPED_WRITES')
+        }
+        $start.EnvironmentVariables['SUPRACHAT_W6_GUI_PORT'] = [string]$port
+        $ledger = [Diagnostics.Process]::Start($owner)
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        $health = $null
+        do {
+            if ($ledger.HasExited) { throw 'SHARED_AUTHORITY_EXITED' }
+            try { $health = Invoke-RestMethod "$ledgerBase/v1/health" -Headers $headers -TimeoutSec 2 }
+            catch { Start-Sleep -Milliseconds 150 }
+        } while (!$health -and $deadline.Elapsed.TotalSeconds -lt 15)
+        if ($health.schema -ne 'suprachat-w6-loopback-session-host/v1') { throw 'SHARED_AUTHORITY_UNAVAILABLE' }
+    }
     $desktop = [Diagnostics.Process]::Start($start)
 
     $receipt.phase = 'ui-consent'
@@ -148,6 +180,52 @@ try {
     $read = @('sessions-local-read', '--endpoint', $endpoint)
     if (!(Invoke-Cli $read).state.text_access) { throw 'TEXT_CONSENT_NOT_PROJECTED' }
     $receipt.checks += 'pane_text_requires_separate_opt_in'
+
+    if ($SharedArchiveProbe) {
+        $receipt.phase = 'external-archive'
+        $draftRead = @('sessions-local-terminal-read', '--endpoint', $endpoint, '--session', $session)
+        $draft = (Invoke-Cli $draftRead).terminal.draft
+        if (!$draft.can_stage) { throw 'ARCHIVE_PROBE_DRAFT_NOT_EMPTY' }
+        $snapshot = Invoke-RestMethod "$ledgerBase/v1/sessions/$session" -Headers $headers -TimeoutSec 2
+        $change = @{
+            idempotencyKey = 'external-archive'; audience = 'automation'; sessionId = $session
+            operation = 'archive'; expectedVersion = $snapshot.version
+        }
+        $post = @{
+            Uri = "$ledgerBase/v1/sessions/change"; Method = 'Post'; Headers = $headers
+            ContentType = 'application/json'; TimeoutSec = 2
+        }
+        $archived = Invoke-RestMethod @post -Body ($change | ConvertTo-Json -Compress)
+        if (!$archived.applied -or !$archived.session.isArchived -or (Read-ControlEndpoint) -ne $endpoint) {
+            throw 'EXTERNAL_ARCHIVE_DID_NOT_LEAVE_CACHED_ENDPOINT'
+        }
+        $result = Invoke-Agent @{jsonrpc='2.0'; id=20; method='sessions/local/terminal/stage'; params=@{
+            endpoint=$endpoint; session=$session; revision=$draft.revision; text='disposable archived draft'
+        }}
+        if ($result.id -ne 20 -or $result.error.data.type -ne 'SESSION_REVOKED') {
+            throw 'ARCHIVED_SESSION_STAGE_NOT_REFUSED'
+        }
+        Invoke-Cli $read 'ENDPOINT_UNAVAILABLE'
+        $change.idempotencyKey = 'external-restore'
+        $change.operation = 'restore'
+        $change.expectedVersion = $archived.session.version
+        $restored = Invoke-RestMethod @post -Body ($change | ConvertTo-Json -Compress)
+        if (!$restored.applied -or $restored.session.isArchived) { throw 'EXTERNAL_RESTORE_FAILED' }
+        Invoke-Cli $read 'ENDPOINT_UNAVAILABLE'
+        $consent = Wait-DesktopControl 'Sessions.LocalControl.TextAccess' -Enabled
+        $consent.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Invoke-DesktopControl 'Sessions.LocalControl'
+        $fresh = Read-ControlEndpoint
+        $restoredDraft = (Invoke-Cli @('sessions-local-terminal-read', '--endpoint', $fresh, '--session', $session)).terminal.draft
+        if ($fresh -eq $endpoint -or !$restoredDraft.can_stage -or $restoredDraft.content.text) {
+            throw 'RESTORE_PRESERVED_STALE_CONSENT_OR_MUTATED_DRAFT'
+        }
+        $receipt.checks += 'shared_authority_archive', 'rpc_rejects_archived_mutation', 'cli_old_endpoint_retired',
+            'restore_requires_new_consent', 'refused_draft_remains_empty'
+        $receipt.passed = $true
+        $receipt.phase = 'verified'
+        exit 0
+    }
 
     $receipt.phase = 'cli-terminal'
     $show = @('sessions-local-show', '--endpoint', $endpoint, '--session')
@@ -314,7 +392,20 @@ try {
         }
         throw
     } finally {
-        $receipt | ConvertTo-Json | Set-Content -LiteralPath $ReceiptPath -Encoding utf8
+        try {
+            if ($ledger) {
+                try {
+                    if (!$ledger.HasExited) { $ledger.Kill() }
+                    if (!$ledger.WaitForExit(4000)) { throw 'SHARED_AUTHORITY_CLEANUP_UNVERIFIED' }
+                } finally { $ledger.Dispose() }
+            }
+        } catch {
+            $receipt.passed = $false
+            $receipt.phase = 'shared-authority-cleanup'
+            throw
+        } finally {
+            $receipt | ConvertTo-Json | Set-Content -LiteralPath $ReceiptPath -Encoding utf8
+        }
     }
 }
 
