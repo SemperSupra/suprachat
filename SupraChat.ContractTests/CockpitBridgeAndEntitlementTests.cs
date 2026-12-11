@@ -266,16 +266,18 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
                 stopUnverified.TrySetResult();
         }
 
-        var scratch = Directory.CreateTempSubdirectory("suprachat-terminal-stop-scope-");
         Process? descendantProcess = null;
-        var output = Path.Combine(scratch.FullName, "child.out").Replace("'", "''", StringComparison.Ordinal);
-        var error = Path.Combine(scratch.FullName, "child.err").Replace("'", "''", StringComparison.Ordinal);
-        var command = OperatingSystem.IsWindows()
-            ? "$worker=Start-Process -FilePath powershell.exe -WindowStyle Hidden " +
-              "-ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 40' " +
-              $"-RedirectStandardOutput '{output}' -RedirectStandardError '{error}' -PassThru -ErrorAction Stop; " +
-              "Write-Output ($PID.ToString() + ':' + $worker.Id.ToString())"
-            : "sleep 40 </dev/null >/dev/null 2>&1 & echo $$:$!";
+        var command = "sleep 40 </dev/null >/dev/null 2>&1 & echo $$:$!";
+        if (OperatingSystem.IsWindows())
+        {
+            var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Fixture process path unavailable");
+            static string Quote(string text) => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
+            var assembly = string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase)
+                ? " " + Quote(typeof(CockpitBridgeAndEntitlementTests).Assembly.Location) : "";
+            // The test apphost creates the child with handle inheritance disabled.
+            command = $"$child = & {Quote(executable)}{assembly} --synthetic-terminal-detached-child; " +
+                "if ($LASTEXITCODE -ne 0) { exit 91 }; Write-Output ($PID.ToString() + ':' + $child)";
+        }
 
         try
         {
@@ -338,7 +340,6 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
                     !descendantProcess.WaitForExit(5000))
                     throw new InvalidOperationException("Disposable descendant cleanup did not complete");
             }
-            scratch.Delete(recursive: true);
         }
     }
 
