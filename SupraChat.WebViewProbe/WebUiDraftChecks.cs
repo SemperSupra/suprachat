@@ -6,8 +6,11 @@ namespace SupraChat.WebViewProbe;
 
 internal static class WebUiDraftChecks
 {
+    internal static string Phase { get; private set; } = "not-started";
+
     internal static async Task<object> RunAsync(CoreWebView2 core, Uri page, Uri alternatePage)
     {
+        Phase = "navigation";
         var uri = page.AbsoluteUri;
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var scope = Guid.NewGuid().ToString("N");
@@ -159,6 +162,7 @@ internal static class WebUiDraftChecks
                     fixtureEffects.inputs === fixtureEffects.beforeDriftInputs + 1 && fixtureEffects.submits === 0
                 """).WaitAsync(lifetime.Token) == "true", "replacement-observed-without-retry-or-send");
 
+        Phase = "same-url-reload";
         var beforeReload = (await Request()).WebUi!.Draft!.Revision;
         var beforeReloadGeneration = document.Generation;
         bool navigationBlocked = false;
@@ -176,12 +180,19 @@ internal static class WebUiDraftChecks
             (await Request()).WebUi?.Draft is { CanStage: true, Content.Text: "" },
             "same-url-reload-retires-previous-document");
 
-        await VerifyCancelledStageAsync(core, uri, lifetime.Token);
-        await VerifyMissingReceiptAsync(lifetime.Token);
-
+        Phase = "foreign-document";
         core.Navigate(alternatePage.AbsoluteUri);
         await PairedAttemptChecks.WaitAsync(() => core.Source == alternatePage.AbsoluteUri && document.Generation is not null);
         Require((await Request()).Status == "CONVERSATION_CHANGED", "foreign-document-refused");
+
+        using var reconciliationDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Phase = "reconciliation-navigation";
+        core.Navigate(uri);
+        await PairedAttemptChecks.WaitAsync(() => core.Source == uri && core.DocumentTitle == "composer-ready" &&
+            document.Generation is not null);
+        await VerifyCancelledStageAsync(core, uri, reconciliationDeadline.Token);
+        await VerifyMissingReceiptAsync();
+        Phase = "complete";
         return new { latest_visible_reply = true, intervening_edit_refused = true, existing_draft_preserved = true,
             foreign_document_refused = true, staged_without_send = true, compact_composer_verified = true,
             ambiguous_and_blocked_refused = true, silent_edit_refused = true,
@@ -192,6 +203,7 @@ internal static class WebUiDraftChecks
 
     private static async Task VerifyCancelledStageAsync(CoreWebView2 core, string uri, CancellationToken lifetime)
     {
+        Phase = "cancelled-fixture-listeners";
         const string lateDraft = "Fixture edit after caller cancellation";
         const string scope = "fixture-cancelled-stage";
         var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -227,11 +239,13 @@ internal static class WebUiDraftChecks
         var generation = document.Generation;
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         holdNext = true;
+        Phase = "cancelled-fixture-dispatch";
         var pending = WindowsWebUiDraft.RequestAsync(document, uri, scope, revision, lateDraft, cancel.Token);
         try
         {
             await dispatched.Task.WaitAsync(lifetime);
             cancel.Cancel();
+            Phase = "cancelled-fixture-fence";
             Require(await pending is { Status: "DRAFT_STATE_UNKNOWN", WebUi: null } &&
                 document.DraftObservationEpoch != epoch && document.Generation == generation,
                 "caller-cancellation-must-retire-evidence-and-preserve-document-identity");
@@ -245,6 +259,7 @@ internal static class WebUiDraftChecks
         }
         finally { release.TrySetResult(); }
 
+        Phase = "cancelled-fixture-settlement";
         await PairedAttemptChecks.WaitAsync(() => !document.DraftDispatchPending);
         var reconciled = await WindowsWebUiDraft.RequestAsync(document, uri, scope, null, null, lifetime);
         Require(reconciled.WebUi?.Draft is { CanStage: false, Content.Text: lateDraft } &&
@@ -253,19 +268,23 @@ internal static class WebUiDraftChecks
             .WaitAsync(lifetime) == "true", "cancelled-edit-may-stage-once-without-send");
     }
 
-    private static async Task VerifyMissingReceiptAsync(CancellationToken lifetime)
+    private static async Task VerifyMissingReceiptAsync()
     {
         foreach (var operation in new[] { "webui/stage", "webui/read" })
         {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            Phase = operation == "webui/stage" ? "missing-stage-receipt" : "missing-read-receipt";
             var endpoint = LocalSessionsControl.Prefix + Guid.NewGuid().ToString("N");
             using var server = new NamedPipeServerStream(endpoint, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            var connected = server.WaitForConnectionAsync(timeout.Token);
             var result = LocalSessionsControl.RequestAsync(endpoint, new LocalSessionsRequest(operation));
-            await server.WaitForConnectionAsync(lifetime);
-            var request = await LocalSessionsControl.ReadAsync<LocalSessionsRequest>(server, lifetime);
+            await Task.WhenAny(connected, result);
+            Require(connected.IsCompletedSuccessfully, "missing-receipt-fixture-client-did-not-connect");
+            var request = await LocalSessionsControl.ReadAsync<LocalSessionsRequest>(server, timeout.Token);
             Require(request.Operation == operation, "missing-receipt-fixture-observed-dispatch");
             server.Disconnect();
-            Require((await result.WaitAsync(lifetime)).Status ==
+            Require((await result.WaitAsync(timeout.Token)).Status ==
                 (operation == "webui/stage" ? "DRAFT_STATE_UNKNOWN" : "ENDPOINT_UNAVAILABLE"),
                 "missing-stage-receipt-must-preserve-uncertainty");
         }
