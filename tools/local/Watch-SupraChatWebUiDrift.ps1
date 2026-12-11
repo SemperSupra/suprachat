@@ -169,27 +169,60 @@ if ($PSCmdlet.ParameterSetName -eq 'Fixture') {
 }
 
 $dll = (Resolve-Path -LiteralPath $AutomationDll).Path
+$coveragePath = Join-Path $output "$([Guid]::NewGuid().ToString('N')).coverage.json"
+$coverage = [ordered]@{
+    schema = 'suprachat-webui-drift-coverage/v1'
+    adapter_sha256 = $adapterHash
+    requested_samples = $Samples
+    attempted_samples = 0
+    not_visible_samples = 0
+    sample_failures = 0
+    incidents_reported = 0
+    composer_samples = [ordered]@{ ready = 0; blocked = 0; missing = 0; ambiguous = 0; unavailable = 0 }
+    watch_completed = $false
+    coverage = 'NONE'
+}
 $previous = $null
 $reported = $null
-for ($sample = 0; $sample -lt $Samples; $sample++) {
-    if ($sample -gt 0) { Start-Sleep -Seconds $IntervalSeconds }
-    $raw = & $Dotnet $dll sessions-local-webui-diagnose --endpoint $Endpoint --session $Session
-    $result = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
-    if (!$result.ok) {
-        if ($result.error.code -cne 'WEBUI_NOT_VISIBLE') { throw 'The bound Sessions diagnostic is unavailable.' }
-        $previous = $null
-        continue
+try {
+    for ($sample = 0; $sample -lt $Samples; $sample++) {
+        if ($sample -gt 0) { Start-Sleep -Seconds $IntervalSeconds }
+        $coverage.attempted_samples++
+        try {
+            $raw = & $Dotnet $dll sessions-local-webui-diagnose --endpoint $Endpoint --session $Session
+            $result = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
+            if ($result.ok -isnot [bool]) { throw 'The Sessions diagnostic envelope is invalid.' }
+            if (!$result.ok) {
+                if ($result.error.code -cne 'WEBUI_NOT_VISIBLE') { throw 'The bound Sessions diagnostic is unavailable.' }
+                $coverage.not_visible_samples++
+                $previous = $null
+                continue
+            }
+            $diagnostic = Get-StructuralDiagnostic $result.value.web_ui_diagnostic
+        } catch {
+            $coverage.sample_failures++
+            throw 'The bound Sessions diagnostic sample failed.'
+        }
+        $coverage.composer_samples[$diagnostic.composer]++
+        if ($diagnostic.composer -notin @('missing', 'ambiguous', 'unavailable') -or
+            ($diagnostic.composer -eq 'missing' -and $diagnostic.other_editable_textboxes -eq 0)) {
+            $previous = $null
+            continue
+        }
+        $signature = $diagnostic | ConvertTo-Json -Compress
+        if ($signature -eq $previous -and $signature -ne $reported) {
+            Save-DriftIncident $diagnostic 'local-sessions'
+            $coverage.incidents_reported++
+            $reported = $signature
+        }
+        $previous = $signature
     }
-    $diagnostic = Get-StructuralDiagnostic $result.value.web_ui_diagnostic
-    if ($diagnostic.composer -notin @('missing', 'ambiguous', 'unavailable') -or
-        ($diagnostic.composer -eq 'missing' -and $diagnostic.other_editable_textboxes -eq 0)) {
-        $previous = $null
-        continue
-    }
-    $signature = $diagnostic | ConvertTo-Json -Compress
-    if ($signature -eq $previous -and $signature -ne $reported) {
-        Save-DriftIncident $diagnostic 'local-sessions'
-        $reported = $signature
-    }
-    $previous = $signature
+    $coverage.watch_completed = $true
+} finally {
+    $observed = $coverage.composer_samples.ready + $coverage.composer_samples.blocked +
+        $coverage.composer_samples.missing + $coverage.composer_samples.ambiguous
+    if ($observed -eq $Samples) { $coverage.coverage = 'COMPLETE' }
+    elseif ($observed -gt 0) { $coverage.coverage = 'PARTIAL' }
+    $json = $coverage | ConvertTo-Json -Depth 4 -Compress
+    [IO.File]::WriteAllText($coveragePath, $json)
 }
