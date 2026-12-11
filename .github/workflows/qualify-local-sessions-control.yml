@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'SupraChat/Core/LocalSessionsControl.cs'
+      - 'SupraChat/Core/SessionTerminalHost.cs'
       - 'SupraChat/Core/LedgerLocalDrafts.cs'
       - 'SupraChat/Core/WindowsWebUiDraft.cs'
       - 'SupraChat/WindowsLocalSessionsPipe.cs'
