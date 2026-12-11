@@ -184,6 +184,28 @@ try {
         if ($d.producer_com_hresult_hex -cne $case.expected -or $raw -match 'PRIVATE' -or
             $d.root_cause -ne 'UNKNOWN' -or $d.failed_qualification_gate_waived) { throw 'PRODUCER_COM_EVIDENCE_CONTRACT' }
     }
+    foreach ($case in @(
+        @{ marker = 'fatal-preferences-save stage=ReplaceExisting depth=0'; phase = 'ReplaceExisting' },
+        @{ marker = 'fatal-preferences-save stage=PrepareDirectory depth=0'; phase = 'PrepareDirectory' },
+        @{ marker = 'fatal-preferences-save stage=PRIVATE_PATH depth=0'; phase = 'UNAVAILABLE' },
+        @{ marker = 'fatal-preferences-save stage=ReplaceExisting depth=9'; phase = 'UNAVAILABLE' },
+        @{ marker = 'fatal-preferences-save stage=ReplaceExisting depth=0 secret=PRIVATE_PATH'; phase = 'UNAVAILABLE' }
+    )) {
+        @(
+            ($ts + 'fatal-startup-exception'),
+            ($ts + 'fatal-exception-kind=ACCESS_DENIED'),
+            ($ts + $case.marker),
+            ($ts + 'PRIVATE-RAW-EXCEPTION')
+        ) | Set-Content -LiteralPath $startup -Encoding UTF8
+        $raw = & $tool -StartupLog $startup
+        $d = $raw | ConvertFrom-Json
+        $depth = if ($case.phase -ceq 'UNAVAILABLE') { $null } else { 0 }
+        if ($d.producer_preferences_save_stage -cne $case.phase -or
+            $d.producer_preferences_save_inner_depth -ne $depth -or
+            $raw -match 'PRIVATE' -or $d.root_cause -cne 'UNKNOWN') {
+            throw 'PREFERENCES_FAILURE_REDACTION_INVALID'
+        }
+    }
     Write-Output '{"schema":"suprachat-r55-uia-privacy-test/v3","result":"PASS","synthetic_only":true,"ui_automation_passed":false,"root_cause":"UNKNOWN"}'
 }
 finally {

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace SupraChat.Core;
@@ -16,6 +17,11 @@ internal enum ChatWebViewStage
     NavigationSucceeded, NavigationFailed, WindowClosed
 }
 
+internal enum PreferencesSaveStage
+{
+    PrepareDirectory, WriteTemporary, RestrictTemporary, ReplaceExisting, RestrictPublished
+}
+
 /// <summary>
 /// Optional categorical diagnostics only. Never changes exception handling,
 /// walks arbitrary object properties, exports messages/stacks, or admits effects.
@@ -26,6 +32,30 @@ public static class StartupLifecycleObservation
     private const int ChatWebViewMarkerLimit = 64;
     private static readonly object ChatWebViewMarkerGate = new();
     private static int _chatWebViewSequence;
+    private sealed record PreferencesFailure(PreferencesSaveStage Stage);
+    private static readonly ConditionalWeakTable<Exception, PreferencesFailure> PreferencesFailures = new();
+
+    internal static void MarkPreferencesSaveFailure(Exception exception, PreferencesSaveStage stage)
+    {
+        try { PreferencesFailures.GetValue(exception, _ => new(stage)); }
+        catch { /* Diagnostics cannot replace the original exception. */ }
+    }
+
+    internal static string? DescribePreferencesSaveFailure(Exception exception)
+    {
+        try
+        {
+            Exception? current = exception;
+            for (var depth = 0; depth < 9 && current is not null; depth++, current = current.InnerException)
+            {
+                if (PreferencesFailures.TryGetValue(current, out var failure))
+                    return FormattableString.Invariant(
+                        $"fatal-preferences-save stage={failure.Stage} depth={depth}");
+            }
+        }
+        catch { /* The optional marker cannot change exception handling. */ }
+        return null;
+    }
 
     internal static void WriteChatWebViewStage(ChatWebViewStage stage, int mountEpoch)
     {

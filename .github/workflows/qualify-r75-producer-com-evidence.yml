@@ -4,6 +4,7 @@ on:
     paths:
       - 'SupraChat/Program.cs'
       - 'SupraChat/Core/StartupLifecycleObservation.cs'
+      - 'SupraChat/Core/AccessibilityPreferences.cs'
       - 'tools/uia-lifetime-diagnostics/**'
       - 'SupraChat.ComEvidenceTests/**'
       - '.github/workflows/qualify-r75-producer-com-evidence.yml'
