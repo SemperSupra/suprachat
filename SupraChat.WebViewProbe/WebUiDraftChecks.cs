@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using Microsoft.Web.WebView2.Core;
 using SupraChat.Core;
 
@@ -175,6 +176,9 @@ internal static class WebUiDraftChecks
             (await Request()).WebUi?.Draft is { CanStage: true, Content.Text: "" },
             "same-url-reload-retires-previous-document");
 
+        await VerifyCancelledStageAsync(core, uri, lifetime.Token);
+        await VerifyMissingReceiptAsync(lifetime.Token);
+
         core.Navigate(alternatePage.AbsoluteUri);
         await PairedAttemptChecks.WaitAsync(() => core.Source == alternatePage.AbsoluteUri && document.Generation is not null);
         Require((await Request()).Status == "CONVERSATION_CHANGED", "foreign-document-refused");
@@ -182,7 +186,89 @@ internal static class WebUiDraftChecks
             foreign_document_refused = true, staged_without_send = true, compact_composer_verified = true,
             ambiguous_and_blocked_refused = true, silent_edit_refused = true,
             replaced_target_outcome_unknown = true, same_url_reload_fenced = true,
-            native_renderer_navigation_observed = true, drift = drift.Diagnostic };
+            native_renderer_navigation_observed = true, cancelled_stage_outcome_unknown = true,
+            in_flight_stage_fenced = true, missing_stage_receipt_unknown = true, drift = drift.Diagnostic };
+    }
+
+    private static async Task VerifyCancelledStageAsync(CoreWebView2 core, string uri, CancellationToken lifetime)
+    {
+        const string lateDraft = "Fixture edit after caller cancellation";
+        const string scope = "fixture-cancelled-stage";
+        var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdNext = false;
+        using var document = new WindowsWebUiDocument(core, ExecuteAsync);
+        async Task<string> ExecuteAsync(string script)
+        {
+            if (holdNext)
+            {
+                holdNext = false;
+                dispatched.SetResult();
+                await release.Task.WaitAsync(lifetime);
+            }
+            return await core.ExecuteScriptAsync(script);
+        }
+
+        Require(await core.ExecuteScriptAsync("""
+            (() => {
+                window.cancelFixture = {inputs: 0, submits: 0};
+                document.querySelector('#prompt-textarea').addEventListener('input', () => cancelFixture.inputs++);
+                document.querySelector('form').addEventListener('submit', event => {
+                    event.preventDefault();
+                    cancelFixture.submits++;
+                });
+                return true;
+            })()
+            """).WaitAsync(lifetime) == "true", "cancelled-fixture-listeners");
+        var initial = await WindowsWebUiDraft.RequestAsync(document, uri, scope, null, null, lifetime);
+        Require(initial.WebUi?.Draft is { CanStage: true, Content.Text: "" }, "cancelled-fixture-initial-composer");
+        var revision = initial.WebUi!.Draft!.Revision;
+        var epoch = document.DraftObservationEpoch;
+        var generation = document.Generation;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        holdNext = true;
+        var pending = WindowsWebUiDraft.RequestAsync(document, uri, scope, revision, lateDraft, cancel.Token);
+        try
+        {
+            await dispatched.Task.WaitAsync(lifetime);
+            cancel.Cancel();
+            Require(await pending is { Status: "DRAFT_STATE_UNKNOWN", WebUi: null } &&
+                document.DraftObservationEpoch != epoch && document.Generation == generation,
+                "caller-cancellation-must-retire-evidence-and-preserve-document-identity");
+            Require((await WindowsWebUiDraft.RequestAsync(document, uri, scope, revision, lateDraft, lifetime)).Status ==
+                "WEBUI_DRAFT_IN_FLIGHT", "pending-edit-must-refuse-overlapping-stage");
+            Require((await WindowsWebUiDraft.RequestAsync(document, uri, scope, null, null, lifetime)).Status ==
+                "WEBUI_DRAFT_IN_FLIGHT", "pending-edit-must-not-publish-stable-draft-read");
+            Require(await WindowsWebUiDraft.RequestAsync(document, uri, "", null, null, lifetime, diagnosticOnly: true)
+                is { Status: "OBSERVED", WebUi: null, Diagnostic.Composer: "ready" },
+                "pending-edit-keeps-structural-observation");
+        }
+        finally { release.TrySetResult(); }
+
+        await PairedAttemptChecks.WaitAsync(() => !document.DraftDispatchPending);
+        var reconciled = await WindowsWebUiDraft.RequestAsync(document, uri, scope, null, null, lifetime);
+        Require(reconciled.WebUi?.Draft is { CanStage: false, Content.Text: lateDraft } &&
+            reconciled.WebUi.Draft.Revision != revision, "late-edit-needs-fresh-readback");
+        Require(await core.ExecuteScriptAsync("window.cancelFixture.inputs === 1 && window.cancelFixture.submits === 0")
+            .WaitAsync(lifetime) == "true", "cancelled-edit-may-stage-once-without-send");
+    }
+
+    private static async Task VerifyMissingReceiptAsync(CancellationToken lifetime)
+    {
+        foreach (var operation in new[] { "webui/stage", "webui/read" })
+        {
+            var endpoint = LocalSessionsControl.Prefix + Guid.NewGuid().ToString("N");
+            using var server = new NamedPipeServerStream(endpoint, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            var result = LocalSessionsControl.RequestAsync(endpoint, new LocalSessionsRequest(operation));
+            await server.WaitForConnectionAsync(lifetime);
+            var request = await LocalSessionsControl.ReadAsync<LocalSessionsRequest>(server, lifetime);
+            Require(request.Operation == operation, "missing-receipt-fixture-observed-dispatch");
+            server.Disconnect();
+            Require((await result.WaitAsync(lifetime)).Status ==
+                (operation == "webui/stage" ? "DRAFT_STATE_UNKNOWN" : "ENDPOINT_UNAVAILABLE"),
+                "missing-stage-receipt-must-preserve-uncertainty");
+        }
     }
 
     private static void Require(bool condition, string check)
