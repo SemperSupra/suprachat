@@ -10,8 +10,11 @@ internal static class WebUiDraftChecks
         var uri = page.AbsoluteUri;
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var scope = Guid.NewGuid().ToString("N");
+        using var document = new WindowsWebUiDocument(core);
+        var initialGeneration = document.Generation;
         core.Navigate(uri);
-        await PairedAttemptChecks.WaitAsync(() => core.Source == uri && core.DocumentTitle == "composer-ready");
+        await PairedAttemptChecks.WaitAsync(() => core.Source == uri && core.DocumentTitle == "composer-ready" &&
+            document.Generation is { } generation && generation != initialGeneration);
         async Task Mutate(string script, string check) =>
             Require(await core.ExecuteScriptAsync("(() => {\n" + script + "\nreturn true; })()")
                 .WaitAsync(lifetime.Token) == "true", check);
@@ -26,9 +29,9 @@ internal static class WebUiDraftChecks
             """, "fixture-listeners-installed");
 
         Task<WindowsWebUiDraft.Result> Request(string? revision = null, string? draft = null, string? grant = null) =>
-            WindowsWebUiDraft.RequestAsync(core, uri, grant ?? scope, revision, draft, lifetime.Token);
+            WindowsWebUiDraft.RequestAsync(document, uri, grant ?? scope, revision, draft, lifetime.Token);
         Task<WindowsWebUiDraft.Result> Diagnose() =>
-            WindowsWebUiDraft.RequestAsync(core, uri, "", null, null, lifetime.Token, diagnosticOnly: true);
+            WindowsWebUiDraft.RequestAsync(document, uri, "", null, null, lifetime.Token, diagnosticOnly: true);
 
         Require(await Diagnose() is { Status: "OBSERVED", WebUi: null,
             Diagnostic: { Composer: "ready", DesktopCandidates: 1, CompactCandidates: 0 } },
@@ -153,13 +156,30 @@ internal static class WebUiDraftChecks
                     fixtureEffects.inputs === fixtureEffects.beforeDriftInputs + 1 && fixtureEffects.submits === 0
                 """).WaitAsync(lifetime.Token) == "true", "replacement-observed-without-retry-or-send");
 
+        var beforeReload = (await Request()).WebUi!.Draft!.Revision;
+        var beforeReloadGeneration = document.Generation;
+        bool navigationBlocked = false;
+        void ObserveReload(object? sender, CoreWebView2NavigationStartingEventArgs args) =>
+            navigationBlocked = document.Generation is null;
+        core.NavigationStarting += ObserveReload;
+        try
+        {
+            core.Reload();
+            await PairedAttemptChecks.WaitAsync(() => navigationBlocked && core.Source == uri &&
+                document.Generation is { } generation && generation != beforeReloadGeneration);
+        }
+        finally { core.NavigationStarting -= ObserveReload; }
+        Require((await Request(beforeReload, "Old document proposal")).Status == "STALE_DRAFT" &&
+            (await Request()).WebUi?.Draft is { CanStage: true, Content.Text: "" },
+            "same-url-reload-retires-previous-document");
+
         core.Navigate(alternatePage.AbsoluteUri);
-        await PairedAttemptChecks.WaitAsync(() => core.Source == alternatePage.AbsoluteUri);
+        await PairedAttemptChecks.WaitAsync(() => core.Source == alternatePage.AbsoluteUri && document.Generation is not null);
         Require((await Request()).Status == "CONVERSATION_CHANGED", "foreign-document-refused");
         return new { latest_visible_reply = true, intervening_edit_refused = true, existing_draft_preserved = true,
             foreign_document_refused = true, staged_without_send = true, compact_composer_verified = true,
             ambiguous_and_blocked_refused = true, silent_edit_refused = true,
-            replaced_target_outcome_unknown = true, drift = drift.Diagnostic };
+            replaced_target_outcome_unknown = true, same_url_reload_fenced = true, drift = drift.Diagnostic };
     }
 
     private static void Require(bool condition, string check)
