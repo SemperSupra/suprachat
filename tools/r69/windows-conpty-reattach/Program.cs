@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.IO.Pipes;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
+using System.Runtime.Versioning;
 using SupraChat.Core;
 
 if (!WindowsInteractiveTerminal.IsSupported)
@@ -54,6 +55,7 @@ static int RunChild()
     return Console.ReadKey(intercept: true).KeyChar == 'q' ? 0 : 4;
 }
 
+[SupportedOSPlatform("windows")]
 static async Task<int> RunSupervisor()
 {
     var executable = Environment.ProcessPath!;
@@ -208,6 +210,7 @@ static async Task<int> RunSupervisor()
     }
 }
 
+[SupportedOSPlatform("windows")]
 static async Task VerifyOwnedStop(string executable, string root, CancellationToken token)
 {
     var started = Channel.CreateUnbounded<string>();

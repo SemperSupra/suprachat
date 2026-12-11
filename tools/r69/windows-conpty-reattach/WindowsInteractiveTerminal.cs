@@ -27,6 +27,7 @@ internal sealed class WindowsInteractiveTerminal
     [SupportedOSPlatformGuard("windows")]
     internal static bool IsSupported => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763);
 
+    [SupportedOSPlatform("windows")]
     internal WindowsInteractiveTerminal(string executable, string arguments, string directory,
         IReadOnlyDictionary<string, string?>? environment, int columns, int rows, Action<string> output)
     {
