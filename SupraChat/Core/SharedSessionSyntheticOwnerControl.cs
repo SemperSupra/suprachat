@@ -21,6 +21,7 @@ public sealed partial class SharedSessionLedger
 {
     internal const string SyntheticOwnerCheckpointSchema = "suprachat-shared-session-ledger-synthetic-owner/v3";
     private const int MaxSyntheticOwnerOperations = 64;
+    private const int EmergencyStopJournalEntries = 2;
     private readonly bool _syntheticOwnerFixture;
     private bool _syntheticOwnerCommitUncertain;
     private SyntheticOwnerControlCheckpoint? _syntheticOwnerControl;
@@ -81,7 +82,10 @@ public sealed partial class SharedSessionLedger
             if (prior is not null) return prior.Request == request
                 ? prior.Outcome with { IsReplay = true }
                 : outcome with { Status = "IDEMPOTENCY_CONFLICT" };
-            if (checkpoint.Journal.Length == MaxSyntheticOwnerOperations)
+            bool useStopReserve = checkpoint.Journal.Length >= MaxSyntheticOwnerOperations;
+            if (useStopReserve &&
+                (checkpoint.Journal.Length >= MaxSyntheticOwnerOperations + EmergencyStopJournalEntries ||
+                 !CanUseStopReserve(current, request.Kind)))
                 return outcome with { Status = "SYNTHETIC_OWNER_CAPACITY_REACHED" };
 
             (outcome, var next) = ReduceSyntheticOwnerControl(checkpoint, current, request, verifyDrain);
@@ -91,6 +95,9 @@ public sealed partial class SharedSessionLedger
                 !ReferenceEquals(checkpoint, _syntheticOwnerControl) ||
                 !IsActiveSyntheticSession(request.SessionId))
                 return Receipt(request, _syntheticOwnerView!, "SYNTHETIC_ADMISSION_CHANGED");
+            // Only applied Stop and drain transitions may consume the two reserved entries.
+            if (useStopReserve && !outcome.Applied)
+                return outcome;
             CommitSyntheticOwnerControl(checkpoint with { Journal = [.. checkpoint.Journal, new(request, outcome)] }, next);
             return outcome;
         }
@@ -153,7 +160,7 @@ public sealed partial class SharedSessionLedger
     private void RestoreSyntheticOwnerControl(SyntheticOwnerControlCheckpoint checkpoint)
     {
         var current = InitialSyntheticOwnerControl(checkpoint.Binding);
-        if (checkpoint.Journal is null || checkpoint.Journal.Length > MaxSyntheticOwnerOperations)
+        if (checkpoint.Journal is null || checkpoint.Journal.Length > MaxSyntheticOwnerOperations + EmergencyStopJournalEntries)
             throw new InvalidDataException("INVALID_SYNTHETIC_OWNER_JOURNAL");
         var replay = checkpoint with { Journal = [] };
         foreach (var entry in checkpoint.Journal)
@@ -166,6 +173,9 @@ public sealed partial class SharedSessionLedger
             // qualified at commit. Recovery never invokes a witness or executor.
             var (outcome, next) = ReduceSyntheticOwnerControl(replay, current, request, _ => entry.Outcome?.Applied == true);
             if (outcome != entry.Outcome) throw new InvalidDataException("INVALID_SYNTHETIC_OWNER_OUTCOME");
+            if (replay.Journal.Length >= MaxSyntheticOwnerOperations &&
+                (!outcome.Applied || !CanUseStopReserve(current, request.Kind)))
+                throw new InvalidDataException("INVALID_SYNTHETIC_STOP_RESERVE");
             current = next;
             replay = replay with { Journal = [.. replay.Journal, entry] };
         }
@@ -210,6 +220,14 @@ public sealed partial class SharedSessionLedger
 
     private bool IsActiveSyntheticSession(string sessionId) =>
         _sessions.TryGetValue(sessionId, out var session) && !session.IsArchived;
+
+    private static bool CanUseStopReserve(SyntheticOwnerControlView current, SyntheticOwnerOperationKind kind) =>
+        kind switch
+        {
+            SyntheticOwnerOperationKind.Stop => current.Policy.Phase is not (HumanControlPhase.StopRequested or HumanControlPhase.Stopped),
+            SyntheticOwnerOperationKind.ObserveDrain => current.Policy.Phase == HumanControlPhase.StopRequested,
+            _ => false
+        };
 
     private static SessionLedgerAdmission FixtureActor(string sessionId, SyntheticOwnerSeat seat, string audience) =>
         new(true, seat.ActorId, audience, sessionId, seat.GrantId.ToString("N"), HumanBootstrapVerified: audience == "human");
