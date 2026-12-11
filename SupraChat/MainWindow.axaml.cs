@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Avalonia;
 using System.Text.Json;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Input;
@@ -40,6 +41,9 @@ public partial class MainWindow : Window
     private int _chatWebViewMountEpoch;
     private bool _focusChatWhenVisible;
     private WindowsChatFocusHandoff? _chatFocusHandoff;
+    private WindowsWebUiDocument? _chatDraftDocument;
+    private IWindowsWebView2PlatformHandle? _chatDraftAdapter;
+    private IntPtr _chatDraftHandle;
     private string _nativeMetadataOutputDirectory = Path.Combine(AppState.DirectoryPath, "metadata-experiments");
 
     public MainWindow()
@@ -60,11 +64,22 @@ public partial class MainWindow : Window
         ChatView.AdapterCreated += (_, e) =>
         {
             if (e.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle adapter) return;
+            ResetChatDraftDocument();
+            var handle = adapter.CoreWebView2;
+            if (handle != IntPtr.Zero)
+            {
+                try { AttachChatDraftDocument(adapter, handle); }
+                catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
+                {
+                    // Retry attachment when the desktop has a usable native handle.
+                }
+            }
             _chatFocusHandoff?.Dispose();
             _chatFocusHandoff = WindowsChatFocusHandoff.TryAttach(adapter, FocusFromPairedChat);
         };
         ChatView.AdapterDestroyed += (_, e) =>
         {
+            if (ReferenceEquals(_chatDraftAdapter, e.TryGetPlatformHandle())) ResetChatDraftDocument();
             if (_chatFocusHandoff is not { } handoff ||
                 !ReferenceEquals(handoff.Adapter, e.TryGetPlatformHandle())) return;
             _chatFocusHandoff = null;
@@ -121,24 +136,43 @@ public partial class MainWindow : Window
         string? revision, string? draft, CancellationToken token, bool diagnosticOnly)
     {
         if (!ReferenceEquals(RootTabs.SelectedItem, SessionsTab) || !ChatView.IsVisible ||
-            ChatView.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle { CoreWebView2: var handle } ||
+            ChatView.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle { CoreWebView2: var handle } adapter ||
             handle == IntPtr.Zero)
             return new("WEBUI_NOT_VISIBLE");
         var binding = ChatGptControlContract.Inspect(conversationUrl);
         if (!binding.Recognized) return new("CONVERSATION_BINDING_REQUIRED");
         try
         {
-            var core = Microsoft.Web.WebView2.Core.CoreWebView2.CreateFromComICoreWebView2(handle);
-            var source = core.Source;
+            var document = AttachChatDraftDocument(adapter, handle);
+            var source = document.Core.Source;
             var actual = ChatGptControlContract.Inspect(source);
             if (!actual.Recognized || actual.CanonicalUrl != binding.CanonicalUrl)
                 return new("CONVERSATION_CHANGED");
-            return await WindowsWebUiDraft.RequestAsync(core, source, scope, revision, draft, token, diagnosticOnly);
+            return await WindowsWebUiDraft.RequestAsync(document, source, scope, revision, draft, token, diagnosticOnly);
         }
-        catch (System.Runtime.InteropServices.COMException)
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
         {
             return new(draft is null ? "WEBUI_UNAVAILABLE" : "DRAFT_STATE_UNKNOWN");
         }
+    }
+
+    private WindowsWebUiDocument AttachChatDraftDocument(IWindowsWebView2PlatformHandle adapter, IntPtr handle)
+    {
+        if (_chatDraftDocument is { } document && ReferenceEquals(_chatDraftAdapter, adapter) && _chatDraftHandle == handle)
+            return document;
+        ResetChatDraftDocument();
+        _chatDraftDocument = new(Microsoft.Web.WebView2.Core.CoreWebView2.CreateFromComICoreWebView2(handle));
+        _chatDraftAdapter = adapter;
+        _chatDraftHandle = handle;
+        return _chatDraftDocument;
+    }
+
+    private void ResetChatDraftDocument()
+    {
+        _chatDraftDocument?.Dispose();
+        _chatDraftDocument = null;
+        _chatDraftAdapter = null;
+        _chatDraftHandle = IntPtr.Zero;
     }
 
     // Both ChatGPT and the paired Sessions layout can present the same native child.
@@ -269,6 +303,7 @@ public partial class MainWindow : Window
             $"Interface scale {_accessibilityPreferences.InterfaceScale * 100:0}% · " +
             $"reduced motion {(_accessibilityPreferences.ReducedMotion ? "on" : "off")} · " +
             $"keyboard {AccessibilityContract.PrimaryModifierName}++/-/0";
+        AutomationProperties.SetName(AccessibilityPreferencesStatus, AccessibilityPreferencesStatus.Text);
         RefreshAccessibilityStatus();
     }
 
@@ -2073,6 +2108,7 @@ public partial class MainWindow : Window
     {
         StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.WindowClosed, _chatWebViewMountEpoch);
         SessionsWorkbench.EndLocalControl();
+        ResetChatDraftDocument();
         _chatFocusHandoff?.Dispose();
         _chatFocusHandoff = null;
         _nativeMetadataWindow?.Close();

@@ -235,8 +235,9 @@ public partial class WorkbenchView : UserControl
         var (label, detail) = status.Phase switch
         {
             SessionTerminalHost.TerminalPhase.Running => ("Running...", ""),
-            SessionTerminalHost.TerminalPhase.StopRequested => ("Stop requested", "Waiting for local process exit and output drainage."),
-            SessionTerminalHost.TerminalPhase.StopUnverified => ("Stop unverified", "Local process exit and output drainage have not been verified. New commands remain blocked."),
+            SessionTerminalHost.TerminalPhase.StopRequested => ("Stop requested", DescribeTerminalStop(status.Observation)),
+            SessionTerminalHost.TerminalPhase.StopUnverified => ("Stop unverified",
+                DescribeTerminalStop(status.Observation) + " New commands remain blocked."),
             SessionTerminalHost.TerminalPhase.Stopped => ("Local exit verified", "The local process exited and its output drained after stop was requested."),
             SessionTerminalHost.TerminalPhase.Exited => ($"Exit: {status.ExitCode}", ""),
             SessionTerminalHost.TerminalPhase.Failed => ("Launch failed", "The local command could not start."),
@@ -249,6 +250,15 @@ public partial class WorkbenchView : UserControl
         AutomationProperties.SetHelpText(ChatOnlyTerminalStatus, detail);
         ToolTip.SetTip(ChatOnlyTerminalStatus, detail.Length == 0 ? null : detail);
         UpdateChatOnlyTerminalControls(status);
+    }
+
+    private static string DescribeTerminalStop(LocalTerminalObservation? observation)
+    {
+        if (observation is null) return "Waiting for local shell exit and output drainage.";
+        var exit = observation.ProcessExitObserved ? "Local shell exit observed." : "Local shell exit pending.";
+        var stdout = observation.StdoutEofObserved ? "Standard output drained." : "Standard output drain pending.";
+        var stderr = observation.StderrEofObserved ? "Standard error drained." : "Standard error drain pending.";
+        return $"{exit} {stdout} {stderr}";
     }
 
     private void UpdateChatOnlyTerminalControls(SessionTerminalHost.TerminalStatus status)

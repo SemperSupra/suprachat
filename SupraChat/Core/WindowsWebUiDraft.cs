@@ -8,19 +8,22 @@ internal static class WindowsWebUiDraft
 {
     internal sealed record Result(string Status, LocalWebUiText? WebUi = null, LocalWebUiDiagnostic? Diagnostic = null);
 
-    internal static async Task<Result> RequestAsync(CoreWebView2 core, string expectedUri, string scope,
+    internal static async Task<Result> RequestAsync(WindowsWebUiDocument document, string expectedUri, string scope,
         string? revision, string? draft, CancellationToken token, bool diagnosticOnly = false)
     {
         token.ThrowIfCancellationRequested();
+        if (document.Generation is not { } generation) return new("WEBUI_DOCUMENT_UNAVAILABLE");
+        var core = document.Core;
         if (!string.Equals(core.Source, expectedUri, StringComparison.Ordinal))
             return new("CONVERSATION_CHANGED");
 
-        var arguments = JsonSerializer.Serialize(new { expectedUri, scope, revision, draft, diagnosticOnly,
+        var arguments = JsonSerializer.Serialize(new { expectedUri, scope = scope + "/" + generation.ToString("N"),
+            revision, draft, diagnosticOnly,
             draftLimit = LocalSessionsControl.DraftLimit, outputLimit = LocalSessionsControl.OutputLimit });
         try
         {
             var result = await core.ExecuteScriptAsync($"({Script})({arguments})").WaitAsync(token);
-            if (!string.Equals(core.Source, expectedUri, StringComparison.Ordinal))
+            if (document.Generation != generation || !string.Equals(core.Source, expectedUri, StringComparison.Ordinal))
                 return new(draft is null ? "CONVERSATION_CHANGED" : "DRAFT_STATE_UNKNOWN");
             return JsonSerializer.Deserialize<Result>(result) ?? new("WEBUI_UNAVAILABLE");
         }
@@ -69,14 +72,26 @@ internal static class WindowsWebUiDraft
             const focused = () => document.hasFocus() && composer.contains(document.activeElement);
             const empty = () => composer.textContent.length === 0 &&
                 !composer.querySelector('img, video, audio, input, [contenteditable="false"]');
+            const isCurrentComposer = () => {
+                const current = findComposers();
+                return location.href === expectedUri && current.length === 1 && current[0] === composer &&
+                    usable(composer) && !modalOpen();
+            };
 
             const key = Symbol.for('suprachat.webui.draft-observation');
             let observation = composer[key];
             if (!observation) {
                 observation = composer[key] = {};
-                composer.addEventListener('input', () => { observation.revision = null; });
+                const invalidate = () => { observation.revision = null; };
+                composer.addEventListener('input', invalidate);
+                observation.mutations = new MutationObserver(invalidate);
+                observation.mutations.observe(composer, {
+                    subtree: true, childList: true, characterData: true,
+                    attributes: true, attributeFilter: ['id', 'contenteditable', 'inert', 'aria-disabled', 'aria-readonly']
+                });
             }
             const refresh = () => {
+                if (observation.mutations.takeRecords().length) observation.revision = null;
                 const text = draftText();
                 if (!observation.revision || observation.scope !== scope || observation.uri !== expectedUri ||
                     observation.text !== text) {
@@ -106,17 +121,17 @@ internal static class WindowsWebUiDraft
             const previous = document.activeElement;
             const selection = document.getSelection();
             const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+            let inserted;
             try {
                 composer.focus({preventScroll: true});
-                // Focusing can synchronously replace or populate the editor.
-                const current = findComposers();
-                if (location.href !== expectedUri || current.length !== 1 || current[0] !== composer ||
-                    !usable(composer) || modalOpen() ||
+                // Focusing can synchronously replace or mutate the editor.
+                refresh();
+                if (!isCurrentComposer() || revision !== observation.revision ||
                     !composer.contains(document.activeElement) || !empty())
                     return {Status: 'COMPOSER_CHANGED'};
                 selection?.selectAllChildren(composer);
                 selection?.collapseToEnd();
-                document.execCommand('insertText', false, draft);
+                inserted = document.execCommand('insertText', false, draft);
             } finally {
                 if (previous?.isConnected && previous !== composer) previous.focus({preventScroll: true});
                 if (composer.contains(document.activeElement) && previous !== composer) composer.blur();
@@ -125,7 +140,7 @@ internal static class WindowsWebUiDraft
                     selection.addRange(range);
                 }
             }
-            if (location.href !== expectedUri || !composer.isConnected) return {Status: 'DRAFT_STATE_UNKNOWN'};
+            if (!inserted || !isCurrentComposer()) return {Status: 'DRAFT_STATE_UNKNOWN'};
             const observed = snapshot();
             return observed.Draft.Content.Text === draft && !observed.Draft.Content.Truncated
                 ? {Status: 'STAGED', WebUi: observed} : {Status: 'DRAFT_STATE_UNKNOWN'};

@@ -202,11 +202,14 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         using var terminalHost = new SessionTerminalHost();
         using var terminalTrace = new LocalTraceController();
         Require(!terminalHost.IsRunning, "Terminal host must be initially idle");
+        Require(terminalHost.Status.Observation is null, "Idle terminal has no command observation");
         var exit = await terminalHost.ExecuteCommandAsync("echo test-cockpit-terminal", terminalTrace.Binding);
         Require(exit == 0, "Echo command exit code must be 0, got " + exit);
         Require(terminalHost.LastOutput.Contains("test-cockpit-terminal"), "LastOutput must contain echoed text");
         Require(terminalHost.LastCommand == "echo test-cockpit-terminal", "LastCommand mismatch");
         Require(!terminalHost.IsRunning, "Terminal host must return to idle state after completion");
+        Require(terminalHost.Status.Observation is { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true },
+            "Natural completion retains shell exit and both stream end observations");
 
         terminalHost.ClearScrollback();
         Require(string.IsNullOrEmpty(terminalHost.LastOutput), "LastOutput must be empty after ClearScrollback");
@@ -276,9 +279,12 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
             Require(terminalHost.IsRunning && !executing.IsCompleted, "An exited shell must retain its slot while output is pending");
             terminalHost.Stop();
             await stopUnverified.Task.WaitAsync(TimeSpan.FromSeconds(12));
-            Require(terminalHost.Status is { Phase: SessionTerminalHost.TerminalPhase.StopUnverified, CanStop: false } &&
+            Require(terminalHost.Status is { Phase: SessionTerminalHost.TerminalPhase.StopUnverified, CanStop: false,
+                    Observation: { ProcessExitObserved: true, StdoutEofObserved: false } } &&
                 terminalHost.IsRunning && !executing.IsCompleted,
-                "The stopped shell must time out without permitting a replacement when its output is still pending");
+                "Observed shell exit must stay distinct from pending output and keep the replacement fence");
+            Require(terminalHost.ReadOutput(0).Status.Observation ==
+                terminalHost.Status.Observation, "Paged output sees the same held-drain observation");
             bool refused = false;
             try { await terminalHost.ExecuteCommandAsync("echo shell-first-replacement-must-refuse"); }
             catch (InvalidOperationException) { refused = true; }
@@ -296,7 +302,9 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
             terminalHost.StatusChanged -= ObserveUnverifiedStop;
         }
         Require(await executing.WaitAsync(TimeSpan.FromSeconds(20)) == -1 &&
-            terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.Stopped && !terminalHost.IsRunning,
+            terminalHost.Status is { Phase: SessionTerminalHost.TerminalPhase.Stopped,
+                Observation: { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true } } &&
+            !terminalHost.IsRunning,
             "Late verified output drainage must resolve the stop and release the terminal");
         var afterDrain = ReadTrace(trace).Events;
         Require(afterDrain.Count == 5 && afterDrain[^1] is
