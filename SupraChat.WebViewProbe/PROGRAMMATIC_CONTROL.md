@@ -26,11 +26,13 @@ Read each reply before sending the next request. Close stdin to end the session.
 | `webui/activate` | `session` | Activate the fixture button and read back the response through WebView, server and trace. The server refuses replay. |
 | `terminal/run` | `session`, `attempt`, `mode` | Launch the fixed action for the accepted attempt. `complete` exits naturally. `hold` makes the process available for a Stop test. |
 | `terminal/read` | `session` | Process phase, exit code if available, file-effect readback and trace verification. |
-| `terminal/stop` | `session`, `attempt` | Request Stop. Poll `terminal/read` for `Stopped` and `stop_verified`. |
+| `terminal/stop` | `session`, `attempt` | Request Stop. Poll `terminal/read` for `LocalExitAfterStop` and `local_exit_after_stop_observed`. |
 
 Use the `attempt` from the browser acknowledgement when starting or stopping
 the terminal. A normal completion is verified when the terminal reports
 `Exited`, exit code zero, `effect_observed`, and `sequence_verified`.
+After Stop, the fixture verifies shell exit and both output boundaries.
+Descendant shutdown stays unverified and `stop_verified` remains false.
 The fixture rejects a foreign session, stale attempt, extra parameters, and a
 second terminal launch. There is a bounded session lifetime and frame size.
 

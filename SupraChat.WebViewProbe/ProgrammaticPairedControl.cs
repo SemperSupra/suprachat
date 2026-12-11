@@ -268,7 +268,8 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
             PairedAttemptEvidence.Assess(receipt, _binding,
                 new PairedAttemptReference(_binding, _binding, _browserResponse.HostRunId, _browserResponse.EventId,
                     events[0].StreamId!)) == PairedAttemptResult.FixtureSequenceObserved;
-        var stopped = status.Phase == SessionTerminalHost.TerminalPhase.Stopped &&
+        var localExitAfterStop = status.Phase == SessionTerminalHost.TerminalPhase.LocalExitAfterStop &&
+            status.Observation is { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true } &&
             !receipt.CaptureGap && receipt.TotalEvictedEvents == 0 && TracePageStructure.IsConsistent(receipt) &&
             _browserResponse is not null && events.Length == 4 &&
             events[0].StreamId is { Length: 64 } &&
@@ -280,9 +281,10 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
             events[1] is { EventKind: TraceEventKind.Response, Outcome: TraceOutcome.Observed } &&
             events[2] is { EventKind: TraceEventKind.Cancelled, Outcome: TraceOutcome.Requested } &&
             events[3] is { EventKind: TraceEventKind.Completed, Outcome: TraceOutcome.Observed };
-        RecordTerminalProtocol(events, status, observed, verified || stopped);
+        RecordTerminalProtocol(events, status, observed, verified || localExitAfterStop);
         return new { state = status.Phase.ToString(), exit_code = status.ExitCode, effect_observed = observed,
-            sequence_verified = verified, stop_verified = stopped, can_stop = status.CanStop };
+            sequence_verified = verified, local_exit_after_stop_observed = localExitAfterStop,
+            stop_verified = false, can_stop = status.CanStop };
     }
 
     private static string WitnessLine(Guid attempt) => $"PAIRED_WITNESS:{attempt:N}";

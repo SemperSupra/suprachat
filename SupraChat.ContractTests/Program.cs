@@ -5,6 +5,13 @@ using Avalonia.Automation.Provider;
 using SupraChat;
 using SupraChat.Core;
 
+if (args is ["--synthetic-terminal-detached-child"])
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+    WindowsOwnedProcessScopeChecks.LaunchDetachedFixtureChild();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--synthetic-mission-process-fixture")
 {
     MissionEffectFenceChecks.RunProcessFixture();

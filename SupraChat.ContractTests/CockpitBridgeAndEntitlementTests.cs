@@ -249,13 +249,15 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
 
     private static async Task VerifyStopAfterShellExitAsync(SessionTerminalHost terminalHost, LocalTraceController trace)
     {
-        var shellPid = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var processes = new TaskCompletionSource<(int Shell, int Descendant)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var stopUnverified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var drain = new ManualResetEventSlim();
         void HoldOutput(string line)
         {
-            if (!int.TryParse(line, out var pid) || pid <= 0) return;
-            shellPid.TrySetResult(pid);
+            var ids = line.Split(':');
+            if (ids.Length != 2 || !int.TryParse(ids[0], out var shell) ||
+                !int.TryParse(ids[1], out var descendant) || shell <= 0 || descendant <= 0) return;
+            processes.TrySetResult((shell, descendant));
             drain.Wait(TimeSpan.FromSeconds(20));
         }
         void ObserveUnverifiedStop()
@@ -264,53 +266,81 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
                 stopUnverified.TrySetResult();
         }
 
-        terminalHost.OutputReceived += HoldOutput;
-        terminalHost.StatusChanged += ObserveUnverifiedStop;
-        var executing = terminalHost.ExecuteCommandAsync(OperatingSystem.IsWindows() ? "Write-Output $PID" : "echo $$", trace.Binding);
+        Process? descendantProcess = null;
+        var command = "sleep 40 </dev/null >/dev/null 2>&1 & echo $$:$!";
+        if (OperatingSystem.IsWindows())
+        {
+            var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Fixture process path unavailable");
+            static string Quote(string text) => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
+            var assembly = string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase)
+                ? " " + Quote(typeof(CockpitBridgeAndEntitlementTests).Assembly.Location) : "";
+            // The test apphost creates the child with handle inheritance disabled.
+            command = $"$child = & {Quote(executable)}{assembly} --synthetic-terminal-detached-child; " +
+                "if ($LASTEXITCODE -ne 0) { exit 91 }; Write-Output ($PID.ToString() + ':' + $child)";
+        }
+
         try
         {
-            var pid = await shellPid.Task.WaitAsync(TimeSpan.FromSeconds(20));
-            Process? shell;
-            try { shell = Process.GetProcessById(pid); }
-            catch (ArgumentException) { shell = null; } // The shell already exited.
-            using (shell)
-                if (shell is not null) await shell.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            terminalHost.OutputReceived += HoldOutput;
+            terminalHost.StatusChanged += ObserveUnverifiedStop;
+            var executing = terminalHost.ExecuteCommandAsync(command, trace.Binding);
+            try
+            {
+                var ids = await processes.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                descendantProcess = Process.GetProcessById(ids.Descendant);
+                Process? shell;
+                try { shell = Process.GetProcessById(ids.Shell); }
+                catch (ArgumentException) { shell = null; } // The shell already exited.
+                using (shell)
+                    if (shell is not null) await shell.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
-            Require(terminalHost.IsRunning && !executing.IsCompleted, "An exited shell must retain its slot while output is pending");
-            terminalHost.Stop();
-            await stopUnverified.Task.WaitAsync(TimeSpan.FromSeconds(12));
-            Require(terminalHost.Status is { Phase: SessionTerminalHost.TerminalPhase.StopUnverified, CanStop: false,
-                    Observation: { ProcessExitObserved: true, StdoutEofObserved: false } } &&
-                terminalHost.IsRunning && !executing.IsCompleted,
-                "Observed shell exit must stay distinct from pending output and keep the replacement fence");
-            Require(terminalHost.ReadOutput(0).Status.Observation ==
-                terminalHost.Status.Observation, "Paged output sees the same held-drain observation");
-            bool refused = false;
-            try { await terminalHost.ExecuteCommandAsync("echo shell-first-replacement-must-refuse"); }
-            catch (InvalidOperationException) { refused = true; }
-            Require(refused, "Unverified output completion must fence a replacement command");
-            var beforeDrain = ReadTrace(trace).Events;
-            Require(beforeDrain.Count == 4 && beforeDrain[^1] is
-                { EventKind: TraceEventKind.Cancelled, Outcome: TraceOutcome.Unknown } &&
-                beforeDrain.All(e => e.EventKind != TraceEventKind.Completed),
-                "A child exit with pending output must remain unverified in telemetry");
+                Require(terminalHost.IsRunning && !executing.IsCompleted, "An exited shell must retain its slot while output is pending");
+                terminalHost.Stop();
+                await stopUnverified.Task.WaitAsync(TimeSpan.FromSeconds(12));
+                Require(terminalHost.Status is { Phase: SessionTerminalHost.TerminalPhase.StopUnverified, CanStop: false,
+                        Observation: { ProcessExitObserved: true, StdoutEofObserved: false } } &&
+                    terminalHost.IsRunning && !executing.IsCompleted,
+                    "Observed shell exit must stay distinct from pending output and keep the replacement fence");
+                Require(terminalHost.ReadOutput(0).Status.Observation ==
+                    terminalHost.Status.Observation, "Paged output sees the same held-drain observation");
+                bool refused = false;
+                try { await terminalHost.ExecuteCommandAsync("echo shell-first-replacement-must-refuse"); }
+                catch (InvalidOperationException) { refused = true; }
+                Require(refused, "Unverified output completion must fence a replacement command");
+                var beforeDrain = ReadTrace(trace).Events;
+                Require(beforeDrain.Count == 4 && beforeDrain[^1] is
+                    { EventKind: TraceEventKind.Cancelled, Outcome: TraceOutcome.Unknown } &&
+                    beforeDrain.All(e => e.EventKind != TraceEventKind.Completed),
+                    "A shell exit with pending output must remain unverified in telemetry");
+            }
+            finally
+            {
+                drain.Set();
+                terminalHost.OutputReceived -= HoldOutput;
+                terminalHost.StatusChanged -= ObserveUnverifiedStop;
+            }
+            Require(await executing.WaitAsync(TimeSpan.FromSeconds(20)) == -1 &&
+                terminalHost.Status is { Phase: SessionTerminalHost.TerminalPhase.LocalExitAfterStop,
+                    Observation: { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true } } &&
+                !terminalHost.IsRunning && descendantProcess is { HasExited: false },
+                "Local shell exit and drainage must leave surviving descendant shutdown unverified");
+            var afterDrain = ReadTrace(trace).Events;
+            Require(afterDrain.Count == 5 && afterDrain[^1] is
+                { EventKind: TraceEventKind.Completed, Outcome: TraceOutcome.Observed } &&
+                afterDrain.All(e => e.StreamId == afterDrain[0].StreamId),
+                "Exit and drained output must close only the witnessed attempt");
+            Console.WriteLine("TERMINAL_LOCAL_EXIT_ONLY_PASS root_exited=true streams_drained=true descendant_alive=true");
         }
         finally
         {
-            drain.Set();
-            terminalHost.OutputReceived -= HoldOutput;
-            terminalHost.StatusChanged -= ObserveUnverifiedStop;
+            using (descendantProcess)
+            {
+                if (descendantProcess is { HasExited: false }) descendantProcess.Kill();
+                if (OperatingSystem.IsWindows() && descendantProcess is not null &&
+                    !descendantProcess.WaitForExit(5000))
+                    throw new InvalidOperationException("Disposable descendant cleanup did not complete");
+            }
         }
-        Require(await executing.WaitAsync(TimeSpan.FromSeconds(20)) == -1 &&
-            terminalHost.Status is { Phase: SessionTerminalHost.TerminalPhase.Stopped,
-                Observation: { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true } } &&
-            !terminalHost.IsRunning,
-            "Late verified output drainage must resolve the stop and release the terminal");
-        var afterDrain = ReadTrace(trace).Events;
-        Require(afterDrain.Count == 5 && afterDrain[^1] is
-            { EventKind: TraceEventKind.Completed, Outcome: TraceOutcome.Observed } &&
-            afterDrain.All(e => e.StreamId == afterDrain[0].StreamId),
-            "Exit and drained output must close only the witnessed attempt");
     }
 
     private static async Task VerifyTerminalStopAsync(SessionTerminalHost terminalHost, LocalTraceController trace)
@@ -350,7 +380,7 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         }
 
         Require(await executing.WaitAsync(TimeSpan.FromSeconds(20)) == -1, "The stop must interrupt the inert wait");
-        Require(terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.Stopped &&
+        Require(terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.LocalExitAfterStop &&
             !terminalHost.IsRunning && terminalHost.LastOutput.Contains(marker),
             "The local command must finish and retain drained output before the slot is released");
 
@@ -370,7 +400,8 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         terminalHost.Dispose();
         terminalHost.Dispose();
         Require(await disposing.WaitAsync(TimeSpan.FromSeconds(20)) == -1 &&
-            terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.Stopped, "Disposal must request stop and allow observation to finish");
+            terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.LocalExitAfterStop,
+            "Disposal must request stop and allow local observation to finish");
         var disposedRefused = false;
         try { await terminalHost.ExecuteCommandAsync("echo disposed-terminal-must-refuse"); }
         catch (ObjectDisposedException) { disposedRefused = true; }
