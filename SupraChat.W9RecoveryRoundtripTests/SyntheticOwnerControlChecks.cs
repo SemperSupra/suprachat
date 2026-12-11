@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using SupraChat.Automation;
 using SupraChat.Core;
@@ -9,6 +10,7 @@ internal static class SyntheticOwnerControlChecks
     internal static void Verify(string root, Func<string, string, string, int> spawn,
         Func<string, (long Revision, string Digest, string Json)> readRow)
     {
+        VerifyHostAdmission(Path.Combine(root, "verified-synthetic-owner.sqlite"), readRow);
         var path = Path.Combine(root, "synthetic-owner.sqlite");
         var (binding, start) = Seed(path, readRow);
         var owner = Actor(binding, binding.Owner, "human");
@@ -25,21 +27,21 @@ internal static class SyntheticOwnerControlChecks
         using (var store = new W9DurableSessionStore(path))
         {
             var ledger = Open(store);
-            Check(ledger.ExecuteSyntheticOwnerControl(start with { SessionId = differentSession },
+            Check(Execute(ledger, start with { SessionId = differentSession },
                 worker with { SessionId = differentSession }).Status == "SYNTHETIC_ADMISSION_REFUSED", "wrong session refused");
-            Check(ledger.ExecuteSyntheticOwnerControl(start with { OperationId = Guid.NewGuid() }, worker).Status ==
+            Check(Execute(ledger, start with { OperationId = Guid.NewGuid() }, worker).Status ==
                 "SYNTHETIC_ATTEMPT_ALREADY_BOUND", "one live attempt");
-            Check(ledger.ExecuteSyntheticOwnerControl(pause, owner with { HumanBootstrapVerified = false }).Status ==
+            Check(Execute(ledger, pause, owner with { HumanBootstrapVerified = false }).Status ==
                 "SYNTHETIC_ADMISSION_REFUSED", "owner admission is required in fixture");
-            paused = ledger.ExecuteSyntheticOwnerControl(pause, owner);
+            paused = Execute(ledger, pause, owner);
             Check(paused is { Applied: true, Epoch: 1, Phase: HumanControlPhase.PauseRequested }, "pause requested, unverified");
-            Check(ledger.ExecuteSyntheticOwnerControl(pause with { Kind = SyntheticOwnerOperationKind.Stop }, owner).Status ==
+            Check(Execute(ledger, pause with { Kind = SyntheticOwnerOperationKind.Stop }, owner).Status ==
                 "IDEMPOTENCY_CONFLICT", "same ID changed intent");
-            Check(ledger.ExecuteSyntheticOwnerControl(start with { OperationId = Guid.NewGuid() }, worker).Status ==
+            Check(Execute(ledger, start with { OperationId = Guid.NewGuid() }, worker).Status ==
                 "STALE_EPOCH_FENCED", "pre-pause work fenced");
-            Check(ledger.ExecuteSyntheticOwnerControl(start with { OperationId = Guid.NewGuid(), ExpectedEpoch = 1 }, worker).Status ==
+            Check(Execute(ledger, start with { OperationId = Guid.NewGuid(), ExpectedEpoch = 1 }, worker).Status ==
                 "HUMAN_INTERVENTION_FENCED", "current epoch cannot advance during pause");
-            denied = ledger.ExecuteSyntheticOwnerControl(earlyResume, owner);
+            denied = Execute(ledger, earlyResume, owner);
             Check(denied.Status == "OWNER_QUIESCENCE_NOT_VERIFIED", "unverified pause cannot resume");
         }
 
@@ -59,26 +61,26 @@ internal static class SyntheticOwnerControlChecks
                 { SyntheticOwnerControl = journal with { Journal = changed } }, store.Save), "INVALID_SYNTHETIC_OWNER_OUTCOME");
             var ledger = SharedSessionLedger.OpenSyntheticOwnerControlFixture(persisted, store.Save);
             Check(ledger.ReadSyntheticOwnerControl().Policy is { Epoch: 1, Phase: HumanControlPhase.PauseRequested }, "requested epoch recovered");
-            Check(ledger.ExecuteSyntheticOwnerControl(pause, owner) == paused with { IsReplay = true }, "historical accepted outcome");
-            Check(ledger.ExecuteSyntheticOwnerControl(observe, worker, _ => true).Status == "SYNTHETIC_ADMISSION_REFUSED",
+            Check(Execute(ledger, pause, owner) == paused with { IsReplay = true }, "historical accepted outcome");
+            Check(Execute(ledger, observe, worker, _ => true).Status == "SYNTHETIC_ADMISSION_REFUSED",
                 "worker cannot self-attest");
-            Check(ledger.ExecuteSyntheticOwnerControl(observe, witness with { GrantId = Guid.NewGuid().ToString("N") },
+            Check(Execute(ledger, observe, witness with { GrantId = Guid.NewGuid().ToString("N") },
                 _ => true).Status == "SYNTHETIC_ADMISSION_REFUSED", "wrong witness grant cannot attest");
-            Check(ledger.ExecuteSyntheticOwnerControl(observe with { OperationId = Guid.NewGuid(),
+            Check(Execute(ledger, observe with { OperationId = Guid.NewGuid(),
                 Evidence = proposedEvidence with { ControlEpoch = 0 } }, witness, _ => true).Status ==
                 "SYNTHETIC_DRAIN_UNVERIFIED", "late prior-epoch proof refused");
-            Check(ledger.ExecuteSyntheticOwnerControl(observe with { OperationId = Guid.NewGuid(),
+            Check(Execute(ledger, observe with { OperationId = Guid.NewGuid(),
                 Evidence = proposedEvidence with { AttemptId = Guid.NewGuid() } }, witness, _ => true).Status ==
                 "SYNTHETIC_DRAIN_UNVERIFIED", "wrong attempt evidence refused");
             source.RecordExit();
-            var unverified = ledger.ExecuteSyntheticOwnerControl(observe, witness, source.Verify);
+            var unverified = Execute(ledger, observe, witness, source.Verify);
             Check(unverified.Status == "SYNTHETIC_DRAIN_UNVERIFIED" && !ledger.ReadSyntheticOwnerControl().SyntheticDrainVerified,
                 "exit with pending output does not settle");
             source.RecordDrain(proposedEvidence.EvidenceId, 1);
-            Check(ledger.ExecuteSyntheticOwnerControl(observe, witness, source.Verify) == unverified with { IsReplay = true },
+            Check(Execute(ledger, observe, witness, source.Verify) == unverified with { IsReplay = true },
                 "later evidence cannot rewrite first outcome");
             observe = observe with { OperationId = Guid.NewGuid() };
-            observed = ledger.ExecuteSyntheticOwnerControl(observe, witness, source.Verify);
+            observed = Execute(ledger, observe, witness, source.Verify);
             Check(observed is { Applied: true, Phase: HumanControlPhase.Quiescent, Epoch: 1 }, "separately witnessed quiescence");
         }
 
@@ -86,35 +88,35 @@ internal static class SyntheticOwnerControlChecks
         {
             var ledger = Open(store);
             Check(ledger.ReadSyntheticOwnerControl().SyntheticDrainVerified, "observed drain recovered");
-            Check(ledger.ExecuteSyntheticOwnerControl(observe, witness,
+            Check(Execute(ledger, observe, witness,
                 _ => throw new InvalidOperationException("Replayed receipt tried to reobserve")) == observed with { IsReplay = true },
                 "verified receipt survives reopen without redispatch");
-            Check(ledger.ExecuteSyntheticOwnerControl(earlyResume, owner) == denied with { IsReplay = true },
+            Check(Execute(ledger, earlyResume, owner) == denied with { IsReplay = true },
                 "historical refusal survives progress and reopen");
-            var resume = ledger.ExecuteSyntheticOwnerControl(earlyResume with { OperationId = Guid.NewGuid() }, owner);
+            var resume = Execute(ledger, earlyResume with { OperationId = Guid.NewGuid() }, owner);
             Check(resume is { Applied: true, Phase: HumanControlPhase.Running, Epoch: 2 }, "fresh resume rotates epoch");
-            Check(ledger.ExecuteSyntheticOwnerControl(start with { OperationId = Guid.NewGuid(), ExpectedEpoch = 2 }, worker).Status ==
+            Check(Execute(ledger, start with { OperationId = Guid.NewGuid(), ExpectedEpoch = 2 }, worker).Status ==
                 "SYNTHETIC_ATTEMPT_ALREADY_BOUND", "retired attempt cannot be recycled");
             var newAttempt = Guid.NewGuid();
-            Check(ledger.ExecuteSyntheticOwnerControl(Request(binding, 2, SyntheticOwnerOperationKind.Start, newAttempt), worker).Applied,
+            Check(Execute(ledger, Request(binding, 2, SyntheticOwnerOperationKind.Start, newAttempt), worker).Applied,
                 "new current attempt");
-            var stop = ledger.ExecuteSyntheticOwnerControl(Request(binding, 2, SyntheticOwnerOperationKind.Stop, newAttempt), owner);
+            var stop = Execute(ledger, Request(binding, 2, SyntheticOwnerOperationKind.Stop, newAttempt), owner);
             Check(stop is { Applied: true, Phase: HumanControlPhase.StopRequested, Epoch: 3 }, "stop requested");
-            Check(ledger.ExecuteSyntheticOwnerControl(Request(binding, 3, SyntheticOwnerOperationKind.ObserveDrain, newAttempt,
+            Check(Execute(ledger, Request(binding, 3, SyntheticOwnerOperationKind.ObserveDrain, newAttempt,
                 proposedEvidence), witness, _ => true).Status == "SYNTHETIC_DRAIN_UNVERIFIED", "earlier attempt proof cannot settle stop");
             var secondSource = new SyntheticWorkerSource(binding.SessionId, newAttempt);
             var secondEvidence = new SyntheticStopEvidence(Guid.NewGuid(), binding.SessionId, newAttempt, 3, true, true);
             secondSource.RecordExit();
             secondSource.RecordDrain(secondEvidence.EvidenceId, 3);
-            Check(ledger.ExecuteSyntheticOwnerControl(Request(binding, 3, SyntheticOwnerOperationKind.ObserveDrain, newAttempt,
+            Check(Execute(ledger, Request(binding, 3, SyntheticOwnerOperationKind.ObserveDrain, newAttempt,
                 secondEvidence), witness, secondSource.Verify).Phase == HumanControlPhase.Stopped, "terminal stop separately witnessed");
-            Check(ledger.ExecuteSyntheticOwnerControl(Request(binding, 3, SyntheticOwnerOperationKind.Resume, newAttempt), owner).Status ==
+            Check(Execute(ledger, Request(binding, 3, SyntheticOwnerOperationKind.Resume, newAttempt), owner).Status ==
                 "OWNER_QUIESCENCE_NOT_VERIFIED", "emergency stop remains terminal");
             Check(ledger.RevokeOwnGrant(binding.Worker.GrantId.ToString("N"), binding.SessionId, "agent"), "persisted fixture grant revocation");
         }
 
         using (var store = new W9DurableSessionStore(path))
-            Check(Open(store).ExecuteSyntheticOwnerControl(start, worker).Status == "SYNTHETIC_ADMISSION_REFUSED",
+            Check(Execute(Open(store), start, worker).Status == "SYNTHETIC_ADMISSION_REFUSED",
                 "revoked grant cannot replay after reopen");
 
         foreach (var fault in new[] { "BEFORE_COMMIT", "AFTER_COMMIT_BEFORE_ACK" })
@@ -130,12 +132,105 @@ internal static class SyntheticOwnerControlChecks
             var ledger = Open(store);
             var phase = committed ? HumanControlPhase.PauseRequested : HumanControlPhase.Running;
             Check(ledger.ReadSyntheticOwnerControl().Policy.Phase == phase, "restore committed phase only");
-            var retried = ledger.ExecuteSyntheticOwnerControl(operation, Actor(seed, seed.Owner, "human"));
+            var retried = Execute(ledger, operation, Actor(seed, seed.Owner, "human"));
             Check(retried is { Applied: true, Epoch: 1 } && retried.IsReplay == committed,
                 "no acknowledgment on rollback; lost acknowledgment replays first outcome");
             Check(readRow(crashPath).Revision == before + 1, "same operation wrote exactly one SQLite revision");
         }
         Console.WriteLine("SYNTHETIC_DURABLE_OWNER_CONTROL_PASS scope=W9_fixture real_owner=false external_stop=false");
+    }
+
+    private static void VerifyHostAdmission(string path, Func<string, (long Revision, string Digest, string Json)> readRow)
+    {
+        var clock = DateTimeOffset.FromUnixTimeSeconds(1800000000);
+        var key = RandomNumberGenerator.GetBytes(32);
+        using var grants = new W12ScopedGrantAuthority(key, () => clock);
+        CryptographicOperations.ZeroMemory(key);
+        const string owner = "host-observed-owner", guest = "host-observed-guest";
+        const string ownerScope = "session.approve", workerScope = "session.propose";
+        string Issue(string actor, string audience, string sid, string scope) =>
+            grants.Issue(actor, audience, sid, [scope], TimeSpan.FromMinutes(2));
+        SessionLedgerAdmission Verify(string token, string? observedPeer, string sid, string scope, string audience)
+        {
+            var verified = grants.Validate(token, sid, scope, claimedActor: observedPeer, claimedAudience: audience);
+            return new(verified.Allowed && observedPeer is not null, verified.ActorId,
+                verified.Audience, verified.SessionId, verified.GrantId,
+                HumanBootstrapVerified: verified.Allowed && observedPeer is not null && audience == "human");
+        }
+
+        string session;
+        string ownerGrant;
+        string workerGrant;
+        SyntheticOwnerOperation start;
+        SyntheticOwnerOperation pause;
+        SyntheticOwnerReceipt paused;
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var ledger = Open(store);
+            session = ledger.Open("fixture-host-session", "automation", "synthetic peer owner").Session!.Id;
+            ownerGrant = Issue(owner, "human", session, ownerScope);
+            workerGrant = Issue("fixture-worker", "agent", session, workerScope);
+            var guestGrant = Issue(guest, "human", session, ownerScope);
+            var foreignGrant = Issue(owner, "human", Guid.NewGuid().ToString("N"), ownerScope);
+            var ownerProof = Verify(ownerGrant, owner, session, ownerScope, "human");
+            var workerProof = Verify(workerGrant, "fixture-worker", session, workerScope, "agent");
+            var binding = new SyntheticOwnerBinding(session, new(owner, Guid.Parse(ownerProof.GrantId!)),
+                new("fixture-worker", Guid.Parse(workerProof.GrantId!)), new("fixture-witness", Guid.NewGuid()));
+            var before = readRow(path).Revision;
+            void DenyEnrollment(string token, string? observedPeer)
+            {
+                RefuseEnrollment(() => ledger.EnrollSyntheticOwnerControl(binding,
+                    () => Verify(token, observedPeer, session, ownerScope, "human")));
+                Check(readRow(path).Revision == before, "refused enrollment left the durable row intact");
+            }
+            DenyEnrollment(ownerGrant, null);
+            DenyEnrollment(ownerGrant, guest);
+            DenyEnrollment(guestGrant, guest);
+            DenyEnrollment(foreignGrant, owner);
+            DenyEnrollment(Issue(owner, "human", session, "session.read"), owner);
+            ledger.EnrollSyntheticOwnerControl(binding, () => Verify(ownerGrant, owner, session, ownerScope, "human"));
+            start = Request(binding, 0, SyntheticOwnerOperationKind.Start, Guid.NewGuid());
+            Check(ledger.ExecuteSyntheticOwnerControl(start,
+                () => Verify(workerGrant, "fixture-worker", session, workerScope, "agent")).Applied, "verified worker started");
+            pause = Request(binding, 0, SyntheticOwnerOperationKind.Pause, start.AttemptId);
+            paused = ledger.ExecuteSyntheticOwnerControl(pause, () => Verify(ownerGrant, owner, session, ownerScope, "human"));
+            Check(paused is { Applied: true, Phase: HumanControlPhase.PauseRequested, Epoch: 1 }, "signed owner pause persisted");
+            Check(!readRow(path).Json.Contains(ownerGrant, StringComparison.Ordinal), "bearer excluded from checkpoint");
+        }
+
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var ledger = Open(store);
+            Check(ledger.ExecuteSyntheticOwnerControl(pause,
+                () => Verify(ownerGrant, guest, session, ownerScope, "human")).Status == "SYNTHETIC_ADMISSION_REFUSED",
+                "stolen owner grant cannot replay after reopen");
+            Check(ledger.ExecuteSyntheticOwnerControl(pause,
+                () => Verify(ownerGrant, owner, session, ownerScope, "human")) == paused with { IsReplay = true },
+                "independently verified owner can replay immutable outcome");
+            Check(ledger.ExecuteSyntheticOwnerControl(start with { OperationId = Guid.NewGuid() },
+                () => Verify(workerGrant, "fixture-worker", session, workerScope, "agent")).Status == "STALE_EPOCH_FENCED",
+                "prior worker epoch refused after reopen");
+            var state = ledger.Inspect(session)!;
+            Check(ledger.Change("fixture-host-archive", "human", session, state.Version, "archive", null).Applied,
+                "archive persisted");
+        }
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var ledger = Open(store);
+            var before = readRow(path).Revision;
+            Check(ledger.ExecuteSyntheticOwnerControl(pause,
+                () => Verify(ownerGrant, owner, session, ownerScope, "human")).Status == "SYNTHETIC_SESSION_INACTIVE",
+                "archived owner cannot replay after reopen");
+            Check(readRow(path).Revision == before, "inactive refusal did not write");
+        }
+        Console.WriteLine("SYNTHETIC_W12_W9_OWNER_ENROLLMENT_PASS real_owner=false external_stop=false");
+    }
+
+    private static void RefuseEnrollment(Action action)
+    {
+        try { action(); }
+        catch (InvalidOperationException ex) when (ex.Message == "SYNTHETIC_OWNER_ENROLLMENT_REFUSED") { return; }
+        throw new InvalidOperationException("Expected unverified enrollment refusal");
     }
 
     internal static void CommitCrashPause(string path)
@@ -146,7 +241,7 @@ internal static class SyntheticOwnerControlChecks
         var ledger = SharedSessionLedger.OpenSyntheticOwnerControlFixture(checkpoint, store.Save);
         var request = new SyntheticOwnerOperation(CrashPauseId, binding.SessionId, 0, SyntheticOwnerOperationKind.Pause,
             ledger.ReadSyntheticOwnerControl().AttemptId);
-        Check(ledger.ExecuteSyntheticOwnerControl(request, Actor(binding, binding.Owner, "human")).Applied, "child pause");
+        Check(Execute(ledger, request, Actor(binding, binding.Owner, "human")).Applied, "child pause");
     }
 
     internal static void VerifyOrdinaryCheckpointJson(SessionLedgerCheckpoint checkpoint, string actualJson, string schema)
@@ -171,9 +266,9 @@ internal static class SyntheticOwnerControlChecks
         _ = new SharedSessionLedger(legacy); // Ordinary codec still reads the legacy shape.
         var binding = new SyntheticOwnerBinding(session, new("fixture-owner", Guid.NewGuid()),
             new("fixture-worker", Guid.NewGuid()), new("fixture-witness", Guid.NewGuid()));
-        ledger.EnrollSyntheticOwnerControl(binding);
+        ledger.EnrollSyntheticOwnerControl(binding, () => Actor(binding, binding.Owner, "human"));
         var start = Request(binding, 0, SyntheticOwnerOperationKind.Start, Guid.NewGuid());
-        Check(ledger.ExecuteSyntheticOwnerControl(start, Actor(binding, binding.Worker, "agent")).Applied, "one fixture worker starts");
+        Check(Execute(ledger, start, Actor(binding, binding.Worker, "agent")).Applied, "one fixture worker starts");
         return (binding, start);
     }
 
@@ -186,6 +281,10 @@ internal static class SyntheticOwnerControlChecks
 
     private static SessionLedgerAdmission Actor(SyntheticOwnerBinding binding, SyntheticOwnerSeat seat, string audience) =>
         new(true, seat.ActorId, audience, binding.SessionId, seat.GrantId.ToString("N"), audience == "human");
+
+    private static SyntheticOwnerReceipt Execute(SharedSessionLedger ledger, SyntheticOwnerOperation request,
+        SessionLedgerAdmission fixtureActor, Func<SyntheticStopEvidence, bool>? verifyDrain = null) =>
+        ledger.ExecuteSyntheticOwnerControl(request, () => fixtureActor, verifyDrain);
 
     private static void Check(bool condition, string label)
     {
