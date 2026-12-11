@@ -222,6 +222,45 @@ try {
         }
         $receipt.checks += 'shared_authority_archive', 'rpc_rejects_archived_mutation', 'cli_old_endpoint_retired',
             'restore_requires_new_consent', 'refused_draft_remains_empty'
+
+        $receipt.phase = 'archive-and-restore-between-requests'
+        $change.idempotencyKey = 'external-rename'
+        $change.operation = 'set-title'
+        $change.value = 'Renamed by the shared authority'
+        $change.expectedVersion = $restored.session.version
+        $renamed = Invoke-RestMethod @post -Body ($change | ConvertTo-Json -Compress)
+        $freshRead = @('sessions-local-read', '--endpoint', $fresh)
+        if (!$renamed.applied -or $renamed.session.lifecycleVersion -ne $restored.session.lifecycleVersion -or
+            !(Invoke-Cli $freshRead).state.text_access) { throw 'RENAME_REVOKED_EXISTING_CONSENT' }
+        $change.Remove('value')
+        $change.idempotencyKey = 'unseen-archive'
+        $change.operation = 'archive'
+        $change.expectedVersion = $renamed.session.version
+        $unseenArchive = Invoke-RestMethod @post -Body ($change | ConvertTo-Json -Compress)
+        $change.idempotencyKey = 'unseen-restore'
+        $change.operation = 'restore'
+        $change.expectedVersion = $unseenArchive.session.version
+        $unseenRestore = Invoke-RestMethod @post -Body ($change | ConvertTo-Json -Compress)
+        if (!$unseenArchive.session.isArchived -or !$unseenRestore.applied -or $unseenRestore.session.isArchived -or
+            $unseenRestore.session.lifecycleVersion -le $renamed.session.lifecycleVersion -or (Read-ControlEndpoint) -ne $fresh) {
+            throw 'UNSEEN_LIFECYCLE_ROUNDTRIP_INVALID'
+        }
+        $result = Invoke-Agent @{jsonrpc='2.0'; id=21; method='sessions/local/terminal/stage'; params=@{
+            endpoint=$fresh; session=$session; revision=$restoredDraft.revision; text='disposable lifecycle draft'
+        }}
+        if ($result.id -ne 21 -or $result.error.data.type -ne 'SESSION_REVOKED') {
+            throw 'OLD_CONSENT_REUSED_AFTER_UNSEEN_RESTORE'
+        }
+        Invoke-Cli $freshRead 'ENDPOINT_UNAVAILABLE'
+        $consent = Wait-DesktopControl 'Sessions.LocalControl.TextAccess' -Enabled
+        $consent.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Invoke-DesktopControl 'Sessions.LocalControl'
+        $reopened = Read-ControlEndpoint
+        $empty = (Invoke-Cli @('sessions-local-terminal-read', '--endpoint', $reopened, '--session', $session)).terminal.draft
+        if ($reopened -eq $fresh -or !$empty.can_stage -or $empty.content.text) {
+            throw 'UNSEEN_RESTORE_MUTATED_DRAFT'
+        }
+        $receipt.checks += 'metadata_rename_keeps_consent', 'unseen_archive_restore_fences_staging', 'fresh_consent_after_lifecycle_change'
         $receipt.passed = $true
         $receipt.phase = 'verified'
         exit 0

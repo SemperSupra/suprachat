@@ -9,6 +9,7 @@ namespace SupraChat;
 public partial class WorkbenchView
 {
     private WindowsLocalSessionsPipe? _localControl;
+    private CancellationTokenSource? _enableLocalControl;
     private string? _terminalCommandSession;
     private string? _terminalCommandId;
     private string? _paneTextScope;
@@ -26,20 +27,33 @@ public partial class WorkbenchView
         LocalControlTextAccess.IsEnabled = session is not null && _localControl is null;
     }
 
-    private void LocalControl_Click(object? sender, RoutedEventArgs e)
+    private async void LocalControl_Click(object? sender, RoutedEventArgs e)
     {
         if (!OperatingSystem.IsWindows() || _selectedId is not { } target || !IsEffectivelyVisible) return;
-        var wasListening = _localControl?.IsListening == true;
+        var wasEnablingOrListening = _enableLocalControl is not null || _localControl?.IsListening == true;
         var allowText = LocalControlTextAccess.IsChecked == true;
         EndLocalControl();
-        if (wasListening) return;
+        if (wasEnablingOrListening) return;
 
+        using var enable = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        _enableLocalControl = enable;
         try
         {
+            var session = await _authority.InspectAsync(target, enable.Token);
+            if (!ReferenceEquals(_enableLocalControl, enable) || _selectedId != target || !IsEffectivelyVisible)
+                return;
+            if (session is null || session.IsArchived)
+            {
+                LocalControlError.Text = "Local controls require an active session.";
+                LocalControlError.IsVisible = true;
+                return;
+            }
+            enable.Token.ThrowIfCancellationRequested();
+            var consent = LocalControlRevision(session);
             WindowsLocalSessionsPipe? listener = null;
             listener = new WindowsLocalSessionsPipe(async (request, token) =>
-                await (await Dispatcher.UIThread.InvokeAsync(() => ApplyLocalControlAsync(listener, target, request, token),
-                    DispatcherPriority.Normal, token)));
+                await (await Dispatcher.UIThread.InvokeAsync(
+                    () => ApplyLocalControlAsync(listener, target, consent, request, token), DispatcherPriority.Normal, token)));
             _localControl = listener;
             _paneTextScope = allowText ? Guid.NewGuid().ToString("N") : null;
             LocalControlButton.Content = "Disable local controls";
@@ -48,10 +62,19 @@ public partial class WorkbenchView
             LocalControlEndpoint.Text = listener.Endpoint;
             LocalControlEndpoint.IsVisible = true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+        catch (Exception ex) when (IsSessionAuthorityFailure(ex) ||
+                                   ex is OperationCanceledException or UnauthorizedAccessException or SecurityException)
         {
-            LocalControlError.Text = "Could not enable local controls for this Windows sign-in.";
-            LocalControlError.IsVisible = true;
+            if (ReferenceEquals(_enableLocalControl, enable))
+            {
+                LocalControlError.Text = "Could not enable local controls for this session.";
+                LocalControlError.IsVisible = true;
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_enableLocalControl, enable))
+                _enableLocalControl = null;
         }
     }
 
@@ -60,7 +83,10 @@ public partial class WorkbenchView
     private void ClearLocalControl(bool disconnect)
     {
         var previous = _localControl;
+        var pending = _enableLocalControl;
         _localControl = null;
+        _enableLocalControl = null;
+        pending?.Cancel();
         _paneTextScope = null;
         _observedTerminalDraftVersion = null;
         if (disconnect && OperatingSystem.IsWindows()) previous?.Dispose();
@@ -76,8 +102,15 @@ public partial class WorkbenchView
         !token.IsCancellationRequested && listener is not null && ReferenceEquals(_localControl, listener) &&
         _selectedId == target && IsEffectivelyVisible;
 
+    private static (long? LifecycleVersion, long? LegacyVersion) LocalControlRevision(SessionLedgerState session) =>
+        (session.LifecycleVersion, session.LifecycleVersion is null ? session.Version : null);
+
+    private static bool IsSessionAuthorityFailure(Exception error) =>
+        error is HttpRequestException or IOException or InvalidDataException or JsonException ||
+        error is InvalidOperationException { Message: "W6_SYNTHETIC_OWNER_UNAVAILABLE" };
+
     private async Task<LocalSessionsResponse> ApplyLocalControlAsync(WindowsLocalSessionsPipe? listener, string target,
-        LocalSessionsRequest request, CancellationToken token)
+        (long? LifecycleVersion, long? LegacyVersion) consent, LocalSessionsRequest request, CancellationToken token)
     {
         if (!IsLocalControlActive(listener, target, token))
             return new("SESSION_REVOKED");
@@ -91,14 +124,13 @@ public partial class WorkbenchView
         {
             session = await _authority.InspectAsync(target, token);
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException ||
-                                   ex is InvalidOperationException { Message: "W6_SYNTHETIC_OWNER_UNAVAILABLE" })
+        catch (Exception ex) when (IsSessionAuthorityFailure(ex))
         {
             return new("SESSION_AUTHORITY_UNAVAILABLE");
         }
         if (!IsLocalControlActive(listener, target, token))
             return new("SESSION_REVOKED");
-        if (session is null || session.IsArchived)
+        if (session is null || session.IsArchived || LocalControlRevision(session) != consent)
         {
             // The pipe sends this last refusal before closing the endpoint.
             ClearLocalControl(disconnect: false);

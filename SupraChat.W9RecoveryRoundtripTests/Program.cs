@@ -61,6 +61,55 @@ static (long Revision,string Digest,string Json) MakeMigrated(string path, bool 
     }
     return Read(path);
 }
+
+static void VerifySessionLifecycleRoundtrip(string path)
+{
+    string sessionId;
+    using (var store = new W9DurableSessionStore(path))
+    {
+        var ledger = new SharedSessionLedger(store.Load(), store.Save);
+        var opened = ledger.Open("lifecycle-open", "automation", "synthetic").Session!;
+        sessionId = opened.Id;
+        Require(opened.LifecycleVersion == 0, "new session has initial lifecycle revision");
+        var renamed = ledger.Change("lifecycle-rename", "automation", sessionId, 0, "set-title", "renamed").Session!;
+        Require(renamed is { Version: 1, LifecycleVersion: 0 }, "rename preserves lifecycle revision");
+        var archived = ledger.Change("lifecycle-archive", "automation", sessionId, 1, "archive", null).Session!;
+        Require(archived is { IsArchived: true, Version: 2, LifecycleVersion: 2 }, "archive records its revision");
+    }
+
+    using (var store = new W9DurableSessionStore(path))
+    {
+        var ledger = new SharedSessionLedger(store.Load(), store.Save);
+        Require(ledger.Inspect(sessionId) is { IsArchived: true, LifecycleVersion: 2 }, "archive survives reopen");
+        var restored = ledger.Change("lifecycle-restore", "automation", sessionId, 2, "restore", null);
+        Require(restored.Applied && restored.Session is { IsArchived: false, Version: 3, LifecycleVersion: 3 }, "restore advances lifecycle");
+        var noChange = ledger.Change("lifecycle-noop-restore", "automation", sessionId, 3, "restore", null).Session!;
+        Require(noChange is { Version: 4, LifecycleVersion: 3 }, "idempotent state preserves lifecycle");
+    }
+
+    using (var store = new W9DurableSessionStore(path))
+    {
+        var checkpoint = store.Load()!;
+        var ledger = new SharedSessionLedger(checkpoint, store.Save);
+        var restored = ledger.Inspect(sessionId)!;
+        Require(restored is { IsArchived: false, Version: 4, LifecycleVersion: 3 }, "restored lifecycle survives reopen");
+        var prior = ledger.Change("lifecycle-archive", "automation", sessionId, 1, "archive", null);
+        Require(prior is { IsReplay: true, Session.LifecycleVersion: 2 } &&
+            ledger.Inspect(sessionId)!.LifecycleVersion == 3, "historical archive replay cannot reset lifecycle");
+
+        var legacy = restored with { LifecycleVersion = null };
+        var legacyJson = JsonSerializer.SerializeToElement(legacy);
+        Require(!legacyJson.TryGetProperty(nameof(SessionLedgerState.LifecycleVersion), out _), "legacy row omits lifecycle revision");
+        var legacyLedger = new SharedSessionLedger(checkpoint with { Sessions = [legacy] });
+        Require(legacyLedger.Inspect(sessionId)!.LifecycleVersion is null, "legacy row retains unknown lifecycle revision");
+        Require(legacyLedger.Change("legacy-archive", "automation", sessionId, legacy.Version, "archive", null)
+            .Session is { IsArchived: true, LifecycleVersion: 5 }, "legacy row acquires revision on transition");
+
+        Refuse(() => new SharedSessionLedger(checkpoint with { Sessions = [restored with { LifecycleVersion = 5 }] }),
+            "INVALID_LEDGER_SESSION");
+    }
+    Console.WriteLine("W9_SESSION_LIFECYCLE_ROUNDTRIP_PASS");
+}
 static void VerifyStrictCheckpointDecoding(string root)
 {
     foreach (var duplicate in new[] { false, true })
@@ -402,6 +451,7 @@ try
         Refuse(()=>{using var rejected=W9DurableSessionStore.OpenRecoveryFixture(path,row.Revision,digest);},reason);
     }
     VerifyStrictCheckpointDecoding(root);
+    VerifySessionLifecycleRoundtrip(Path.Combine(root, "session-lifecycle.sqlite"));
     VerifyProviderRoundtrip(root);
     Console.WriteLine("R72_W9_RECOVERY_ROUNDTRIP_PASS");
     return 0;

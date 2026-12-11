@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SupraChat.Core;
 
@@ -49,7 +50,9 @@ public sealed partial class SharedSessionLedger
         foreach (var state in checkpoint.Sessions)
         {
             if (!Guid.TryParseExact(state.Id, "N", out _) ||
-                state.Version < 0 || state.ChatSubmissionAllowed ||
+                state.Version < 0 || state.LifecycleVersion is < 0 ||
+                state.LifecycleVersion > state.Version || state is { IsArchived: true, LifecycleVersion: 0 } ||
+                state.ChatSubmissionAllowed ||
                 state.TerminalExecutionAllowed || !_sessions.TryAdd(state.Id, state))
                 throw new InvalidDataException("INVALID_LEDGER_SESSION");
         }
@@ -115,7 +118,7 @@ public sealed partial class SharedSessionLedger
             var worktree = WorkspaceMetadataDetector.DetectBranch(workspace);
             var session = new SessionLedgerState(id, title.Trim(), normalizedUrl,
                 workspace, 0, "NO_REMOTE_BINDING", false, false,
-                "idle", false, worktree, false);
+                "idle", false, worktree, false, LifecycleVersion: 0);
             _sessions.Add(id, session);
             AppendEvent(id, audience, "open", 0);
             return Cache(idempotencyKey, fingerprint,
@@ -166,22 +169,25 @@ public sealed partial class SharedSessionLedger
             if (session.Version != expectedVersion)
                 return Cache(idempotencyKey, fingerprint,
                     new(Schema, false, false, "VERSION_CONFLICT", session, _sequence));
+            if (session.Version == long.MaxValue)
+                return Cache(idempotencyKey, fingerprint,
+                    new(Schema, false, false, "SESSION_VERSION_EXHAUSTED", session, _sequence));
 
-            SessionLedgerState next = operation switch
+            var nextVersion = session.Version + 1;
+            SessionLedgerState next = (operation switch
             {
-                "set-title" => session with {Title = normalized!, Version = session.Version + 1},
-                "set-conversation" => session with {ConversationUrl = normalized, Version = session.Version + 1},
+                "set-title" => session with { Title = normalized! },
+                "set-conversation" => session with { ConversationUrl = normalized },
                 "set-workspace" => session with {
                     WorkspaceKey = normalized,
-                    WorktreeBranch = WorkspaceMetadataDetector.DetectBranch(normalized),
-                    Version = session.Version + 1
+                    WorktreeBranch = WorkspaceMetadataDetector.DetectBranch(normalized)
                 },
-                "set-status" => session with {SessionState = normalized!, Version = session.Version + 1},
-                "set-unread" => session with {HasUnread = string.Equals(normalized, "true", StringComparison.OrdinalIgnoreCase), Version = session.Version + 1},
-                "archive" => session with {IsArchived = true, Version = session.Version + 1},
-                "restore" => session with {IsArchived = false, Version = session.Version + 1},
+                "set-status" => session with { SessionState = normalized! },
+                "set-unread" => session with { HasUnread = string.Equals(normalized, "true", StringComparison.OrdinalIgnoreCase) },
+                "archive" => session with { IsArchived = true, LifecycleVersion = session.IsArchived ? session.LifecycleVersion : nextVersion },
+                "restore" => session with { IsArchived = false, LifecycleVersion = session.IsArchived ? nextVersion : session.LifecycleVersion },
                 _ => throw new InvalidOperationException("UNREACHABLE_OPERATION")
-            };
+            }) with { Version = nextVersion };
             _sessions[sessionId] = next;
             AppendEvent(sessionId, audience, operation, next.Version);
             return Cache(idempotencyKey, fingerprint,
@@ -360,7 +366,8 @@ public sealed record SessionLedgerState(
     string Id, string Title, string? ConversationUrl, string? WorkspaceKey,
     long Version, string RemoteBindingState, bool ChatSubmissionAllowed,
     bool TerminalExecutionAllowed, string SessionState = "idle",
-    bool HasUnread = false, string? WorktreeBranch = null, bool IsArchived = false);
+    bool HasUnread = false, string? WorktreeBranch = null, bool IsArchived = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? LifecycleVersion = null);
 
 public sealed record SessionLedgerEvent(
     long Sequence, string SessionId, string Audience, string Operation, long SessionVersion);
