@@ -46,6 +46,12 @@ internal sealed class WindowsOwnedProcessScope : IDisposable
         return accounting.ActiveProcesses;
     }
 
+    internal bool ContainsProcess(SafeProcessHandle process)
+    {
+        if (!IsProcessInJob(process, _job, out bool member)) throw new Win32Exception();
+        return member;
+    }
+
     internal void RequestStop()
     {
         if (!TerminateJobObject(_job, 1)) throw new Win32Exception();
@@ -100,6 +106,11 @@ internal sealed class WindowsOwnedProcessScope : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool QueryInformationJobObject(SafeFileHandle job, int informationClass,
         out Accounting accounting, int length, IntPtr returnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessInJob(SafeProcessHandle process, SafeFileHandle job,
+        [MarshalAs(UnmanagedType.Bool)] out bool member);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

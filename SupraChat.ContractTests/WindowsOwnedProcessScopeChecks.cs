@@ -25,6 +25,7 @@ internal static class WindowsOwnedProcessScopeChecks
                 $info.FileName = Join-Path $PSHOME 'powershell.exe'
                 $info.Arguments = '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 90"'
                 $info.UseShellExecute = $false
+                $info.CreateNoWindow = $true
                 $child = [Diagnostics.Process]::Start($info)
                 try { [IO.File]::WriteAllText('{{childName}}', [string]$child.Id) }
                 finally { $child.Dispose() }
@@ -36,11 +37,14 @@ internal static class WindowsOwnedProcessScopeChecks
             using (var child = Process.GetProcessById(childPid))
             {
                 if (child.HasExited) throw new InvalidOperationException("JOB_CHILD_EXITED_BEFORE_STOP");
-                await WaitFor(() => scope.ReadActiveProcessCount() == 1);
+                // Job accounting can include another process or a still-referenced exit.
+                // Verify the exact descendant's membership before acting on the scope.
+                if (!scope.ContainsProcess(child.SafeHandle) || scope.ReadActiveProcessCount() == 0)
+                    throw new InvalidOperationException("JOB_CHILD_MEMBERSHIP_UNVERIFIED");
                 scope.RequestStop();
                 await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
             }
-            await WaitFor(() => scope.ReadActiveProcessCount() == 0);
+            await WaitFor(() => scope.ReadActiveProcessCount() == 0, "JOB_SCOPE_EMPTY_UNVERIFIED");
             Console.WriteLine("WINDOWS_OWNED_PROCESS_SCOPE_PASS root_exited_before_stop=true descendant_active_before_stop=true scope_empty_after_stop=true");
         }
         finally
@@ -71,10 +75,11 @@ internal static class WindowsOwnedProcessScopeChecks
             throw new InvalidOperationException("JOB_ROOT_EXIT_UNVERIFIED");
     }
 
-    private static async Task WaitFor(Func<bool> ready)
+    private static async Task WaitFor(Func<bool> ready, string failure = "JOB_CHILD_READY_UNVERIFIED")
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!ready()) await Task.Delay(50, deadline.Token);
+        try { while (!ready()) await Task.Delay(50, deadline.Token); }
+        catch (OperationCanceledException ex) { throw new InvalidOperationException(failure, ex); }
     }
 
     [StructLayout(LayoutKind.Sequential)]
