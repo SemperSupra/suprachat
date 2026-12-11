@@ -21,3 +21,8 @@ drains output while the child runs, closes the console, and joins both pipe
 workers. The fixture holds that owner across the two client lifetimes. The
 supervisor must stay alive throughout. This scope covers local synthetic
 reattachment and leaves product integration and owner HIL outside the fixture.
+
+The supervisor starts the fixture child suspended and attaches it to its own
+Windows Job Object before resuming execution. The qualification checks empty
+scope readback after normal reattachment and exit, and after Stop in a second
+disposable session.
