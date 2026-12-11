@@ -64,7 +64,10 @@ static async Task<int> RunSupervisor()
     var executable = Environment.ProcessPath!;
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     var token = deadline.Token;
-    var attempt=Guid.NewGuid().ToString("N");
+    var configuredAttempt = Environment.GetEnvironmentVariable("R84_CONPTY_ATTEMPT");
+    var attempt = configuredAttempt is null ? Guid.NewGuid().ToString("N") : configuredAttempt;
+    Require(Guid.TryParseExact(attempt, "N", out var attemptIdentity) && attemptIdentity != Guid.Empty &&
+        attempt == attemptIdentity.ToString("N"), "INVALID_OWNED_ATTEMPT");
     var pipe = $"suprachat-r69-{attempt}";
     var root=Path.Combine(Path.GetTempPath(),"sc-r84-conpty-"+attempt);
     Directory.CreateDirectory(root);
@@ -125,6 +128,13 @@ static async Task<int> RunSupervisor()
         var target=Environment.GetEnvironmentVariable("R84_CONPTY_OUTPUT");
         if(!string.IsNullOrWhiteSpace(target))
         {
+            var checkout = Environment.GetEnvironmentVariable("R84_CONPTY_CHECKOUT");
+            Require(checkout is null || Regex.IsMatch(checkout, @"\A[0-9a-f]{40}\z"), "INVALID_CHECKOUT_REVISION");
+            static string DigestFile(string path)
+            {
+                using var input = File.OpenRead(path);
+                return Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+            }
             var dest=Path.GetFullPath(target);
             Require(!Directory.Exists(dest),"OWNED_OUTPUT_MUST_BE_NEW");
             Directory.CreateDirectory(dest);
@@ -138,6 +148,12 @@ static async Task<int> RunSupervisor()
                 output_eof_after_exit=true,output_eof_after_stop=true,final_output_observed=true,
                 read_fault_refused=true,receiver_fault_refused=true,
                 rows=128,result_sha256=digest,attempt_id=attempt,
+                qualification_identity=new {
+                    schema="suprachat-conpty-qualification-identity/v1",
+                    checkout_sha=checkout,apphost_sha256=DigestFile(executable),
+                    managed_sha256=DigestFile(typeof(FaultingReader).Assembly.Location),
+                    runtime_version=Environment.Version.ToString(),windows_build=Environment.OSVersion.Version.Build
+                },
                 production_authority=false,product_integration="NOT_TESTED",host_reboot="NOT_TESTED"
             },new JsonSerializerOptions{WriteIndented=true}));
         }
