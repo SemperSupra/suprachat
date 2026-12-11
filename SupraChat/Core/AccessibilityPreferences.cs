@@ -47,9 +47,12 @@ public static class AccessibilityPreferencesStore
         }
     }
 
-    public static async Task<AccessibilityPreferences> SaveAsync(
+    public static Task<AccessibilityPreferences> SaveAsync(
         double interfaceScale,
-        bool reducedMotion)
+        bool reducedMotion) => SaveAtAsync(PathName, interfaceScale, reducedMotion);
+
+    internal static async Task<AccessibilityPreferences> SaveAtAsync(string path,
+        double interfaceScale, bool reducedMotion)
     {
         var value = Normalize(new AccessibilityPreferences(
             Schema,
@@ -57,21 +60,38 @@ public static class AccessibilityPreferencesStore
             reducedMotion));
 
         await Gate.WaitAsync();
+        string? temp = null;
+        var stage = PreferencesSaveStage.PrepareDirectory;
         try
         {
-            Directory.CreateDirectory(AppState.DirectoryPath);
-            var temp = PathName + ".tmp";
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            stage = PreferencesSaveStage.WriteTemporary;
+            temp = path + $".{Guid.NewGuid():N}.tmp";
             var json = JsonSerializer.Serialize(
                 value,
                 new JsonSerializerOptions { WriteIndented = true });
             await File.WriteAllTextAsync(temp, json + Environment.NewLine);
+            stage = PreferencesSaveStage.RestrictTemporary;
             AppState.TryRestrict(temp);
-            File.Move(temp, PathName, overwrite: true);
-            AppState.TryRestrict(PathName);
+            stage = PreferencesSaveStage.ReplaceExisting;
+            File.Move(temp, path, overwrite: true);
+            temp = null;
+            stage = PreferencesSaveStage.RestrictPublished;
+            AppState.TryRestrict(path);
             return value;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            StartupLifecycleObservation.MarkPreferencesSaveFailure(ex, stage);
+            throw;
         }
         finally
         {
+            if (temp is not null)
+            {
+                try { File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
             Gate.Release();
         }
     }

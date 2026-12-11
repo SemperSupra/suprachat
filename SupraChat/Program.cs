@@ -54,6 +54,8 @@ internal static class Program
             Log(StartupLifecycleObservation.DescribeException(ex));
             Log("fatal-startup-exception");
             Log(StartupLifecycleObservation.DescribeOuterExceptionKind(ex));
+            if (StartupLifecycleObservation.DescribePreferencesSaveFailure(ex) is { } preferencesFailure)
+                Log(preferencesFailure);
             Log(ex.ToString());
             DogfoodObservability.RecordExceptionAsync("app", "fatal-startup", ex)
                 .GetAwaiter().GetResult();

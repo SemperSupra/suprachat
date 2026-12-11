@@ -181,6 +181,18 @@ if ($fatalCount -eq 1 -and $fatalIndex -ge 2 -and $outerComponent -ne 'UNAVAILAB
         $producerComComponents = $frames
     }
 }
+$preferencesSaveStage = 'UNAVAILABLE'
+$preferencesSaveDepth = $null
+if ($fatalCount -eq 1 -and ($fatalIndex + 2) -lt $lines.Count -and
+    $lines[$fatalIndex + 1] -cmatch ($stamp + 'fatal-exception-kind=[A-Z_]{1,40}$') -and
+    $lines[$fatalIndex + 2] -cmatch ($stamp + 'fatal-preferences-save stage=(PrepareDirectory|WriteTemporary|RestrictTemporary|ReplaceExisting|RestrictPublished) depth=([0-8])$')) {
+    $stage = $Matches[1]; $depth = [int]$Matches[2]
+    if (($depth -eq 0 -and $category -cin @('ACCESS_DENIED','IO')) -or
+        ($depth -gt 0 -and $outerComponent -ne 'UNAVAILABLE' -and $innerKind -ne 'NONE')) {
+        $preferencesSaveStage = $stage
+        $preferencesSaveDepth = $depth
+    }
+}
 $receipt = [ordered]@{
     schema = 'suprachat-redacted-uia-startup-observation/v3'
     evidence_class = 'PUBLIC_RUNNER_SYMPTOM_ONLY'
@@ -204,6 +216,8 @@ $receipt = [ordered]@{
     producer_com_hresult_hex = $producerComHResult
     producer_com_inner_depth = $producerComDepth
     producer_com_frame_components = $producerComComponents
+    producer_preferences_save_stage = $preferencesSaveStage
+    producer_preferences_save_inner_depth = $preferencesSaveDepth
     stdout_present = [bool]$stdout.present
     stdout_nonempty = [bool]$stdout.nonempty
     stdout_oversized = [bool]$stdout.oversized
