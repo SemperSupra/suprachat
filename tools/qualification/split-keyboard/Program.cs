@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -43,7 +44,7 @@ internal static class Program
             Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
             Environment.GetEnvironmentVariable("RUNNER_TEMP") is not { Length: > 0 } runnerTemp ||
-            args.Length != 1)
+            args.Length != 2 || !File.Exists(args[1]))
             return 4;
 
         using var assembly = File.OpenRead(typeof(MainWindow).Assembly.Location);
@@ -146,10 +147,11 @@ internal static class Program
                             return;
                         }
 
-                        foreach (var (index, layout, destination, exit) in new (int, string, string, Control)[]
+                        foreach (var (index, layout, destination, automationId, exit) in
+                            new (int, string, string, string, Control)[]
                         {
-                            (0, "Split", "TerminalCommandInput", terminal),
-                            (1, "ChatOnly", "PairedPaneView", pane)
+                            (0, "Split", "TerminalCommandInput", "Terminal.CommandInput", terminal),
+                            (1, "ChatOnly", "PairedPaneView", "Sessions.PaneView", pane)
                         })
                         {
                             pane.SelectedIndex = index;
@@ -161,13 +163,22 @@ internal static class Program
                             })
                             {
                                 outcome.Phase = $"{layout}/{trial}";
+                                var isEdge = expected == destination;
                                 var path = await RunTrial(focusChat, core, fixtureUri, hwnd, start, backwards,
-                                    expected, expected == destination ? exit : null, timeout.Token);
-                                outcome.Trials.Add(new(layout, trial, start, expected, path));
+                                    expected, isEdge ? exit : null, timeout.Token);
+                                var uiaFocus = isEdge && path.DestinationObserved
+                                    ? await ObserveUiaFocus(args[1], hwnd, automationId, timeout.Token)
+                                    : "NotExecuted";
+                                outcome.Trials.Add(new(layout, trial, start, expected, path, uiaFocus));
+                                if (index == 0 && trial == "EdgeTab" && uiaFocus == "Matched")
+                                    outcome.UiaWrongControl = await ObserveUiaFocus(
+                                        args[1], hwnd, "Sessions.PaneView", timeout.Token);
                             }
                         }
                         outcome.Passed = outcome.Trials.Count == 6 &&
-                            outcome.Trials.All(trial => trial.Path.DestinationObserved);
+                            outcome.Trials.All(trial => trial.Path.DestinationObserved) &&
+                            outcome.Trials.Count(trial => trial.UiaFocus == "Matched") == 4 &&
+                            outcome.UiaWrongControl == "DestinationMismatch";
                         outcome.Phase = "Finished";
                         if (!outcome.Passed)
                             outcome.Failure = "KeyboardTrialFailed";
@@ -273,6 +284,48 @@ internal static class Program
         core.Source == fixtureUri.AbsoluteUri &&
         await core.ExecuteScriptAsync($"document.hasFocus() && document.activeElement?.id === '{id}'").WaitAsync(token) == "true";
 
+    private static async Task<string> ObserveUiaFocus(string script, IntPtr hwnd, string automationId,
+        CancellationToken token)
+    {
+        var start = new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-Mta", "-ExecutionPolicy", "Bypass",
+                     "-File", script, "-WindowHandle", hwnd.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                     "-ExpectedProcessId", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                     "-ExpectedAutomationId", automationId })
+            start.ArgumentList.Add(argument);
+
+        using var observer = Process.Start(start) ?? throw new InvalidOperationException("UIA_OBSERVER_NOT_STARTED");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            await observer.WaitForExitAsync(deadline.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return "ObserverTimeout";
+        }
+        finally
+        {
+            if (!observer.HasExited)
+            {
+                try { observer.Kill(); }
+                catch (InvalidOperationException) when (observer.HasExited) { }
+            }
+        }
+        return observer.ExitCode switch
+        {
+            0 => "Matched",
+            2 => "DestinationMismatch",
+            _ => "ObserverFailed"
+        };
+    }
+
     private static NativeInput Key(ushort virtualKey, uint flags = 0) => new()
     {
         Type = KeyboardInput,
@@ -372,16 +425,18 @@ internal static class Program
     private sealed record FocusPath(bool NativeBrowserFocused, bool DomStartFocused, uint InputRecordsAccepted,
         bool DestinationObserved, string? Failure);
 
-    private sealed record Trial(string Layout, string Gesture, string StartElement, string ExpectedDestination, FocusPath Path);
+    private sealed record Trial(string Layout, string Gesture, string StartElement, string ExpectedDestination,
+        FocusPath Path, string UiaFocus);
 
     private sealed class Receipt
     {
-        public string Schema { get; } = "suprachat-windows-split-keyboard/v2";
+        public string Schema { get; } = "suprachat-windows-split-keyboard/v3";
         public string Phase { get; set; } = "Startup";
         public string? CheckoutSha { get; set; }
         public string? ManagedAssemblySha256 { get; set; }
         public string? WebViewRuntimeVersion { get; set; }
         public bool LoopbackPageLoaded { get; set; }
+        public string UiaWrongControl { get; set; } = "NotExecuted";
         public List<Trial> Trials { get; } = [];
         public bool Passed { get; set; }
         public string? Failure { get; set; }
