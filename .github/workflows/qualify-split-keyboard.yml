@@ -37,6 +37,7 @@ jobs:
           $start.FileName = (Resolve-Path 'tools/qualification/split-keyboard/bin/Release/net10.0-windows/SplitKeyboard.exe').Path
           $start.UseShellExecute = $false
           $start.ArgumentList.Add((Join-Path $env:RUNNER_TEMP 'split-keyboard-receipt.json'))
+          $start.ArgumentList.Add((Resolve-Path 'tools/qualification/split-keyboard/Observe-KeyboardUiaFocus.ps1').Path)
           $fixture = [Diagnostics.Process]::Start($start)
           try {
             if (!$fixture.WaitForExit(60000)) {
