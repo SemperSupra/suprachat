@@ -78,6 +78,8 @@ public partial class WorkbenchView
     {
         if (!IsLocalControlActive(listener, target, token))
             return new("SESSION_REVOKED");
+        if (request.Operation != "terminal/output" && (request.CommandId is not null || request.Cursor is not null))
+            return new("OPERATION_REFUSED");
         switch (request)
         {
             case { Operation: "read", Session: null, Pane: null, Revision: null, Text: null }:
@@ -94,26 +96,44 @@ public partial class WorkbenchView
                     PairedPaneView.SelectedIndex = request.Pane switch { "webui" => 1, "terminal" => 2, _ => 0 };
                 }
                 return new("APPLIED", ReadLocalControlState(target));
-            case { Operation: "terminal/read" or "terminal/stage" or "webui/read" or "webui/stage" or "webui/diagnose", Pane: null }:
+            case { Operation: "terminal/output", Pane: null, Revision: null, Text: null }:
+                if (request.Session != target) return new("SESSION_MISMATCH");
+                if (_paneTextScope is null) return new("TEXT_ACCESS_REQUIRED");
+                if (request.Cursor is not long cursor || cursor < 0 || !Guid.TryParseExact(request.CommandId, "N", out _))
+                    return new("INVALID_OUTPUT_REQUEST");
+                if (_terminalCommandSession != target || _terminalCommandId != request.CommandId)
+                    return new("COMMAND_MISMATCH");
+                var (terminalStatus, output) = _terminalHost.ReadOutput(cursor);
+                return output is null ? new("INVALID_OUTPUT_CURSOR") :
+                    new("OBSERVED", ReadLocalControlState(target, terminalStatus), TerminalOutput: output);
+            case { Operation: "panes/read" or "terminal/read" or "terminal/stage" or "webui/read" or "webui/stage" or "webui/diagnose", Pane: null }:
                 if (request.Session != target) return new("SESSION_MISMATCH");
                 var diagnosticOnly = request.Operation == "webui/diagnose";
+                var paired = request.Operation == "panes/read";
                 var scope = _paneTextScope;
                 if (scope is null && !diagnosticOnly) return new("TEXT_ACCESS_REQUIRED");
                 var stage = request.Operation.EndsWith("/stage", StringComparison.Ordinal);
-                var webUi = request.Operation.StartsWith("webui/", StringComparison.Ordinal);
+                var webUi = paired || request.Operation.StartsWith("webui/", StringComparison.Ordinal);
                 if (stage
                     ? !Guid.TryParse(request.Revision, out _) || !LocalSessionsControl.IsDraftText(request.Text, webUi)
                     : request.Text is not null || request.Revision is not null)
                     return new("INVALID_DRAFT_REQUEST");
                 if (!webUi) return ApplyTerminalText(target, request, stage);
-                if (RequestPairedWebUiText is not { } access) return new("WEBUI_UNAVAILABLE");
                 var session = await _authority.InspectAsync(target, token);
                 if (!IsLocalControlActive(listener, target, token) || session is null || session.IsArchived)
                     return new("SESSION_REVOKED");
                 var text = stage ? request.Text!.ReplaceLineEndings("\n") : null;
-                var result = await access(session.ConversationUrl, scope ?? "", request.Revision, text, token, diagnosticOnly);
+                var result = RequestPairedWebUiText is { } access
+                    ? await access(session.ConversationUrl, scope ?? "", request.Revision, text, token, diagnosticOnly)
+                    : new WindowsWebUiDraft.Result("WEBUI_UNAVAILABLE");
                 if (!IsLocalControlActive(listener, target, token))
                     return new(stage ? "DRAFT_STATE_UNKNOWN" : "SESSION_REVOKED");
+                if (paired)
+                {
+                    if (_drafts.SelectedId != target) return new("SESSION_REVOKED");
+                    return new("OBSERVED", ReadLocalControlState(target), result.WebUi, ReadTerminalText(target),
+                        WebUiStatus: result.Status);
+                }
                 var state = result.WebUi is null && result.Diagnostic is null ? null : ReadLocalControlState(target);
                 return new(result.Status, state, result.WebUi, WebUiDiagnostic: result.Diagnostic);
             default:
@@ -150,7 +170,7 @@ public partial class WorkbenchView
         return new(new(_terminalDraftRevision, content, draft.Length == 0 && !_drafts.HasPendingReview), tail);
     }
 
-    private LocalSessionsState ReadLocalControlState(string session)
+    private LocalSessionsState ReadLocalControlState(string session, SessionTerminalHost.TerminalStatus? terminalSnapshot = null)
     {
         var pane = _paneLayout switch
         {
@@ -160,7 +180,7 @@ public partial class WorkbenchView
             _ => "split"
         };
         var web = ReadPairedWebUi?.Invoke() ?? default;
-        var terminal = _terminalHost.Status;
+        var terminal = terminalSnapshot ?? _terminalHost.Status;
         var ownsCommand = _terminalCommandSession == session;
         var phase = ownsCommand ? terminal.Phase.ToString() : _terminalHost.IsRunning ? "Unbound" : "Ready";
         return new(session, pane, web.Ready, web.Visible, TerminalCommandInput.IsEffectivelyVisible,
