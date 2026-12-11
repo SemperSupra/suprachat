@@ -11,6 +11,7 @@ internal static class SyntheticOwnerControlChecks
         Func<string, (long Revision, string Digest, string Json)> readRow)
     {
         VerifyHostAdmission(Path.Combine(root, "verified-synthetic-owner.sqlite"), readRow);
+        VerifyStopReserve(Path.Combine(root, "synthetic-owner-stop-reserve.sqlite"), readRow);
         var path = Path.Combine(root, "synthetic-owner.sqlite");
         var (binding, start) = Seed(path, readRow);
         var owner = Actor(binding, binding.Owner, "human");
@@ -138,6 +139,74 @@ internal static class SyntheticOwnerControlChecks
             Check(readRow(crashPath).Revision == before + 1, "same operation wrote exactly one SQLite revision");
         }
         Console.WriteLine("SYNTHETIC_DURABLE_OWNER_CONTROL_PASS scope=W9_fixture real_owner=false external_stop=false");
+    }
+
+    private static void VerifyStopReserve(string path, Func<string, (long Revision, string Digest, string Json)> readRow)
+    {
+        var (binding, started) = Seed(path, readRow);
+        var worker = Actor(binding, binding.Worker, "agent");
+        var owner = Actor(binding, binding.Owner, "human");
+        var witness = Actor(binding, binding.Witness, "automation");
+        var stop = Request(binding, 0, SyntheticOwnerOperationKind.Stop, started.AttemptId);
+        var proof = new SyntheticStopEvidence(Guid.NewGuid(), binding.SessionId, started.AttemptId, 1, true, true);
+        var observe = Request(binding, 1, SyntheticOwnerOperationKind.ObserveDrain, started.AttemptId, proof);
+        long fullRevision;
+        SyntheticOwnerReceipt requested;
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var ledger = Open(store);
+            for (int index = 1; index < 64; index++)
+            {
+                var staleWork = Request(binding, 1, SyntheticOwnerOperationKind.Start, Guid.NewGuid());
+                Check(Execute(ledger, staleWork, worker).Status == "STALE_EPOCH_FENCED", "bounded worker refusal journaled");
+            }
+            Check(store.Load()!.SyntheticOwnerControl!.Journal.Length == 64, "ordinary journal saturated");
+            fullRevision = readRow(path).Revision;
+            Check(Execute(ledger, Request(binding, 0, SyntheticOwnerOperationKind.Pause, started.AttemptId), owner).Status ==
+                "SYNTHETIC_OWNER_CAPACITY_REACHED", "pause cannot consume the Stop reserve");
+            Check(Execute(ledger, stop with { ExpectedEpoch = 1 }, owner).Status == "STALE_EPOCH_FENCED",
+                "stale Stop rejected without spending the reserve");
+            Check(Execute(ledger, stop, worker).Status == "SYNTHETIC_ADMISSION_REFUSED",
+                "worker cannot consume owner reserve");
+            Check(readRow(path).Revision == fullRevision, "refusals leave the saturated row intact");
+            requested = Execute(ledger, stop, owner);
+            Check(requested is { Applied: true, Phase: HumanControlPhase.StopRequested, Epoch: 1 },
+                "Stop admitted at ordinary capacity");
+            Check(readRow(path).Revision == fullRevision + 1, "Stop commits once in the reserve");
+        }
+
+        SyntheticOwnerReceipt witnessed;
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var ledger = Open(store);
+            Check(Execute(ledger, stop, owner) == requested with { IsReplay = true }, "Stop replay keeps original outcome");
+            Check(Execute(ledger, stop with { OperationId = Guid.NewGuid(), ExpectedEpoch = 1 }, owner).Status ==
+                "SYNTHETIC_OWNER_CAPACITY_REACHED", "repeat Stop leaves the witness entry free");
+            Check(Execute(ledger, observe, witness).Status == "SYNTHETIC_DRAIN_UNVERIFIED",
+                "unverified proof leaves the witness entry free");
+            Check(readRow(path).Revision == fullRevision + 1, "pending Stop remains the only reserved write");
+            var source = new SyntheticWorkerSource(binding.SessionId, started.AttemptId);
+            source.RecordExit();
+            source.RecordDrain(proof.EvidenceId, 1);
+            witnessed = Execute(ledger, observe, witness, source.Verify);
+            Check(witnessed is { Applied: true, Phase: HumanControlPhase.Stopped, Epoch: 1 },
+                "independent witness closes Stop at capacity");
+            Check(readRow(path).Revision == fullRevision + 2, "verified witness commits once in the reserve");
+        }
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var checkpoint = store.Load()!;
+            var journal = checkpoint.SyntheticOwnerControl!;
+            Check(journal.Journal.Length == 66, "ordinary journal and both reserved entries recovered");
+            var ledger = Open(store);
+            Check(Execute(ledger, observe, witness, _ => throw new InvalidOperationException("Replayed witness reverified")) ==
+                witnessed with { IsReplay = true }, "witness replay recovers without re-observing");
+            Refuse(() => SharedSessionLedger.OpenSyntheticOwnerControlFixture(checkpoint with
+                { SyntheticOwnerControl = journal with { Journal = [.. journal.Journal, journal.Journal[0]] } }, store.Save),
+                "INVALID_SYNTHETIC_OWNER_JOURNAL");
+            Check(readRow(path).Revision == fullRevision + 2, "reserve stays bounded after reopen");
+        }
+        Console.WriteLine("SYNTHETIC_W9_STOP_RESERVE_PASS ordinary=64 emergency=2 external_stop=false");
     }
 
     private static void VerifyHostAdmission(string path, Func<string, (long Revision, string Digest, string Json)> readRow)
