@@ -2167,27 +2167,27 @@ jobs:
                             (Require-SemanticControl 'Sessions.ChatTerminalDivider').SetFocus()
                             $null = Wait-WorkspaceSplitState { Test-WorkspaceDividerFocus } 'WORKSPACE_SPLIT_REFLOW_DIVIDER_NOT_FOCUSED'
                             if ([WorkspaceSplitWindow]::HasKeyboardRoute($splitWindow, $p.Id)) {
-                              $beforeHeight = $cycle.compact_panes.chat[3]
+                              $beforeHeight = (Read-WorkspaceSplitPlacement -IncludeBounds).chat[3]
+                              # Start by giving space to the terminal. At compact scale
+                              # it can already be at its minimum, which clips Down.
                               if (-not (Test-WorkspaceDividerFocus) -or
-                                  -not [WorkspaceSplitWindow]::PostArrow($splitWindow, $p.Id, 0x28)) {
+                                  -not [WorkspaceSplitWindow]::PostArrow($splitWindow, $p.Id, 0x26)) {
                                 throw 'WORKSPACE_SPLIT_RESIZE_KEY_NOT_DELIVERED'
                               }
                               $resized = Wait-WorkspaceSplitState {
                                 $geometry = Read-WorkspaceSplitPlacement -IncludeBounds
                                 if ($geometry.placement -eq 'CHAT_ABOVE_TERMINAL_BELOW' -and
-                                    $geometry.chat[3] -gt ($beforeHeight + 2)) { return $geometry }
+                                    $geometry.chat[3] -lt ($beforeHeight - 2)) { return $geometry }
                               } 'WORKSPACE_SPLIT_RESIZE_DISPLACEMENT_NOT_OBSERVED'
                               $workspaceSplitReceipt.keyboard_delta_pixels = [Math]::Round($resized.chat[3] - $beforeHeight, 2)
                               if (-not (Test-WorkspaceDividerFocus) -or
-                                  -not [WorkspaceSplitWindow]::PostArrow($splitWindow, $p.Id, 0x26)) {
+                                  -not [WorkspaceSplitWindow]::PostArrow($splitWindow, $p.Id, 0x28)) {
                                 throw 'WORKSPACE_SPLIT_REVERSE_KEY_NOT_DELIVERED'
                               }
                               $reverse = Wait-WorkspaceSplitState {
                                 $geometry = Read-WorkspaceSplitPlacement -IncludeBounds
-                                # The first key can be clipped by the terminal minimum, while
-                                # its opposite still takes a full step in the other direction.
                                 if ($geometry.placement -eq 'CHAT_ABOVE_TERMINAL_BELOW' -and
-                                    $geometry.chat[3] -lt ($resized.chat[3] - 2)) { return $geometry }
+                                    $geometry.chat[3] -gt ($resized.chat[3] + 2)) { return $geometry }
                               } 'WORKSPACE_SPLIT_REVERSE_DISPLACEMENT_NOT_OBSERVED'
                               $workspaceSplitReceipt.keyboard_reverse_delta_pixels = [Math]::Round($reverse.chat[3] - $resized.chat[3], 2)
                               $workspaceSplitReceipt.keyboard_resize = 'PASS_TARGETED_WINDOW_KEY'

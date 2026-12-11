@@ -15,5 +15,6 @@
     <Reference Include="Microsoft.Web.WebView2.WinForms" HintPath="$(PkgMicrosoft_Web_WebView2)/lib_manual/netcoreapp3.0/Microsoft.Web.WebView2.WinForms.dll" />
     <Content Include="$(PkgMicrosoft_Web_WebView2)/runtimes/win-x64/native/WebView2Loader.dll" Link="WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../SupraChat.WebViewProbe/FixtureServer.cs" Link="FixtureServer.cs" />
+    <Compile Include="../SupraChat.WebViewProbe/PairedProtocolCapture.cs" Link="PairedProtocolCapture.cs" />
   </ItemGroup>
 </Project>
