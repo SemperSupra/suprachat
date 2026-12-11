@@ -17,6 +17,7 @@ internal sealed class WindowsLocalSessionsPipe : IDisposable
     private readonly NamedPipeServerStream _pipe;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Task _serve;
+    private int _disposed;
 
     internal WindowsLocalSessionsPipe(Func<LocalSessionsRequest, CancellationToken, Task<LocalSessionsResponse>> dispatch)
     {
@@ -41,6 +42,7 @@ internal sealed class WindowsLocalSessionsPipe : IDisposable
             while (!lifetime.IsCancellationRequested)
             {
                 await _pipe.WaitForConnectionAsync(lifetime).ConfigureAwait(false);
+                var retire = false;
                 try
                 {
                     using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
@@ -50,6 +52,7 @@ internal sealed class WindowsLocalSessionsPipe : IDisposable
                     var result = IsSameLogon(user, logon)
                         ? await dispatch(request, token).ConfigureAwait(false)
                         : new LocalSessionsResponse("PEER_REFUSED");
+                    retire = result.Status == "SESSION_REVOKED";
                     await LocalSessionsControl.WriteAsync(_pipe, result, token).ConfigureAwait(false);
                     // The client closes after reading the reply. A Windows pipe
                     // disconnect before that can discard the unread reply.
@@ -62,7 +65,8 @@ internal sealed class WindowsLocalSessionsPipe : IDisposable
                 }
                 finally
                 {
-                    if (!lifetime.IsCancellationRequested) _pipe.Disconnect();
+                    if (retire) Dispose();
+                    else if (!lifetime.IsCancellationRequested) _pipe.Disconnect();
                 }
             }
         }
@@ -113,6 +117,7 @@ internal sealed class WindowsLocalSessionsPipe : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _lifetime.Cancel();
         _pipe.Dispose();
         _ = _serve.ContinueWith(_ => _lifetime.Dispose(), TaskScheduler.Default);
