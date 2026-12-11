@@ -29,11 +29,13 @@ internal sealed class WindowsWebUiDocument : IDisposable
     }
 
     internal CoreWebView2 Core { get; }
+    internal DesktopRendererObservation LastRendererObservation { get; private set; }
     internal Guid? Generation => _ready && !_disposed ? _generation : null;
 
     private void NavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs args)
     {
         _navigation = args.NavigationId;
+        LastRendererObservation = DesktopRendererObservation.Navigating;
         _ready = false;
         _generation = Guid.NewGuid();
     }
@@ -46,13 +48,21 @@ internal sealed class WindowsWebUiDocument : IDisposable
         if (_navigation != args.NavigationId) return;
         _navigation = null;
         _ready = args.IsSuccess;
+        LastRendererObservation = args.IsSuccess
+            ? DesktopRendererObservation.NavigationSucceeded : DesktopRendererObservation.NavigationFailed;
     }
 
     private void ProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs args)
     {
-        if (args.ProcessFailedKind is not (CoreWebView2ProcessFailedKind.BrowserProcessExited or
-            CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive))
-            return;
+        var renderer = args.ProcessFailedKind switch
+        {
+            CoreWebView2ProcessFailedKind.BrowserProcessExited => DesktopRendererObservation.BrowserExited,
+            CoreWebView2ProcessFailedKind.RenderProcessExited => DesktopRendererObservation.RendererExited,
+            CoreWebView2ProcessFailedKind.RenderProcessUnresponsive => DesktopRendererObservation.RendererUnresponsive,
+            _ => DesktopRendererObservation.Unobserved
+        };
+        if (renderer == DesktopRendererObservation.Unobserved) return;
+        LastRendererObservation = renderer;
         _navigation = null;
         _ready = false;
         _generation = Guid.NewGuid();
