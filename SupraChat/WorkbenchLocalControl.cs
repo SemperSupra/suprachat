@@ -239,6 +239,6 @@ public partial class WorkbenchView
         var phase = ownsCommand ? terminal.Phase.ToString() : _terminalHost.IsRunning ? "Unbound" : "Ready";
         return new(session, pane, web.Ready, web.Visible, TerminalCommandInput.IsEffectivelyVisible,
             phase, ownsCommand ? terminal.ExitCode : null, _paneTextScope is not null,
-            ownsCommand ? _terminalCommandId : null);
+            ownsCommand ? _terminalCommandId : null, ownsCommand ? terminal.Observation : null);
     }
 }
