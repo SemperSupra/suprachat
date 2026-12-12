@@ -132,7 +132,7 @@ public partial class MainWindow : Window
         ScalingChanged += (_, _) => RefreshAccessibilityStatus();
         _desktopLiveness = DesktopLivenessObservation.TryStart(
             Environment.GetEnvironmentVariable("SUPRACHAT_DESKTOP_LIVENESS_FILE"), Dispatcher,
-            () => _chatDraftDocument?.LastRendererObservation ?? DesktopRendererObservation.Unobserved);
+            () => _chatDraftDocument?.LastRendererEvent ?? default);
         _ = InitializeAgentLabAsync();
     }
 

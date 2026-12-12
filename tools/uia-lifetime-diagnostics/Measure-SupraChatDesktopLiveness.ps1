@@ -7,7 +7,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-function Read-BoundSample([string]$expectedHeader) {
+function Read-BoundSample([string]$expectedIdentity) {
     try {
         $stream = [IO.File]::Open($SampleFile, [IO.FileMode]::Open,
             [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -23,13 +23,19 @@ function Read-BoundSample([string]$expectedHeader) {
     } catch { return }
     if ($used -eq $buffer.Length) { return }
     $lines = [Text.Encoding]::UTF8.GetString($buffer, 0, $used) -split '\r?\n'
-    if ($lines.Count -lt 3 -or $lines[0] -cne $expectedHeader) { return }
+    if ($lines.Count -lt 3) { return }
+    $hasRendererTime = $lines[0] -ceq "suprachat-desktop-liveness/v2 $expectedIdentity"
+    if (!$hasRendererTime -and $lines[0] -cne "suprachat-desktop-liveness/v1 $expectedIdentity") { return }
+    $rowPrefix = '^([1-9][0-9]{0,2}) (0|[1-9][0-9]{0,3}) (0|[1-9][0-9]{0,18}) '
+    $rowEventTime = if ($hasRendererTime) { '(?<rendererTime>0|[1-9][0-9]{0,18}) ' } else { '' }
+    $rowPattern = $rowPrefix + $rowEventTime + '(?<renderer>Unobserved|Navigating|NavigationSucceeded|NavigationFailed|BrowserExited|RendererExited|RendererUnresponsive)$'
     $producer = 0
     $dispatcher = 0
     $observedAt = 0L
+    $rendererObservedAt = 0L
     for ($i = 1; $i -lt ($lines.Count - 1); $i++) {
         # A concurrent append can leave a partial last line. Only newline-terminated samples qualify.
-        if ($lines[$i] -cnotmatch '^([1-9][0-9]{0,2}) (0|[1-9][0-9]{0,3}) (0|[1-9][0-9]{0,18}) (Unobserved|Navigating|NavigationSucceeded|NavigationFailed|BrowserExited|RendererExited|RendererUnresponsive)$') {
+        if ($lines[$i] -cnotmatch $rowPattern) {
             return
         }
         $nextDispatcher = [int]$Matches[2]
@@ -39,26 +45,30 @@ function Read-BoundSample([string]$expectedHeader) {
             $nextDispatcher -lt $dispatcher -or $nextObservedAt -lt $observedAt) {
             return
         }
+        $renderer = $Matches['renderer']
+        if ($hasRendererTime -and (![long]::TryParse($Matches['rendererTime'], [ref]$rendererObservedAt) -or
+                $rendererObservedAt -gt $nextObservedAt -or
+                (($renderer -ceq 'Unobserved') -ne ($rendererObservedAt -eq 0)))) { return }
         $producer++
         $dispatcher = $nextDispatcher
         $observedAt = $nextObservedAt
-        $renderer = $Matches[4]
     }
     if ($observedAt -gt [Diagnostics.Stopwatch]::GetTimestamp()) { return }
-    [pscustomobject]@{ Producer = $producer; Dispatcher = $dispatcher; ObservedAt = $observedAt; Renderer = $renderer }
+    [pscustomobject]@{ Producer = $producer; Dispatcher = $dispatcher; ObservedAt = $observedAt;
+        Renderer = $renderer; RendererObservedAt = $rendererObservedAt }
 }
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $first = $last = $null
 $Process.Refresh()
 if (!$Process.HasExited) {
-    try { $header = "suprachat-desktop-liveness/v1 $($Process.Id) $($Process.StartTime.ToUniversalTime().Ticks)" }
-    catch { $header = $null }
-    if ($header) {
-        $first = Read-BoundSample $header
+    try { $identity = "$($Process.Id) $($Process.StartTime.ToUniversalTime().Ticks)" }
+    catch { $identity = $null }
+    if ($identity) {
+        $first = Read-BoundSample $identity
         $windowStarted = [Diagnostics.Stopwatch]::GetTimestamp()
         $null = $Process.WaitForExit($WindowMilliseconds)
-        $last = Read-BoundSample $header
+        $last = Read-BoundSample $identity
     }
 }
 $Process.Refresh()
@@ -79,4 +89,7 @@ $status = if ($Process.HasExited) { 'PROCESS_EXITED' }
     dispatcher_delta = if ($first -and $last) { $last.Dispatcher - $first.Dispatcher }
     last_renderer_observation = if ($last) { $last.Renderer } else { 'Unobserved' }
     renderer_sample_fresh = ($status -ceq 'DISPATCHER_ADVANCING' -and $last.Renderer -cne 'Unobserved')
+    renderer_event_time_observed = ($null -ne $last -and $last.RendererObservedAt -gt 0)
+    renderer_event_fresh = ($status -ceq 'DISPATCHER_ADVANCING' -and $last.RendererObservedAt -gt 0 -and
+        $last.RendererObservedAt -ge $windowStarted)
 } | ConvertTo-Json -Compress

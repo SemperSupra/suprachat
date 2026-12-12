@@ -15,6 +15,14 @@ sampled that observation during the measurement window. The observer uses
 the dispatcher tick's monotonic timestamp to exclude a delayed publication
 of a sample taken before the window.
 
+Use `renderer_event_fresh` when the WebView2 event itself must have occurred
+during the measurement window. An advancing dispatcher can keep sampling a
+cached renderer event. Version 2 recordings carry the source event's monotonic
+time separately. For a version 1 recording, `renderer_event_time_observed` and
+`renderer_event_fresh` are both false. Timestamps remain local to the recorder
+and observer. These fields do not establish renderer responsiveness between
+events or authorize navigation or input.
+
 The local raw file uses process ID and start time for ownership validation.
 The emitted JSON excludes those values, paths, URLs, credentials and content.
 An unavailable or exhausted recording has its own status. Timeouts indicate
