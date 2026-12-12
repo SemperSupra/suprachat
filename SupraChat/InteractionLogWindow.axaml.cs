@@ -6,7 +6,8 @@ namespace SupraChat;
 
 public sealed partial class InteractionLogWindow : Window
 {
-    private static readonly string[] PurposeLabels = ["Unclassified", "Coworking", "Other"];
+    private static readonly string[] PurposeLabels =
+        Enum.GetValues<InteractionPurpose>().Select(SavedInteraction.PurposeLabel).ToArray();
     private readonly LocalInteractionLog _log = new(Path.Combine(AppState.DirectoryPath, "interaction-log"));
     private readonly WorkbenchSession? _session;
     private readonly SavedInteraction? _terminal;

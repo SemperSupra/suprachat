@@ -12,7 +12,11 @@ internal sealed record SavedInteraction(Guid Id, DateTimeOffset SavedAt, string 
 {
     [JsonIgnore]
     public string Display => $"{SavedAt.ToLocalTime():yyyy-MM-dd HH:mm} · " +
-        $"{(Surface == InteractionSurface.WebUi ? "WebUI" : "Terminal")} · {SessionTitle}";
+        $"{(Surface == InteractionSurface.WebUi ? "WebUI" : "Terminal")} · {SessionTitle} · {PurposeLabel(Purpose)}" +
+        (WorkItem is null ? "" : $" · {WorkItem}");
+
+    internal static string PurposeLabel(InteractionPurpose purpose) => purpose == InteractionPurpose.Cowork
+        ? "Coworking" : purpose.ToString();
 }
 
 internal sealed record SavedInteractionList(IReadOnlyList<SavedInteraction> Items, int Unreadable);

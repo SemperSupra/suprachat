@@ -61,7 +61,7 @@ function Wait-InteractionLogControl([string]$AutomationId) {
     $tree = [Windows.Automation.TreeScope]
     $automation = [Windows.Automation.AutomationElement]
     $owned = [Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $script:desktop.Id)
-    $windowId = [Windows.Automation.PropertyCondition]::new($automation::AutomationIdProperty, 'InteractionLog.Window')
+    $windowId = [Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'SupraChat interaction log')
     $windowCondition = [Windows.Automation.AndCondition]::new($owned, $windowId)
     $id = [Windows.Automation.PropertyCondition]::new($automation::AutomationIdProperty, $AutomationId)
     $deadline = [Diagnostics.Stopwatch]::StartNew()
