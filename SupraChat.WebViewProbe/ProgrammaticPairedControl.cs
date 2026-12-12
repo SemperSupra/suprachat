@@ -264,24 +264,18 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
         var observed = ReadFileEffect();
         var receipt = trace.Read(session, limit: 256);
         var events = receipt.Events.Where(e => e.ProviderSurface == TraceSurface.SessionTerminal).ToArray();
-        var verified = _binding is not null && _browserResponse is not null && events.Length >= 3 &&
-            PairedAttemptEvidence.Assess(receipt, _binding,
-                new PairedAttemptReference(_binding, _binding, _browserResponse.HostRunId, _browserResponse.EventId,
-                    events[0].StreamId!)) == PairedAttemptResult.FixtureSequenceObserved;
+        var reference = _binding is not null && _browserResponse is not null &&
+            events.FirstOrDefault()?.StreamId is { } terminalAlias
+            ? new PairedAttemptReference(_binding, _binding, _browserResponse.HostRunId, _browserResponse.EventId,
+                terminalAlias)
+            : null;
+        var verified = reference is not null && PairedAttemptEvidence.Assess(receipt,
+            reference.TerminalBinding, reference) == PairedAttemptResult.FixtureSequenceObserved;
         var localExitAfterStop = status.Phase is (SessionTerminalHost.TerminalPhase.LocalExitAfterStop or
             SessionTerminalHost.TerminalPhase.ScopeStopped) &&
             status.Observation is { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true } &&
-            !receipt.CaptureGap && receipt.TotalEvictedEvents == 0 && TracePageStructure.IsConsistent(receipt) &&
-            _browserResponse is not null && events.Length == 4 &&
-            events[0].StreamId is { Length: 64 } &&
-            events.All(e => e.Adapter == TraceAdapter.LocalProcess && e.Direction == TraceDirection.Local &&
-                e.StreamId == events[0].StreamId && e.HostRunId == _browserResponse.HostRunId) &&
-            events[0] is { EventKind: TraceEventKind.Request, Outcome: TraceOutcome.Requested } &&
-            receipt.Events.Any(e => e.StreamId == _browserResponse.StreamId &&
-                e.EventKind == TraceEventKind.Completed && e.GlobalSequence < events[0].GlobalSequence) &&
-            events[1] is { EventKind: TraceEventKind.Response, Outcome: TraceOutcome.Observed } &&
-            events[2] is { EventKind: TraceEventKind.Cancelled, Outcome: TraceOutcome.Requested } &&
-            events[3] is { EventKind: TraceEventKind.Completed, Outcome: TraceOutcome.Observed };
+            reference is not null && PairedAttemptEvidence.AssessStop(receipt,
+                reference.TerminalBinding, reference) == PairedAttemptResult.FixtureSequenceObserved;
         RecordTerminalProtocol(events, status, observed, verified || localExitAfterStop);
         return new { state = status.Phase.ToString(), exit_code = status.ExitCode, effect_observed = observed,
             sequence_verified = verified, local_exit_after_stop_observed = localExitAfterStop,
