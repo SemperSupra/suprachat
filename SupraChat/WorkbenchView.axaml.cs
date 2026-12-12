@@ -230,16 +230,21 @@ public partial class WorkbenchView : UserControl
     {
         var status = _terminalHost.Status;
         TerminalRunButton.IsEnabled = status.Phase is not (SessionTerminalHost.TerminalPhase.Running or
+            SessionTerminalHost.TerminalPhase.ScopeDraining or
             SessionTerminalHost.TerminalPhase.StopRequested or SessionTerminalHost.TerminalPhase.StopUnverified);
         TerminalStopButton.IsEnabled = status.CanStop;
         var (label, detail) = status.Phase switch
         {
             SessionTerminalHost.TerminalPhase.Running => ("Running...", ""),
+            SessionTerminalHost.TerminalPhase.ScopeDraining => ("Waiting for terminal processes",
+                "The shell exited and both streams drained. Processes remain in the terminal job."),
             SessionTerminalHost.TerminalPhase.StopRequested => ("Stop requested", DescribeTerminalStop(status.Observation)),
             SessionTerminalHost.TerminalPhase.StopUnverified => ("Stop unverified",
                 DescribeTerminalStop(status.Observation) + " New commands remain blocked."),
             SessionTerminalHost.TerminalPhase.LocalExitAfterStop => ("Shell exit observed",
                 "The shell exited and both streams drained after Stop. Descendant shutdown remains unverified."),
+            SessionTerminalHost.TerminalPhase.ScopeStopped => ("Terminal job stopped",
+                "The shell exited, both streams drained, and the terminal job is empty."),
             SessionTerminalHost.TerminalPhase.Exited => ($"Exit: {status.ExitCode}", ""),
             SessionTerminalHost.TerminalPhase.Failed => ("Launch failed", "The local command could not start."),
             _ => ("Shell Ready", "")
@@ -259,13 +264,16 @@ public partial class WorkbenchView : UserControl
         var exit = observation.ProcessExitObserved ? "Local shell exit observed." : "Local shell exit pending.";
         var stdout = observation.StdoutEofObserved ? "Standard output drained." : "Standard output drain pending.";
         var stderr = observation.StderrEofObserved ? "Standard error drained." : "Standard error drain pending.";
-        return $"{exit} {stdout} {stderr}";
+        var scope = !OperatingSystem.IsWindows() ? "" : observation.ScopeEmptyObserved == true
+            ? " Terminal job is empty." : " Terminal job emptiness pending.";
+        return $"{exit} {stdout} {stderr}{scope}";
     }
 
     private void UpdateChatOnlyTerminalControls(SessionTerminalHost.TerminalStatus status)
     {
         var showStop = _paneLayout == PaneLayout.ChatOnly && status.Phase is
-            SessionTerminalHost.TerminalPhase.Running or SessionTerminalHost.TerminalPhase.StopRequested or
+            SessionTerminalHost.TerminalPhase.Running or SessionTerminalHost.TerminalPhase.ScopeDraining or
+            SessionTerminalHost.TerminalPhase.StopRequested or
             SessionTerminalHost.TerminalPhase.StopUnverified;
         if ((!showStop || !status.CanStop) && ChatOnlyStop.IsFocused && _paneLayout == PaneLayout.ChatOnly)
             PairedPaneView.Focus();

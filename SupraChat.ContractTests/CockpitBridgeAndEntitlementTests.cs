@@ -214,6 +214,7 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         terminalHost.ClearScrollback();
         Require(string.IsNullOrEmpty(terminalHost.LastOutput), "LastOutput must be empty after ClearScrollback");
 
+        if (OperatingSystem.IsWindows()) await VerifyWindowsScopeAfterOutputAsync();
         Require(ReadTrace(terminalTrace).Events.Count == 0, "Terminal metadata starts off");
         terminalTrace.Execute("start");
         await VerifyStopAfterShellExitAsync(terminalHost, terminalTrace);
@@ -267,17 +268,8 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         }
 
         Process? descendantProcess = null;
-        var command = "sleep 40 </dev/null >/dev/null 2>&1 & echo $$:$!";
-        if (OperatingSystem.IsWindows())
-        {
-            var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Fixture process path unavailable");
-            static string Quote(string text) => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
-            var assembly = string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase)
-                ? " " + Quote(typeof(CockpitBridgeAndEntitlementTests).Assembly.Location) : "";
-            // The test apphost creates the child with handle inheritance disabled.
-            command = $"$child = & {Quote(executable)}{assembly} --synthetic-terminal-detached-child; " +
-                "if ($LASTEXITCODE -ne 0) { exit 91 }; Write-Output ($PID.ToString() + ':' + $child)";
-        }
+        var command = OperatingSystem.IsWindows() ? WindowsDetachedChildCommand()
+            : "sleep 40 </dev/null >/dev/null 2>&1 & echo $$:$!";
 
         try
         {
@@ -319,17 +311,29 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
                 terminalHost.OutputReceived -= HoldOutput;
                 terminalHost.StatusChanged -= ObserveUnverifiedStop;
             }
+            if (OperatingSystem.IsWindows())
+            {
+                await descendantProcess!.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                descendantProcess.Dispose();
+                descendantProcess = null;
+            }
             Require(await executing.WaitAsync(TimeSpan.FromSeconds(20)) == -1 &&
-                terminalHost.Status is { Phase: SessionTerminalHost.TerminalPhase.LocalExitAfterStop,
-                    Observation: { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true } } &&
-                !terminalHost.IsRunning && descendantProcess is { HasExited: false },
-                "Local shell exit and drainage must leave surviving descendant shutdown unverified");
+                terminalHost.Status is
+                    { Observation: { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true } } &&
+                terminalHost.Status.Phase == ObservedStopPhase && !terminalHost.IsRunning,
+                "The stop completes only after shell exit and output drainage");
+            Require(OperatingSystem.IsWindows()
+                ? terminalHost.Status.Observation?.ScopeEmptyObserved == true
+                : descendantProcess is { HasExited: false } && terminalHost.Status.Observation?.ScopeEmptyObserved is null,
+                "Local shell completion and descendant shutdown require separate evidence");
             var afterDrain = ReadTrace(trace).Events;
             Require(afterDrain.Count == 5 && afterDrain[^1] is
                 { EventKind: TraceEventKind.Completed, Outcome: TraceOutcome.Observed } &&
                 afterDrain.All(e => e.StreamId == afterDrain[0].StreamId),
                 "Exit and drained output must close only the witnessed attempt");
-            Console.WriteLine("TERMINAL_LOCAL_EXIT_ONLY_PASS root_exited=true streams_drained=true descendant_alive=true");
+            Console.WriteLine(OperatingSystem.IsWindows()
+                ? "TERMINAL_JOB_STOP_PASS root_exited=true streams_drained=true descendant_exited=true"
+                : "TERMINAL_LOCAL_EXIT_ONLY_PASS root_exited=true streams_drained=true descendant_alive=true");
         }
         finally
         {
@@ -341,6 +345,63 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
                     throw new InvalidOperationException("Disposable descendant cleanup did not complete");
             }
         }
+    }
+
+    private static SessionTerminalHost.TerminalPhase ObservedStopPhase => OperatingSystem.IsWindows()
+        ? SessionTerminalHost.TerminalPhase.ScopeStopped : SessionTerminalHost.TerminalPhase.LocalExitAfterStop;
+
+    private static string WindowsDetachedChildCommand()
+    {
+        var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Fixture process path unavailable");
+        static string Quote(string text) => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
+        var assembly = string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase)
+            ? " " + Quote(typeof(CockpitBridgeAndEntitlementTests).Assembly.Location) : "";
+        // The test apphost creates the child with handle inheritance disabled.
+        return $"$child = & {Quote(executable)}{assembly} --synthetic-terminal-detached-child; " +
+            "if ($LASTEXITCODE -ne 0) { exit 91 }; Write-Output ($PID.ToString() + ':' + $child)";
+    }
+
+    private static async Task VerifyWindowsScopeAfterOutputAsync()
+    {
+        using var unrelated = new SessionTerminalHost();
+        using var owned = new SessionTerminalHost();
+        var unrelatedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var draining = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        unrelated.OutputReceived += line =>
+        {
+            if (line == "unrelated-job-ready") unrelatedStarted.TrySetResult();
+        };
+        owned.StatusChanged += () =>
+        {
+            if (owned.Status.Phase == SessionTerminalHost.TerminalPhase.ScopeDraining)
+                draining.TrySetResult();
+        };
+        var unrelatedRun = unrelated.ExecuteCommandAsync("Write-Output 'unrelated-job-ready'; Start-Sleep -Seconds 40");
+        await unrelatedStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        var ownedRun = owned.ExecuteCommandAsync(WindowsDetachedChildCommand());
+        await draining.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Require(owned.Status is { CanStop: true, Observation:
+            { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true, ScopeEmptyObserved: false } }
+            && !ownedRun.IsCompleted, "A live descendant retains the Windows slot and Stop after shell exit and both EOFs");
+        bool refused = false;
+        try { await owned.ExecuteCommandAsync("Write-Output 'replacement-must-refuse'"); }
+        catch (InvalidOperationException) { refused = true; }
+        Require(refused, "A live owned descendant fences replacement after both EOFs");
+        var childId = int.Parse(owned.LastOutput.Trim().Split(':')[1]);
+        using (var child = Process.GetProcessById(childId))
+        {
+            Require(!child.HasExited, "The retained slot corresponds to a real live descendant");
+            owned.Stop();
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Require(await ownedRun.WaitAsync(TimeSpan.FromSeconds(10)) == -1 &&
+            owned.Status is { Phase: SessionTerminalHost.TerminalPhase.ScopeStopped,
+                Observation.ScopeEmptyObserved: true } &&
+            !unrelatedRun.IsCompleted && unrelated.Status.Observation?.ProcessExitObserved == false,
+            "Stop verifies the owned job while a separate terminal job stays live");
+        unrelated.Stop();
+        Require(await unrelatedRun.WaitAsync(TimeSpan.FromSeconds(10)) == -1, "The unrelated fixture cleans up independently");
+        Console.WriteLine("TERMINAL_JOB_SCOPE_FENCE_PASS both_eof_before_stop=true unrelated_job_survived=true");
     }
 
     private static async Task VerifyTerminalStopAsync(SessionTerminalHost terminalHost, LocalTraceController trace)
@@ -380,7 +441,7 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         }
 
         Require(await executing.WaitAsync(TimeSpan.FromSeconds(20)) == -1, "The stop must interrupt the inert wait");
-        Require(terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.LocalExitAfterStop &&
+        Require(terminalHost.Status.Phase == ObservedStopPhase &&
             !terminalHost.IsRunning && terminalHost.LastOutput.Contains(marker),
             "The local command must finish and retain drained output before the slot is released");
 
@@ -400,7 +461,7 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         terminalHost.Dispose();
         terminalHost.Dispose();
         Require(await disposing.WaitAsync(TimeSpan.FromSeconds(20)) == -1 &&
-            terminalHost.Status.Phase == SessionTerminalHost.TerminalPhase.LocalExitAfterStop,
+            terminalHost.Status.Phase == ObservedStopPhase,
             "Disposal must request stop and allow local observation to finish");
         var disposedRefused = false;
         try { await terminalHost.ExecuteCommandAsync("echo disposed-terminal-must-refuse"); }
