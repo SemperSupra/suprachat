@@ -5,8 +5,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace SupraChat.Core;
 
-// An owned, unnamed job. The launcher must attach a suspended root before
-// resuming it so descendants cannot run outside this observation boundary.
+// An owned, unnamed job. Attach the root before it can run user code.
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsOwnedProcessScope : IDisposable
 {
@@ -37,6 +36,12 @@ internal sealed class WindowsOwnedProcessScope : IDisposable
     internal void AttachSuspendedRoot(SafeFileHandle root)
     {
         if (!AssignProcessToJobObject(_job, root)) throw new Win32Exception();
+    }
+
+    internal void AttachBlockedRoot(SafeProcessHandle root)
+    {
+        if (!AssignProcessToJobObject(_job, root)) throw new Win32Exception();
+        if (!ContainsProcess(root)) throw new InvalidOperationException("The terminal shell is outside its job.");
     }
 
     internal uint ReadActiveProcessCount()
@@ -101,6 +106,10 @@ internal sealed class WindowsOwnedProcessScope : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeFileHandle process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
