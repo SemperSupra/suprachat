@@ -1,16 +1,20 @@
 namespace SupraChat.Core;
 
-internal enum SyntheticOwnerOperationKind { Start, Pause, Stop, ObserveDrain, Resume }
+internal enum SyntheticOwnerOperationKind { Start, Pause, Stop, ObserveDrain, Resume, ObserveWebUiRecovery }
 
 internal sealed record SyntheticOwnerSeat(string ActorId, Guid GrantId);
 internal sealed record SyntheticOwnerBinding(string SessionId, SyntheticOwnerSeat Owner,
-    SyntheticOwnerSeat Worker, SyntheticOwnerSeat Witness, Guid? TargetIncarnation = null);
+    SyntheticOwnerSeat Worker, SyntheticOwnerSeat Witness, Guid? TargetIncarnation = null,
+    bool RequireWebUiRecovery = false);
 internal sealed record SyntheticStopEvidence(Guid EvidenceId, string SessionId, Guid AttemptId,
     long ControlEpoch, bool WorkerExited, bool OutputDrained);
+internal sealed record SyntheticWebUiRecoveryEvidence(Guid EvidenceId, string SessionId, Guid AttemptId,
+    long ControlEpoch, Guid TargetIncarnation, bool ReadbackObserved, bool CanaryPassed);
 internal sealed record SyntheticOwnerOperation(Guid OperationId, string SessionId, long ExpectedEpoch,
-    SyntheticOwnerOperationKind Kind, Guid AttemptId, SyntheticStopEvidence? Evidence = null);
+    SyntheticOwnerOperationKind Kind, Guid AttemptId, SyntheticStopEvidence? Evidence = null,
+    SyntheticWebUiRecoveryEvidence? WebUiRecovery = null);
 internal sealed record SyntheticOwnerControlView(HumanControlState Policy, Guid AttemptId,
-    bool SyntheticDrainVerified = false);
+    bool SyntheticDrainVerified = false, bool SyntheticWebUiRecoveryVerified = false);
 internal sealed record SyntheticOwnerReceipt(SyntheticOwnerOperationKind Kind, string Status, long Epoch,
     HumanControlPhase Phase, Guid AttemptId, bool Applied = false, bool IsReplay = false);
 internal sealed record SyntheticOwnerJournalEntry(SyntheticOwnerOperation Request, SyntheticOwnerReceipt Outcome);
@@ -66,7 +70,7 @@ public sealed partial class SharedSessionLedger
 
     internal SyntheticOwnerReceipt ExecuteSyntheticOwnerControl(SyntheticOwnerOperation request,
         Func<SessionLedgerAdmission> admit, Func<SyntheticStopEvidence, bool>? verifyDrain = null,
-        Func<Guid?>? observeTarget = null)
+        Func<Guid?>? observeTarget = null, Func<SyntheticWebUiRecoveryEvidence, bool>? verifyWebUiRecovery = null)
     {
         lock (_gate)
         {
@@ -95,7 +99,7 @@ public sealed partial class SharedSessionLedger
                  !CanUseStopReserve(current, request.Kind)))
                 return outcome with { Status = "SYNTHETIC_OWNER_CAPACITY_REACHED" };
 
-            (outcome, var next) = ReduceSyntheticOwnerControl(checkpoint, current, request, verifyDrain);
+            (outcome, var next) = ReduceSyntheticOwnerControl(checkpoint, current, request, verifyDrain, verifyWebUiRecovery);
             // Fixture verification runs inside the existing ledger gate and must
             // neither perform external I/O nor change the operation being observed.
             if (!AdmittedSyntheticActor(request.SessionId, seat, audience, admit()) ||
@@ -114,7 +118,7 @@ public sealed partial class SharedSessionLedger
 
     private static (SyntheticOwnerReceipt, SyntheticOwnerControlView) ReduceSyntheticOwnerControl(
         SyntheticOwnerControlCheckpoint checkpoint, SyntheticOwnerControlView current, SyntheticOwnerOperation request,
-        Func<SyntheticStopEvidence, bool>? verifyDrain)
+        Func<SyntheticStopEvidence, bool>? verifyDrain, Func<SyntheticWebUiRecoveryEvidence, bool>? verifyWebUiRecovery)
     {
         (SyntheticOwnerReceipt, SyntheticOwnerControlView) Refuse(string status) => (Receipt(request, current, status), current);
         (SyntheticOwnerReceipt, SyntheticOwnerControlView) Apply(SyntheticOwnerControlView next, string status) =>
@@ -132,6 +136,20 @@ public sealed partial class SharedSessionLedger
             return Apply(current with { AttemptId = request.AttemptId }, "SYNTHETIC_ATTEMPT_RECORDED");
         }
         if (request.AttemptId != current.AttemptId) return Refuse("SYNTHETIC_ATTEMPT_MISMATCH");
+        if (request.Kind == SyntheticOwnerOperationKind.ObserveWebUiRecovery)
+        {
+            if (!checkpoint.Binding.RequireWebUiRecovery || !current.SyntheticDrainVerified ||
+                current.Policy.Phase != HumanControlPhase.Quiescent)
+                return Refuse("SYNTHETIC_WEBUI_RECOVERY_NOT_PENDING");
+            if (request.WebUiRecovery is not { ReadbackObserved: true, CanaryPassed: true } recovery ||
+                recovery.EvidenceId == Guid.Empty || recovery.SessionId != request.SessionId ||
+                recovery.AttemptId != request.AttemptId || recovery.ControlEpoch != request.ExpectedEpoch ||
+                recovery.TargetIncarnation != checkpoint.Binding.TargetIncarnation ||
+                checkpoint.Journal.Any(e => e.Outcome.Applied && e.Request.WebUiRecovery?.EvidenceId == recovery.EvidenceId) ||
+                verifyWebUiRecovery?.Invoke(recovery) != true)
+                return Refuse("SYNTHETIC_WEBUI_RECOVERY_UNVERIFIED");
+            return Apply(current with { SyntheticWebUiRecoveryVerified = true }, "SYNTHETIC_WEBUI_RECOVERY_OBSERVED");
+        }
         if (request.Kind == SyntheticOwnerOperationKind.ObserveDrain)
         {
             if (current.Policy.Phase is not (HumanControlPhase.PauseRequested or HumanControlPhase.StopRequested))
@@ -160,9 +178,12 @@ public sealed partial class SharedSessionLedger
         var result = HumanInterventionPolicy.Apply(current.Policy,
             new(request.SessionId, request.ExpectedEpoch, request.OperationId.ToString("N"), intent), owner);
         if (result.State.Epoch == current.Policy.Epoch) return Refuse(result.Status);
+        if (request.Kind == SyntheticOwnerOperationKind.Resume && checkpoint.Binding.RequireWebUiRecovery &&
+            !current.SyntheticWebUiRecoveryVerified)
+            return Refuse("SYNTHETIC_WEBUI_RECOVERY_REQUIRED");
         var updated = request.Kind == SyntheticOwnerOperationKind.Resume
             ? new SyntheticOwnerControlView(result.State, Guid.Empty)
-            : current with { Policy = result.State, SyntheticDrainVerified = false };
+            : current with { Policy = result.State, SyntheticDrainVerified = false, SyntheticWebUiRecoveryVerified = false };
         return Apply(updated, result.Status);
     }
 
@@ -183,7 +204,9 @@ public sealed partial class SharedSessionLedger
                 throw new InvalidDataException("INVALID_SYNTHETIC_OWNER_OPERATION");
             // The archive records whether the independent synthetic witness
             // qualified at commit. Recovery never invokes a witness or executor.
-            var (outcome, next) = ReduceSyntheticOwnerControl(replay, current, request, _ => entry.Outcome?.Applied == true);
+            bool witnessApplied = entry.Outcome?.Applied == true;
+            var (outcome, next) = ReduceSyntheticOwnerControl(replay, current, request,
+                _ => witnessApplied, _ => witnessApplied);
             if (outcome != entry.Outcome) throw new InvalidDataException("INVALID_SYNTHETIC_OWNER_OUTCOME");
             if (replay.Journal.Length >= MaxSyntheticOwnerOperations &&
                 (!outcome.Applied || !CanUseStopReserve(current, request.Kind)))
@@ -199,7 +222,8 @@ public sealed partial class SharedSessionLedger
     {
         if (binding?.SessionId is not { Length: > 0 } sessionId || !_sessions.ContainsKey(sessionId) ||
             binding.Owner is null || binding.Worker is null || binding.Witness is null ||
-            binding.TargetIncarnation == Guid.Empty)
+            binding.TargetIncarnation == Guid.Empty ||
+            binding.RequireWebUiRecovery && binding.TargetIncarnation is null)
             throw new InvalidDataException("INVALID_SYNTHETIC_OWNER_ENROLLMENT");
         SyntheticOwnerSeat[] seats = [binding.Owner, binding.Worker, binding.Witness];
         if (seats.Any(s => string.IsNullOrEmpty(s.ActorId) || s.ActorId.Length > 80 ||
@@ -258,13 +282,15 @@ public sealed partial class SharedSessionLedger
         kind switch
         {
             SyntheticOwnerOperationKind.Start => (binding.Worker, "agent"),
-            SyntheticOwnerOperationKind.ObserveDrain => (binding.Witness, "automation"),
+            SyntheticOwnerOperationKind.ObserveDrain or SyntheticOwnerOperationKind.ObserveWebUiRecovery =>
+                (binding.Witness, "automation"),
             _ => (binding.Owner, "human")
         };
 
     private static bool ValidOperation(SyntheticOwnerOperation request) =>
         Enum.IsDefined(request.Kind) && request.OperationId != Guid.Empty && request.AttemptId != Guid.Empty &&
-        request.ExpectedEpoch >= 0 && (request.Kind == SyntheticOwnerOperationKind.ObserveDrain || request.Evidence is null);
+        request.ExpectedEpoch >= 0 && (request.Kind == SyntheticOwnerOperationKind.ObserveDrain || request.Evidence is null) &&
+        (request.Kind == SyntheticOwnerOperationKind.ObserveWebUiRecovery || request.WebUiRecovery is null);
 
     private static SyntheticOwnerReceipt Receipt(SyntheticOwnerOperation request, SyntheticOwnerControlView view, string status) =>
         new(request.Kind, status, view.Policy.Epoch, view.Policy.Phase, view.AttemptId);
