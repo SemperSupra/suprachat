@@ -756,6 +756,24 @@ public partial class WorkbenchView : UserControl
 
     // ================= PAIRED TERMINAL ACTIONS =================
 
+    private async void OpenInteractionLog_Click(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        var session = W0Sessions.SelectedItem is WorkbenchSession selected && selected.Id == _selectedId
+            ? selected : null;
+        SavedInteraction? terminal = null;
+        if (session is not null && _terminalCommandSession == session.Id &&
+            Guid.TryParseExact(_terminalCommandId, "N", out var commandId) &&
+            _terminalHost.ReadCompletedExchange() is { } completed)
+        {
+            terminal = new(commandId, default, session.Id, session.Title, InteractionSurface.Terminal,
+                InteractionPurpose.Unclassified, null, completed.Command, completed.Output,
+                completed.OutputPartial, completed.Phase.ToString(), completed.ExitCode);
+        }
+
+        await new InteractionLogWindow(session, terminal).ShowDialog(owner);
+    }
+
     private async void TerminalRun_Click(object? sender, RoutedEventArgs e)
     {
         await ExecuteTerminalCommandAsync();

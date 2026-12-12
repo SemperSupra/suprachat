@@ -57,6 +57,37 @@ function Invoke-DesktopControl([string]$AutomationId) {
     $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Wait-InteractionLogControl([string]$AutomationId) {
+    $tree = [Windows.Automation.TreeScope]
+    $automation = [Windows.Automation.AutomationElement]
+    $owned = [Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $script:desktop.Id)
+    $windowId = [Windows.Automation.PropertyCondition]::new($automation::AutomationIdProperty, 'InteractionLog.Window')
+    $windowCondition = [Windows.Automation.AndCondition]::new($owned, $windowId)
+    $id = [Windows.Automation.PropertyCondition]::new($automation::AutomationIdProperty, $AutomationId)
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $window = $automation::RootElement.FindFirst($tree::Children, $windowCondition)
+            if ($window) {
+                $control = $window.FindFirst($tree::Descendants, $id)
+                if ($control -and !$control.Current.IsOffscreen -and $control.Current.IsEnabled) { return $control }
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] {}
+        Start-Sleep -Milliseconds 150
+    } while ($deadline.Elapsed.TotalSeconds -lt 15)
+    throw "INTERACTION_LOG_CONTROL_MISSING:$AutomationId"
+}
+
+function Read-InteractionValue([string]$AutomationId) {
+    $control = Wait-InteractionLogControl $AutomationId
+    return $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+}
+
+function Invoke-InteractionButton([string]$AutomationId) {
+    $control = Wait-InteractionLogControl $AutomationId
+    $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
 function Read-ControlEndpoint {
     $field = Wait-DesktopControl 'Sessions.LocalControl.Endpoint'
     $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
@@ -354,6 +385,36 @@ try {
         throw 'TERMINAL_OUTPUT_MISMATCH'
     }
     $receipt.checks += 'human_terminal_exit_observed_by_cli','terminal_output_available_to_client'
+
+    $receipt.phase = 'interaction-log'
+    Invoke-DesktopControl 'Sessions.InteractionLog'
+    $add = Wait-InteractionLogControl 'InteractionLog.AddTab'
+    $add.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-InteractionButton 'InteractionLog.LoadTerminal'
+    if ((Read-InteractionValue 'InteractionLog.Prompt') -cne $command -or
+        (Read-InteractionValue 'InteractionLog.Response').Trim() -cne 'LOCAL_CONTROL_FIXTURE') {
+        throw 'INTERACTION_LOG_TERMINAL_PREVIEW_MISMATCH'
+    }
+    Invoke-InteractionButton 'InteractionLog.Save'
+    if ((Read-InteractionValue 'InteractionLog.SavedPrompt') -cne $command -or
+        (Read-InteractionValue 'InteractionLog.SavedResponse').Trim() -cne 'LOCAL_CONTROL_FIXTURE') {
+        throw 'INTERACTION_LOG_TERMINAL_SAVE_MISMATCH'
+    }
+    $add = Wait-InteractionLogControl 'InteractionLog.AddTab'
+    $add.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $prompt = Wait-InteractionLogControl 'InteractionLog.Prompt'
+    $prompt.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Synthetic WebUI prompt')
+    $response = Wait-InteractionLogControl 'InteractionLog.Response'
+    $response.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Synthetic WebUI response')
+    $work = Wait-InteractionLogControl 'InteractionLog.WorkItem'
+    $work.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('fixture#1')
+    Invoke-InteractionButton 'InteractionLog.Save'
+    if ((Read-InteractionValue 'InteractionLog.SavedPrompt') -cne 'Synthetic WebUI prompt' -or
+        (Read-InteractionValue 'InteractionLog.SavedResponse') -cne 'Synthetic WebUI response') {
+        throw 'INTERACTION_LOG_WEBUI_SAVE_MISMATCH'
+    }
+    Invoke-InteractionButton 'InteractionLog.Close'
+    $receipt.checks += 'uia_local_webui_terminal_log_saved'
 
     $receipt.phase = 'terminal-cursor'
     $previousCommand = $status.state.terminal_command_id

@@ -109,6 +109,26 @@ public sealed class SessionTerminalHost : IDisposable
         }
     }
 
+    internal sealed record CompletedExchange(string Command, string Output, bool OutputPartial,
+        TerminalPhase Phase, int? ExitCode);
+
+    internal CompletedExchange? ReadCompletedExchange()
+    {
+        lock (_lock)
+        {
+            if (_activeRun is not null || LastCommand is not { } command ||
+                _status.Phase is not (TerminalPhase.Exited or TerminalPhase.LocalExitAfterStop or TerminalPhase.ScopeStopped))
+                return null;
+
+            var retained = Math.Min(_lastCommandOutput.Length, LocalInteractionLog.TextLimit);
+            if (retained < _lastCommandOutput.Length && retained > 0 &&
+                char.IsHighSurrogate(_lastCommandOutput[retained - 1]))
+                retained--;
+            return new(command, _lastCommandOutput.ToString(0, retained),
+                _outputStartCursor != 0 || retained < _lastCommandOutput.Length, _status.Phase, _status.ExitCode);
+        }
+    }
+
     internal (TerminalStatus Status, LocalTerminalOutput? Output) ReadOutput(long cursor)
     {
         lock (_lock)
