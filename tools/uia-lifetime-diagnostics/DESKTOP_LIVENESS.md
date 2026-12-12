@@ -15,6 +15,11 @@ sampled that observation during the measurement window. The observer uses
 the dispatcher tick's monotonic timestamp to exclude a delayed publication
 of a sample taken before the window.
 
+Use `renderer_event_in_window` to identify a new navigation or renderer event
+within a measurement window. Its timestamp comes from the WebView2 callback.
+A new dispatcher sample of a cached event leaves this field false. Version 1
+sample files remain readable and report null for renderer event timing.
+
 The local raw file uses process ID and start time for ownership validation.
 The emitted JSON excludes those values, paths, URLs, credentials and content.
 An unavailable or exhausted recording has its own status. Timeouts indicate
