@@ -2530,6 +2530,9 @@ internal static class Program
     private static async Task<LocalSessionsResponse> LocalSessionsAsync(string endpoint, LocalSessionsRequest request)
     {
         var result = await LocalSessionsControl.RequestAsync(endpoint, request);
+        if (result.Status is "DRAFT_STATE_UNKNOWN" or "PANE_STATE_UNKNOWN")
+            throw new MachineException(4, result.Status,
+                "The request may have changed the desktop Sessions state. Read the affected surface before deciding whether to repeat it.");
         if (result.State is null)
             throw new MachineException(4, result.Status, "The desktop Sessions endpoint did not apply the request.");
         return result;

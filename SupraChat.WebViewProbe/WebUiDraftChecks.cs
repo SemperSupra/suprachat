@@ -196,14 +196,15 @@ internal static class WebUiDraftChecks
         await PairedAttemptChecks.WaitAsync(() => core.Source == uri && core.DocumentTitle == "composer-ready" &&
             document.Generation is not null);
         await VerifyCancelledStageAsync(core, uri, reconciliationDeadline.Token);
-        await VerifyMissingReceiptAsync();
+        var pipeReceiptCases = await VerifyPipeReceiptAsync();
         Phase = "complete";
         return new { latest_visible_reply = true, intervening_edit_refused = true, existing_draft_preserved = true,
             foreign_document_refused = true, staged_without_send = true, compact_composer_verified = true,
             ambiguous_and_blocked_refused = true, silent_edit_refused = true,
             replaced_target_outcome_unknown = true, same_url_reload_fenced = true,
             native_renderer_navigation_observed = true, cancelled_stage_outcome_unknown = true,
-            in_flight_stage_fenced = true, missing_stage_receipt_unknown = true, drift = drift.Diagnostic };
+            in_flight_stage_fenced = true, missing_stage_receipt_unknown = true,
+            pipe_receipt_cases = pipeReceiptCases, drift = drift.Diagnostic };
     }
 
     private static async Task VerifyCancelledStageAsync(CoreWebView2 core, string uri, CancellationToken lifetime)
@@ -273,12 +274,23 @@ internal static class WebUiDraftChecks
             .WaitAsync(lifetime) == "true", "cancelled-edit-may-stage-once-without-send");
     }
 
-    private static async Task VerifyMissingReceiptAsync()
+    private static async Task<int> VerifyPipeReceiptAsync()
     {
-        foreach (var operation in new[] { "webui/stage", "webui/read" })
+        var cases = new (string, string, string?)[]
+        {
+            ("webui/stage", "DRAFT_STATE_UNKNOWN", null),
+            ("terminal/stage", "DRAFT_STATE_UNKNOWN", null),
+            ("show", "PANE_STATE_UNKNOWN", null),
+            ("webui/read", "ENDPOINT_UNAVAILABLE", null),
+            ("terminal/stage", "DRAFT_STATE_UNKNOWN", " "),
+            ("show", "PANE_STATE_UNKNOWN", " "),
+            ("webui/read", "INVALID_REPLY", " "),
+            ("terminal/stage", "STALE_DRAFT", "STALE_DRAFT")
+        };
+        foreach (var (operation, status, response) in cases)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            Phase = operation == "webui/stage" ? "missing-stage-receipt" : "missing-read-receipt";
+            Phase = "pipe-receipt-classification";
             var endpoint = LocalSessionsControl.Prefix + Guid.NewGuid().ToString("N");
             using var server = new NamedPipeServerStream(endpoint, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -288,11 +300,14 @@ internal static class WebUiDraftChecks
             Require(connected.IsCompletedSuccessfully, "missing-receipt-fixture-client-did-not-connect");
             var request = await LocalSessionsControl.ReadAsync<LocalSessionsRequest>(server, timeout.Token);
             Require(request.Operation == operation, "missing-receipt-fixture-observed-dispatch");
-            server.Disconnect();
-            Require((await result.WaitAsync(timeout.Token)).Status ==
-                (operation == "webui/stage" ? "DRAFT_STATE_UNKNOWN" : "ENDPOINT_UNAVAILABLE"),
-                "missing-stage-receipt-must-preserve-uncertainty");
+            if (response is null)
+                server.Disconnect();
+            else
+                await LocalSessionsControl.WriteAsync(server, new LocalSessionsResponse(response), timeout.Token);
+            Require((await result.WaitAsync(timeout.Token)).Status == status,
+                $"pipe-receipt-classification:{operation}:{status}");
         }
+        return cases.Length;
     }
 
     private static void Require(bool condition, string check)
