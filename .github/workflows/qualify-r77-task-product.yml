@@ -1,0 +1,34 @@
+name: R77 actual W9 product review
+on:
+  pull_request:
+    paths:
+      - 'tools/r77/task-product/**'
+      - '.github/workflows/qualify-r77-task-product.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  product:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch immutable public task products only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir r77-input
+          for id in 15365213641 15363864313 15366255199; do
+            gh api --method GET "repos/SemperSupra/suprachat/actions/artifacts/$id/zip" > "r77-input/$id.zip"
+          done
+      - name: Independently validate actual artifacts and produce visual review
+        run: python3 tools/r77/task-product/review.py r77-input r77-product
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r77-w9-product-review
+          path: r77-product/
+          if-no-files-found: error
+          retention-days: 14
