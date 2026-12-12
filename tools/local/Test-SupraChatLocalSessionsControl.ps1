@@ -57,6 +57,11 @@ function Invoke-DesktopControl([string]$AutomationId) {
     $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Read-InteractionValue([string]$AutomationId) {
+    $control = Wait-DesktopControl $AutomationId -Enabled
+    return $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+}
+
 function Read-ControlEndpoint {
     $field = Wait-DesktopControl 'Sessions.LocalControl.Endpoint'
     $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
@@ -354,6 +359,34 @@ try {
         throw 'TERMINAL_OUTPUT_MISMATCH'
     }
     $receipt.checks += 'human_terminal_exit_observed_by_cli','terminal_output_available_to_client'
+
+    $receipt.phase = 'interaction-log'
+    Invoke-DesktopControl 'Sessions.InteractionLog'
+    Invoke-DesktopControl 'InteractionLog.ShowEditor'
+    Invoke-DesktopControl 'InteractionLog.LoadTerminal'
+    if ((Read-InteractionValue 'InteractionLog.Prompt') -cne $command -or
+        (Read-InteractionValue 'InteractionLog.Response').Trim() -cne 'LOCAL_CONTROL_FIXTURE') {
+        throw 'INTERACTION_LOG_TERMINAL_PREVIEW_MISMATCH'
+    }
+    Invoke-DesktopControl 'InteractionLog.Save'
+    if ((Read-InteractionValue 'InteractionLog.SavedPrompt') -cne $command -or
+        (Read-InteractionValue 'InteractionLog.SavedResponse').Trim() -cne 'LOCAL_CONTROL_FIXTURE') {
+        throw 'INTERACTION_LOG_TERMINAL_SAVE_MISMATCH'
+    }
+    Invoke-DesktopControl 'InteractionLog.ShowEditor'
+    $prompt = Wait-DesktopControl 'InteractionLog.Prompt' -Enabled
+    $prompt.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Synthetic WebUI prompt')
+    $response = Wait-DesktopControl 'InteractionLog.Response' -Enabled
+    $response.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Synthetic WebUI response')
+    $work = Wait-DesktopControl 'InteractionLog.WorkItem' -Enabled
+    $work.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('fixture#1')
+    Invoke-DesktopControl 'InteractionLog.Save'
+    if ((Read-InteractionValue 'InteractionLog.SavedPrompt') -cne 'Synthetic WebUI prompt' -or
+        (Read-InteractionValue 'InteractionLog.SavedResponse') -cne 'Synthetic WebUI response') {
+        throw 'INTERACTION_LOG_WEBUI_SAVE_MISMATCH'
+    }
+    Invoke-DesktopControl 'InteractionLog.Close'
+    $receipt.checks += 'uia_local_webui_terminal_log_saved'
 
     $receipt.phase = 'terminal-cursor'
     $previousCommand = $status.state.terminal_command_id

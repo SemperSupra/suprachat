@@ -756,6 +756,57 @@ public partial class WorkbenchView : UserControl
 
     // ================= PAIRED TERMINAL ACTIONS =================
 
+    private async void OpenInteractionLog_Click(object? sender, RoutedEventArgs e)
+    {
+        InteractionLogButton.IsEnabled = false;
+        try
+        {
+            SessionLedgerState? session = null;
+            if (_selectedId is { } selected)
+            {
+                using var inspect = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try
+                {
+                    var observed = await _authority.InspectAsync(selected, inspect.Token);
+                    if (observed is { IsArchived: false } && selected == _selectedId)
+                        session = observed;
+                }
+                catch (Exception ex) when (IsSessionAuthorityFailure(ex) || ex is OperationCanceledException)
+                {
+                    // The saved history is still available when the selected session cannot be verified.
+                }
+            }
+            if (!IsEffectivelyVisible) return;
+            SavedInteraction? terminal = null;
+            if (session is not null && _terminalCommandSession == session.Id &&
+                Guid.TryParseExact(_terminalCommandId, "N", out var commandId) &&
+                _terminalHost.ReadCompletedExchange() is { } completed)
+            {
+                terminal = new(commandId, default, session.Id, session.Title, InteractionSurface.Terminal,
+                    InteractionPurpose.Unclassified, null, completed.Command, completed.Output,
+                    completed.OutputPartial, completed.Phase.ToString(), completed.ExitCode);
+            }
+            var log = new InteractionLogView(session, terminal);
+            var paired = PairedChatLayout.IsChecked == true;
+            var pane = PairedPaneView.SelectedIndex;
+            log.CloseRequested += () =>
+            {
+                InteractionLogHost.IsVisible = false;
+                InteractionLogHost.Content = null;
+                WorkbenchHeader.IsVisible = SplitPaneGrid.IsVisible = true;
+                PairedChatLayout.IsChecked = paired;
+                PairedPaneView.SelectedIndex = pane;
+                InteractionLogButton.Focus();
+            };
+            PairedChatLayout.IsChecked = false;
+            WorkbenchHeader.IsVisible = SplitPaneGrid.IsVisible = false;
+            InteractionLogHost.Content = log;
+            InteractionLogHost.IsVisible = true;
+            log.Focus();
+        }
+        finally { InteractionLogButton.IsEnabled = true; }
+    }
+
     private async void TerminalRun_Click(object? sender, RoutedEventArgs e)
     {
         await ExecuteTerminalCommandAsync();
