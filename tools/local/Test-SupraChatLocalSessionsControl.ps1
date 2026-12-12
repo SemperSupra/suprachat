@@ -404,13 +404,14 @@ try {
     $deadline.Restart()
     do {
         $running = Invoke-Cli $textRead
+        $stopMarker = ([string]$running.terminal.last_output.text).Trim()
         if ($running.state.terminal_phase -eq 'Running' -and
-            $running.terminal.last_output.text.Trim() -eq 'LOCAL_CONTROL_STOP_READY') { break }
+            $stopMarker -eq 'LOCAL_CONTROL_STOP_READY') { break }
         Start-Sleep -Milliseconds 150
     } while ($deadline.Elapsed.TotalSeconds -lt 15)
     if ($running.state.terminal_phase -ne 'Running' -or
         $running.state.terminal_command_id -eq $commandId -or
-        $running.terminal.last_output.text.Trim() -ne 'LOCAL_CONTROL_STOP_READY') {
+        $stopMarker -ne 'LOCAL_CONTROL_STOP_READY') {
         throw 'UIA_STOP_COMMAND_NOT_RUNNING'
     }
     Invoke-DesktopControl 'Terminal.Stop'
