@@ -759,19 +759,36 @@ public partial class WorkbenchView : UserControl
     private async void OpenInteractionLog_Click(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is not Window owner) return;
-        var session = W0Sessions.SelectedItem is WorkbenchSession selected && selected.Id == _selectedId
-            ? selected : null;
-        SavedInteraction? terminal = null;
-        if (session is not null && _terminalCommandSession == session.Id &&
-            Guid.TryParseExact(_terminalCommandId, "N", out var commandId) &&
-            _terminalHost.ReadCompletedExchange() is { } completed)
+        InteractionLogButton.IsEnabled = false;
+        try
         {
-            terminal = new(commandId, default, session.Id, session.Title, InteractionSurface.Terminal,
-                InteractionPurpose.Unclassified, null, completed.Command, completed.Output,
-                completed.OutputPartial, completed.Phase.ToString(), completed.ExitCode);
+            WorkbenchSession? session = null;
+            if (_selectedId is { } selected)
+            {
+                try
+                {
+                    var observed = await _authority.InspectAsync(selected, CancellationToken.None);
+                    if (observed is { IsArchived: false } && selected == _selectedId)
+                        session = observed;
+                }
+                catch (Exception ex) when (IsSessionAuthorityFailure(ex))
+                {
+                    // The saved history is still available when the selected session cannot be verified.
+                }
+            }
+            if (!owner.IsVisible) return;
+            SavedInteraction? terminal = null;
+            if (session is not null && _terminalCommandSession == session.Id &&
+                Guid.TryParseExact(_terminalCommandId, "N", out var commandId) &&
+                _terminalHost.ReadCompletedExchange() is { } completed)
+            {
+                terminal = new(commandId, default, session.Id, session.Title, InteractionSurface.Terminal,
+                    InteractionPurpose.Unclassified, null, completed.Command, completed.Output,
+                    completed.OutputPartial, completed.Phase.ToString(), completed.ExitCode);
+            }
+            await new InteractionLogWindow(session, terminal).ShowDialog(owner);
         }
-
-        await new InteractionLogWindow(session, terminal).ShowDialog(owner);
+        finally { InteractionLogButton.IsEnabled = true; }
     }
 
     private async void TerminalRun_Click(object? sender, RoutedEventArgs e)

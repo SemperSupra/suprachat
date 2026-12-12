@@ -25,7 +25,7 @@
                  Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                  Text="Open ChatGPT beside the terminal. Review terminal output before staging a chat draft." />
       <WrapPanel ItemSpacing="8">
-        <Button Content="Interaction log" Click="OpenInteractionLog_Click"
+        <Button x:Name="InteractionLogButton" Content="Interaction log" Click="OpenInteractionLog_Click"
                 AutomationProperties.AutomationId="Sessions.InteractionLog"
                 AutomationProperties.HelpText="Review or save local WebUI and terminal exchanges." />
         <ToggleButton x:Name="PairedChatLayout" Content="Chat + Terminal"

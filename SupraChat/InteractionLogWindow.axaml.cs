@@ -14,18 +14,23 @@ public sealed partial class InteractionLogWindow : Window
     private SavedInteraction? _draft;
     private SavedInteractionList _entries = new([], 0);
 
+    public InteractionLogWindow() : this(null, null)
+    {
+    }
+
     internal InteractionLogWindow(WorkbenchSession? session, SavedInteraction? terminal)
     {
         InitializeComponent();
         _session = session;
         _terminal = terminal;
-        NewExchangeTab.IsEnabled = session is not null;
+        ShowEditor.IsEnabled = session is not null;
         LoadTerminal.IsEnabled = terminal is not null;
         NewPurpose.ItemsSource = PurposeLabels;
         SavedPurpose.ItemsSource = PurposeLabels;
         EntrySession.Text = session?.Title;
         PurposeFilter.SelectionChanged += (_, _) => ApplyFilters();
         LogSearch.TextChanged += (_, _) => ApplyFilters();
+        SavedExchanges.SelectionChanged += SelectSaved;
         SelectSaved(null, null);
         StartWebEntry_Click(null, null);
         Opened += async (_, _) => await GuardAsync(() => RefreshAsync());
@@ -33,6 +38,16 @@ public sealed partial class InteractionLogWindow : Window
 
     private async void Refresh_Click(object? sender, RoutedEventArgs e) =>
         await GuardAsync(() => RefreshAsync());
+
+    private void ShowLibrary_Click(object? sender, RoutedEventArgs e) => ShowEntryEditor(false);
+
+    private void ShowEditor_Click(object? sender, RoutedEventArgs e) => ShowEntryEditor(true);
+
+    private void ShowEntryEditor(bool show)
+    {
+        Library.IsVisible = !show;
+        Editor.IsVisible = show;
+    }
 
     private async Task RefreshAsync(Guid? selected = null)
     {
@@ -127,7 +142,7 @@ public sealed partial class InteractionLogWindow : Window
             PurposeFilter.SelectedIndex = 0;
             LogSearch.Text = "";
             await RefreshAsync(entry.Id);
-            LogTabs.SelectedIndex = 0;
+            ShowEntryEditor(false);
             LogStatus.Text = added ? "Exchange saved on this device." : "This terminal exchange is already saved.";
             StartWebEntry_Click(null, null);
         });
@@ -142,14 +157,14 @@ public sealed partial class InteractionLogWindow : Window
 
     private async Task GuardAsync(Func<Task> action)
     {
-        LogTabs.IsEnabled = false;
+        LogContent.IsEnabled = false;
         try { await action(); }
         catch (ArgumentException) { LogStatus.Text = "Enter a prompt and a WebUI response. Check text length and work item format."; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             LogStatus.Text = "The local log could not be read or saved.";
         }
-        finally { LogTabs.IsEnabled = true; }
+        finally { LogContent.IsEnabled = true; }
     }
 
     private void Close_Click(object? sender, RoutedEventArgs e) => Close();
