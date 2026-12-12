@@ -13,6 +13,7 @@ internal static class SyntheticOwnerControlChecks
         VerifyHostAdmission(Path.Combine(root, "verified-synthetic-owner.sqlite"), readRow);
         VerifyStopReserve(Path.Combine(root, "synthetic-owner-stop-reserve.sqlite"), readRow);
         VerifyTargetLifecycle(Path.Combine(root, "synthetic-owner-target.sqlite"), readRow);
+        VerifyWebUiRecovery(Path.Combine(root, "synthetic-webui-recovery.sqlite"), readRow);
         var path = Path.Combine(root, "synthetic-owner.sqlite");
         var (binding, start) = Seed(path, readRow);
         var owner = Actor(binding, binding.Owner, "human");
@@ -191,6 +192,83 @@ internal static class SyntheticOwnerControlChecks
             Check(readRow(path).Revision == before, "generation refusals do not write");
         }
         Console.WriteLine("SYNTHETIC_W9_TARGET_LIFECYCLE_FENCE_PASS real_effect=false");
+    }
+
+    private static void VerifyWebUiRecovery(string path, Func<string, (long Revision, string Digest, string Json)> readRow)
+    {
+        var target = Guid.NewGuid();
+        Guid? liveTarget = target;
+        Guid? Observe() => liveTarget;
+        var attempt = Guid.NewGuid();
+        SyntheticOwnerBinding binding;
+        SyntheticOwnerOperation witnessed;
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var ledger = Open(store);
+            var session = ledger.Open("webui-recovery-fixture", "human", "Disposable WebUI").Session!;
+            var enlisted = new SyntheticOwnerBinding(session.Id, new("fixture-owner", Guid.NewGuid()),
+                new("fixture-worker", Guid.NewGuid()), new("fixture-witness", Guid.NewGuid()),
+                TargetIncarnation: target, RequireWebUiRecovery: true);
+            binding = enlisted;
+            SessionLedgerAdmission Owner() => Actor(enlisted, enlisted.Owner, "human");
+            SessionLedgerAdmission Worker() => Actor(enlisted, enlisted.Worker, "agent");
+            SessionLedgerAdmission Witness() => Actor(enlisted, enlisted.Witness, "automation");
+            ledger.EnrollSyntheticOwnerControl(enlisted, Owner, Observe);
+            Check(ledger.ExecuteSyntheticOwnerControl(Request(enlisted, 0, SyntheticOwnerOperationKind.Start, attempt),
+                Worker, observeTarget: Observe).Applied, "WebUI fixture attempt starts");
+            Check(ledger.ExecuteSyntheticOwnerControl(Request(enlisted, 0, SyntheticOwnerOperationKind.Pause, attempt),
+                Owner, observeTarget: Observe).Applied, "owner pauses the WebUI attempt");
+
+            var proof = new SyntheticWebUiRecoveryEvidence(Guid.NewGuid(), session.Id, attempt, 1, target,
+                ReadbackObserved: true, CanaryPassed: true);
+            witnessed = Request(enlisted, 1, SyntheticOwnerOperationKind.ObserveWebUiRecovery, attempt) with { WebUiRecovery = proof };
+            SyntheticOwnerReceipt Submit(SyntheticOwnerOperation request, bool verified = true) =>
+                ledger.ExecuteSyntheticOwnerControl(request, Witness, observeTarget: Observe, verifyWebUiRecovery: _ => verified);
+            Check(Submit(witnessed with { OperationId = Guid.NewGuid() }).Status ==
+                "SYNTHETIC_WEBUI_RECOVERY_NOT_PENDING", "recovery requires quiescence");
+            var drain = new SyntheticStopEvidence(Guid.NewGuid(), session.Id, attempt, 1, WorkerExited: true, OutputDrained: true);
+            Check(ledger.ExecuteSyntheticOwnerControl(Request(enlisted, 1, SyntheticOwnerOperationKind.ObserveDrain, attempt, drain),
+                Witness, _ => true, Observe).Applied, "fixture drain is observed");
+            Check(ledger.ExecuteSyntheticOwnerControl(Request(enlisted, 1, SyntheticOwnerOperationKind.Resume, attempt),
+                Owner, observeTarget: Observe).Status == "SYNTHETIC_WEBUI_RECOVERY_REQUIRED", "drain alone cannot rearm");
+            foreach (var invalid in new[] { proof with { CanaryPassed = false }, proof with { ReadbackObserved = false },
+                proof with { TargetIncarnation = Guid.NewGuid() }, proof with { ControlEpoch = 0 } })
+                Check(Submit(witnessed with { OperationId = Guid.NewGuid(), WebUiRecovery = invalid }).Status ==
+                    "SYNTHETIC_WEBUI_RECOVERY_UNVERIFIED", "missing or stale WebUI evidence is refused");
+            Check(Submit(witnessed with { OperationId = Guid.NewGuid() }, verified: false).Status ==
+                "SYNTHETIC_WEBUI_RECOVERY_UNVERIFIED", "evidence claims require an independent witness");
+            Check(ledger.ExecuteSyntheticOwnerControl(witnessed, Owner, observeTarget: Observe, verifyWebUiRecovery: _ => true).Status ==
+                "SYNTHETIC_ADMISSION_REFUSED", "owner cannot attest in the witness seat");
+            Check(Submit(witnessed) is { Applied: true, Phase: HumanControlPhase.Quiescent },
+                "target readback and canary are recorded without resuming");
+        }
+
+        using (var store = new W9DurableSessionStore(path))
+        {
+            var ledger = Open(store);
+            SessionLedgerAdmission Owner() => Actor(binding, binding.Owner, "human");
+            SessionLedgerAdmission Witness() => Actor(binding, binding.Witness, "automation");
+            Check(ledger.ReadSyntheticOwnerControl() is
+                { SyntheticWebUiRecoveryVerified: true, Policy.Phase: HumanControlPhase.Quiescent }, "reopen remains paused");
+            var revision = readRow(path).Revision;
+            Check(ledger.ExecuteSyntheticOwnerControl(witnessed, Witness, observeTarget: Observe,
+                verifyWebUiRecovery: _ => throw new InvalidOperationException("Replayed witness callback")).IsReplay,
+                "witness replay takes the durable result");
+            var resume = Request(binding, 1, SyntheticOwnerOperationKind.Resume, attempt);
+            Check(ledger.ExecuteSyntheticOwnerControl(resume, Witness, observeTarget: Observe).Status ==
+                "SYNTHETIC_ADMISSION_REFUSED", "the witness cannot resume");
+            liveTarget = Guid.NewGuid();
+            Check(ledger.ExecuteSyntheticOwnerControl(resume, Owner, observeTarget: Observe).Status ==
+                "SYNTHETIC_TARGET_GENERATION_CHANGED" && readRow(path).Revision == revision, "replacement target cannot reuse proof");
+            liveTarget = target;
+            Check(ledger.ExecuteSyntheticOwnerControl(resume, Owner, observeTarget: Observe) is
+                { Applied: true, Epoch: 2, Phase: HumanControlPhase.Running }, "current owner resumes once after readback");
+            Check(!ledger.ReadSyntheticOwnerControl().SyntheticWebUiRecoveryVerified &&
+                ledger.ExecuteSyntheticOwnerControl(witnessed with { OperationId = Guid.NewGuid() }, Witness,
+                    observeTarget: Observe, verifyWebUiRecovery: _ => true).Status == "STALE_EPOCH_FENCED",
+                "consumed proof cannot rearm a later epoch");
+        }
+        Console.WriteLine("SYNTHETIC_WEBUI_OWNER_RECOVERY_PASS target_bound=true witness_required=true reopen_quiescent=true real_provider=false");
     }
 
     private static void VerifyStopReserve(string path, Func<string, (long Revision, string Digest, string Json)> readRow)
