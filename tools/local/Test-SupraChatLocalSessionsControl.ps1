@@ -57,43 +57,9 @@ function Invoke-DesktopControl([string]$AutomationId) {
     $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
-function Wait-InteractionLogControl([string]$AutomationId) {
-    $tree = [Windows.Automation.TreeScope]
-    $automation = [Windows.Automation.AutomationElement]
-    $owned = [Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $script:desktop.Id)
-    $windowName = [Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'SupraChat interaction log')
-    $windowId = [Windows.Automation.PropertyCondition]::new($automation::AutomationIdProperty, 'InteractionLog.Window')
-    $locator = [Windows.Automation.OrCondition]::new($windowName, $windowId)
-    $windowCondition = [Windows.Automation.AndCondition]::new($owned, $locator)
-    $id = [Windows.Automation.PropertyCondition]::new($automation::AutomationIdProperty, $AutomationId)
-    $deadline = [Diagnostics.Stopwatch]::StartNew()
-    $foundWindow = $foundElement = $enabled = $false
-    do {
-        try {
-            $window = $automation::RootElement.FindFirst($tree::Children, $windowCondition)
-            if ($window) {
-                $foundWindow = $true
-                $control = $window.FindFirst($tree::Descendants, $id)
-                if ($control) {
-                    $foundElement = $true
-                    $enabled = $control.Current.IsEnabled
-                    if (!$control.Current.IsOffscreen -and $enabled) { return $control }
-                }
-            }
-        } catch [Windows.Automation.ElementNotAvailableException] {}
-        Start-Sleep -Milliseconds 150
-    } while ($deadline.Elapsed.TotalSeconds -lt 15)
-    throw "INTERACTION_LOG_CONTROL_MISSING:$AutomationId window=$foundWindow element=$foundElement enabled=$enabled"
-}
-
 function Read-InteractionValue([string]$AutomationId) {
-    $control = Wait-InteractionLogControl $AutomationId
+    $control = Wait-DesktopControl $AutomationId -Enabled
     return $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-}
-
-function Invoke-InteractionButton([string]$AutomationId) {
-    $control = Wait-InteractionLogControl $AutomationId
-    $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
 function Read-ControlEndpoint {
@@ -396,30 +362,30 @@ try {
 
     $receipt.phase = 'interaction-log'
     Invoke-DesktopControl 'Sessions.InteractionLog'
-    Invoke-InteractionButton 'InteractionLog.ShowEditor'
-    Invoke-InteractionButton 'InteractionLog.LoadTerminal'
+    Invoke-DesktopControl 'InteractionLog.ShowEditor'
+    Invoke-DesktopControl 'InteractionLog.LoadTerminal'
     if ((Read-InteractionValue 'InteractionLog.Prompt') -cne $command -or
         (Read-InteractionValue 'InteractionLog.Response').Trim() -cne 'LOCAL_CONTROL_FIXTURE') {
         throw 'INTERACTION_LOG_TERMINAL_PREVIEW_MISMATCH'
     }
-    Invoke-InteractionButton 'InteractionLog.Save'
+    Invoke-DesktopControl 'InteractionLog.Save'
     if ((Read-InteractionValue 'InteractionLog.SavedPrompt') -cne $command -or
         (Read-InteractionValue 'InteractionLog.SavedResponse').Trim() -cne 'LOCAL_CONTROL_FIXTURE') {
         throw 'INTERACTION_LOG_TERMINAL_SAVE_MISMATCH'
     }
-    Invoke-InteractionButton 'InteractionLog.ShowEditor'
-    $prompt = Wait-InteractionLogControl 'InteractionLog.Prompt'
+    Invoke-DesktopControl 'InteractionLog.ShowEditor'
+    $prompt = Wait-DesktopControl 'InteractionLog.Prompt' -Enabled
     $prompt.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Synthetic WebUI prompt')
-    $response = Wait-InteractionLogControl 'InteractionLog.Response'
+    $response = Wait-DesktopControl 'InteractionLog.Response' -Enabled
     $response.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Synthetic WebUI response')
-    $work = Wait-InteractionLogControl 'InteractionLog.WorkItem'
+    $work = Wait-DesktopControl 'InteractionLog.WorkItem' -Enabled
     $work.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('fixture#1')
-    Invoke-InteractionButton 'InteractionLog.Save'
+    Invoke-DesktopControl 'InteractionLog.Save'
     if ((Read-InteractionValue 'InteractionLog.SavedPrompt') -cne 'Synthetic WebUI prompt' -or
         (Read-InteractionValue 'InteractionLog.SavedResponse') -cne 'Synthetic WebUI response') {
         throw 'INTERACTION_LOG_WEBUI_SAVE_MISMATCH'
     }
-    Invoke-InteractionButton 'InteractionLog.Close'
+    Invoke-DesktopControl 'InteractionLog.Close'
     $receipt.checks += 'uia_local_webui_terminal_log_saved'
 
     $receipt.phase = 'terminal-cursor'

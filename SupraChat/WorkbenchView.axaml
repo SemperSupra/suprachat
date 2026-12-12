@@ -5,7 +5,7 @@
              AutomationProperties.Name="Local session workbench">
   <Grid RowDefinitions="Auto,*" Margin="16" x:Name="RootWorkbenchGrid">
     <!-- Header / Overview -->
-    <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,12">
+    <StackPanel x:Name="WorkbenchHeader" Grid.Row="0" Spacing="4" Margin="0,0,0,12">
       <WrapPanel ItemSpacing="10" VerticalAlignment="Center">
         <TextBlock Text="Session workbench" FontSize="20" FontWeight="SemiBold"
                    AutomationProperties.ControlTypeOverride="Header"
@@ -68,6 +68,8 @@
       </WrapPanel>
     </StackPanel>
 
+    <ContentControl x:Name="InteractionLogHost" Grid.RowSpan="2" IsVisible="False"
+                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
     <Grid Grid.Row="1" ColumnDefinitions="*,0,*" RowDefinitions="*,0,0" x:Name="SplitPaneGrid">
       
       <!-- ================= LEFT PANE: SESSIONS & DRAFT STAGING ================= -->

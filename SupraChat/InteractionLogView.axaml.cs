@@ -4,7 +4,7 @@ using SupraChat.Core;
 
 namespace SupraChat;
 
-public sealed partial class InteractionLogWindow : Window
+public sealed partial class InteractionLogView : UserControl
 {
     private static readonly string[] PurposeLabels =
         Enum.GetValues<InteractionPurpose>().Select(SavedInteraction.PurposeLabel).ToArray();
@@ -14,11 +14,13 @@ public sealed partial class InteractionLogWindow : Window
     private SavedInteraction? _draft;
     private SavedInteractionList _entries = new([], 0);
 
-    public InteractionLogWindow() : this(null, null)
+    internal event Action? CloseRequested;
+
+    public InteractionLogView() : this(null, null)
     {
     }
 
-    internal InteractionLogWindow(SessionLedgerState? session, SavedInteraction? terminal)
+    internal InteractionLogView(SessionLedgerState? session, SavedInteraction? terminal)
     {
         InitializeComponent();
         _session = session;
@@ -34,7 +36,7 @@ public sealed partial class InteractionLogWindow : Window
         SavedExchanges.SelectionChanged += SelectSaved;
         SelectSaved(null, null);
         StartWebEntry_Click(null, null);
-        Opened += async (_, _) => await GuardAsync(() => RefreshAsync());
+        Loaded += async (_, _) => await GuardAsync(() => RefreshAsync());
     }
 
     private async void Refresh_Click(object? sender, RoutedEventArgs e) =>
@@ -168,5 +170,5 @@ public sealed partial class InteractionLogWindow : Window
         finally { LogContent.IsEnabled = true; }
     }
 
-    private void Close_Click(object? sender, RoutedEventArgs e) => Close();
+    private void Close_Click(object? sender, RoutedEventArgs e) => CloseRequested?.Invoke();
 }

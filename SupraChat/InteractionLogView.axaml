@@ -1,11 +1,9 @@
-<Window xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        x:Class="SupraChat.InteractionLogWindow"
-        Title="SupraChat interaction log"
-        Width="790" Height="630" MinWidth="460" MinHeight="460"
-        WindowStartupLocation="CenterOwner"
-        AutomationProperties.AutomationId="InteractionLog.Window">
-  <Grid RowDefinitions="Auto,*,Auto" Margin="16" RowSpacing="10">
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="SupraChat.InteractionLogView"
+             AutomationProperties.Name="SupraChat interaction log"
+             AutomationProperties.AutomationId="InteractionLog.View">
+  <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10">
     <WrapPanel ItemSpacing="8">
       <Button x:Name="ShowLibrary" Content="Saved exchanges" Click="ShowLibrary_Click"
               AutomationProperties.AutomationId="InteractionLog.ShowSaved" />
@@ -85,8 +83,8 @@
       <TextBlock x:Name="LogStatus" TextWrapping="Wrap" VerticalAlignment="Center"
                  AutomationProperties.AutomationId="InteractionLog.Status"
                  AutomationProperties.LiveSetting="Polite" />
-      <Button Grid.Column="1" Content="Close" IsCancel="True" Click="Close_Click"
+      <Button x:Name="CloseLog" Grid.Column="1" Content="Back to workbench" Click="Close_Click"
               AutomationProperties.AutomationId="InteractionLog.Close" />
     </Grid>
   </Grid>
-</Window>
+</UserControl>

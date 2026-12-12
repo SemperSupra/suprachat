@@ -758,7 +758,6 @@ public partial class WorkbenchView : UserControl
 
     private async void OpenInteractionLog_Click(object? sender, RoutedEventArgs e)
     {
-        if (TopLevel.GetTopLevel(this) is not Window owner) return;
         InteractionLogButton.IsEnabled = false;
         try
         {
@@ -777,7 +776,7 @@ public partial class WorkbenchView : UserControl
                     // The saved history is still available when the selected session cannot be verified.
                 }
             }
-            if (!owner.IsVisible) return;
+            if (!IsEffectivelyVisible) return;
             SavedInteraction? terminal = null;
             if (session is not null && _terminalCommandSession == session.Id &&
                 Guid.TryParseExact(_terminalCommandId, "N", out var commandId) &&
@@ -787,7 +786,23 @@ public partial class WorkbenchView : UserControl
                     InteractionPurpose.Unclassified, null, completed.Command, completed.Output,
                     completed.OutputPartial, completed.Phase.ToString(), completed.ExitCode);
             }
-            await new InteractionLogWindow(session, terminal).ShowDialog(owner);
+            var log = new InteractionLogView(session, terminal);
+            var paired = PairedChatLayout.IsChecked == true;
+            var pane = PairedPaneView.SelectedIndex;
+            log.CloseRequested += () =>
+            {
+                InteractionLogHost.IsVisible = false;
+                InteractionLogHost.Content = null;
+                WorkbenchHeader.IsVisible = SplitPaneGrid.IsVisible = true;
+                PairedChatLayout.IsChecked = paired;
+                PairedPaneView.SelectedIndex = pane;
+                InteractionLogButton.Focus();
+            };
+            PairedChatLayout.IsChecked = false;
+            WorkbenchHeader.IsVisible = SplitPaneGrid.IsVisible = false;
+            InteractionLogHost.Content = log;
+            InteractionLogHost.IsVisible = true;
+            log.Focus();
         }
         finally { InteractionLogButton.IsEnabled = true; }
     }
