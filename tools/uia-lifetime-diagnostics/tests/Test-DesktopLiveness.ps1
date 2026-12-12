@@ -25,6 +25,7 @@ try {
     }
 
     $healthy = Wait-Renderer 'NavigationSucceeded'
+    if ($healthy.renderer_event_in_window -ne $false) { throw 'CACHED_NAVIGATION_REPORTED_AS_NEW' }
     $foreign = Join-Path $root.FullName 'foreign.txt'
     @("suprachat-desktop-liveness/v1 $($child.Id) 1", '1 1 1 NavigationSucceeded') | Set-Content -LiteralPath $foreign
     $wrongProcess = & $observe -Process $child -SampleFile $foreign -WindowMilliseconds 1000 | ConvertFrom-Json
@@ -36,7 +37,8 @@ try {
     [IO.File]::WriteAllText($stale, "$header`n1 1 1 NavigationSucceeded`n2 1 PRIVATE-TRAILING-FRAGMENT")
     $stalledProducer = & $observe -Process $child -SampleFile $stale -WindowMilliseconds 1000 | ConvertFrom-Json
     if ($stalledProducer.status -cne 'PRODUCER_NOT_ADVANCING' -or
-        $stalledProducer.renderer_sample_fresh -or $stalledProducer.last_renderer_observation -cne 'NavigationSucceeded') {
+        $stalledProducer.renderer_sample_fresh -or $null -ne $stalledProducer.renderer_event_in_window -or
+        $stalledProducer.last_renderer_observation -cne 'NavigationSucceeded') {
         throw 'STALE_PRODUCER_MISCLASSIFIED'
     }
 
@@ -54,7 +56,11 @@ try {
     }
     New-Item -ItemType File -Path (Join-Path $root.FullName 'renderer-loss') | Out-Null
     New-Item -ItemType File -Path (Join-Path $root.FullName 'leave-stall') | Out-Null
-    $renderer = Wait-Renderer 'RendererExited'
+    $renderer = & $observe -Process $child -SampleFile $samples -WindowMilliseconds 2600 | ConvertFrom-Json
+    if ($renderer.status -cne 'DISPATCHER_ADVANCING' -or $renderer.last_renderer_observation -cne 'RendererExited' -or
+        $renderer.renderer_event_in_window -ne $true) { throw 'NEW_RENDERER_EVENT_MISSING' }
+    $cachedRenderer = Wait-Renderer 'RendererExited'
+    if ($cachedRenderer.renderer_event_in_window -ne $false) { throw 'CACHED_RENDERER_LOSS_REPORTED_AS_NEW' }
     New-Item -ItemType File -Path (Join-Path $root.FullName 'exit') | Out-Null
     if (!$child.WaitForExit(6000) -or $child.ExitCode -ne 0) { throw 'FIXTURE_EXIT_NOT_OBSERVED' }
     $exited = & $observe -Process $child -SampleFile $samples | ConvertFrom-Json
@@ -68,6 +74,7 @@ try {
         stale_producer = $stalledProducer
         blocked_dispatcher = $blocked
         renderer_loss_with_dispatcher_alive = $renderer
+        cached_renderer_loss = $cachedRenderer
         exited_process = $exited
         foreign_sample_refused = $true
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ReceiptPath -Encoding utf8

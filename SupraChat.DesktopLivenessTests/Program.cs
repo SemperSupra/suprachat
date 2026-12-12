@@ -23,12 +23,13 @@ public sealed class FixtureApp : Application
         {
             var window = new Window { Width = 260, Height = 140, Title = "SupraChat disposable liveness fixture" };
             desktop.MainWindow = window;
-            var renderer = DesktopRendererObservation.NavigationSucceeded;
+            var renderer = DesktopRendererEvent.Observe(DesktopRendererObservation.NavigationSucceeded);
             var observer = DesktopLivenessObservation.TryStart(
                 Path.Combine(root, "samples.txt"), window.Dispatcher, () => renderer);
             var controls = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher)
                 { Interval = TimeSpan.FromMilliseconds(100) };
             var blocked = false;
+            long? rendererLossRequestedAt = null;
             controls.Tick += (_, _) =>
             {
                 if (!blocked && File.Exists(Path.Combine(root, "stall")))
@@ -44,8 +45,13 @@ public sealed class FixtureApp : Application
                             await Task.Delay(25);
                     }).GetAwaiter().GetResult();
                 }
-                if (File.Exists(Path.Combine(root, "renderer-loss")))
-                    renderer = DesktopRendererObservation.RendererExited;
+                if (renderer.Kind != DesktopRendererObservation.RendererExited &&
+                    File.Exists(Path.Combine(root, "renderer-loss")))
+                {
+                    rendererLossRequestedAt ??= Stopwatch.GetTimestamp();
+                    if (Stopwatch.GetElapsedTime(rendererLossRequestedAt.Value) >= TimeSpan.FromMilliseconds(750))
+                        renderer = DesktopRendererEvent.Observe(DesktopRendererObservation.RendererExited);
+                }
                 if (File.Exists(Path.Combine(root, "exit")))
                     desktop.Shutdown();
             };

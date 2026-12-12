@@ -7,7 +7,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-function Read-BoundSample([string]$expectedHeader) {
+function Read-BoundSample([string]$binding) {
     try {
         $stream = [IO.File]::Open($SampleFile, [IO.FileMode]::Open,
             [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -23,13 +23,19 @@ function Read-BoundSample([string]$expectedHeader) {
     } catch { return }
     if ($used -eq $buffer.Length) { return }
     $lines = [Text.Encoding]::UTF8.GetString($buffer, 0, $used) -split '\r?\n'
-    if ($lines.Count -lt 3 -or $lines[0] -cne $expectedHeader) { return }
+    if ($lines.Count -lt 3) { return }
+    $hasRendererEventTime = $lines[0] -ceq "suprachat-desktop-liveness/v2 $binding"
+    if (!$hasRendererEventTime -and $lines[0] -cne "suprachat-desktop-liveness/v1 $binding") { return }
+    $samplePattern = '^([1-9][0-9]{0,2}) (0|[1-9][0-9]{0,3}) (0|[1-9][0-9]{0,18}) (Unobserved|Navigating|NavigationSucceeded|NavigationFailed|BrowserExited|RendererExited|RendererUnresponsive)'
+    if ($hasRendererEventTime) { $samplePattern += ' (0|[1-9][0-9]{0,18})' }
+    $samplePattern += '$'
     $producer = 0
     $dispatcher = 0
     $observedAt = 0L
+    $rendererAt = $null
     for ($i = 1; $i -lt ($lines.Count - 1); $i++) {
         # A concurrent append can leave a partial last line. Only newline-terminated samples qualify.
-        if ($lines[$i] -cnotmatch '^([1-9][0-9]{0,2}) (0|[1-9][0-9]{0,3}) (0|[1-9][0-9]{0,18}) (Unobserved|Navigating|NavigationSucceeded|NavigationFailed|BrowserExited|RendererExited|RendererUnresponsive)$') {
+        if ($lines[$i] -cnotmatch $samplePattern) {
             return
         }
         $nextDispatcher = [int]$Matches[2]
@@ -43,22 +49,28 @@ function Read-BoundSample([string]$expectedHeader) {
         $dispatcher = $nextDispatcher
         $observedAt = $nextObservedAt
         $renderer = $Matches[4]
+        if ($hasRendererEventTime) {
+            $nextRendererAt = 0L
+            if (![long]::TryParse($Matches[5], [ref]$nextRendererAt) -or $nextRendererAt -gt $observedAt -or
+                ($nextRendererAt -eq 0) -ne ($renderer -ceq 'Unobserved')) { return }
+            $rendererAt = $nextRendererAt
+        }
     }
     if ($observedAt -gt [Diagnostics.Stopwatch]::GetTimestamp()) { return }
-    [pscustomobject]@{ Producer = $producer; Dispatcher = $dispatcher; ObservedAt = $observedAt; Renderer = $renderer }
+    [pscustomobject]@{ Producer = $producer; Dispatcher = $dispatcher; ObservedAt = $observedAt; Renderer = $renderer; RendererAt = $rendererAt }
 }
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $first = $last = $null
 $Process.Refresh()
 if (!$Process.HasExited) {
-    try { $header = "suprachat-desktop-liveness/v1 $($Process.Id) $($Process.StartTime.ToUniversalTime().Ticks)" }
-    catch { $header = $null }
-    if ($header) {
-        $first = Read-BoundSample $header
+    try { $binding = "$($Process.Id) $($Process.StartTime.ToUniversalTime().Ticks)" }
+    catch { $binding = $null }
+    if ($binding) {
+        $first = Read-BoundSample $binding
         $windowStarted = [Diagnostics.Stopwatch]::GetTimestamp()
         $null = $Process.WaitForExit($WindowMilliseconds)
-        $last = Read-BoundSample $header
+        $last = Read-BoundSample $binding
     }
 }
 $Process.Refresh()
@@ -79,4 +91,7 @@ $status = if ($Process.HasExited) { 'PROCESS_EXITED' }
     dispatcher_delta = if ($first -and $last) { $last.Dispatcher - $first.Dispatcher }
     last_renderer_observation = if ($last) { $last.Renderer } else { 'Unobserved' }
     renderer_sample_fresh = ($status -ceq 'DISPATCHER_ADVANCING' -and $last.Renderer -cne 'Unobserved')
+    renderer_event_in_window = if ($first -and $last -and $null -ne $first.RendererAt -and $null -ne $last.RendererAt) {
+        $status -ceq 'DISPATCHER_ADVANCING' -and $last.RendererAt -ge $windowStarted
+    }
 } | ConvertTo-Json -Compress
