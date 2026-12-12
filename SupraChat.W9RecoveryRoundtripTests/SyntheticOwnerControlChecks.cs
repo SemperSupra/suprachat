@@ -261,14 +261,39 @@ internal static class SyntheticOwnerControlChecks
             Check(ledger.ExecuteSyntheticOwnerControl(resume, Owner, observeTarget: Observe).Status ==
                 "SYNTHETIC_TARGET_GENERATION_CHANGED" && readRow(path).Revision == revision, "replacement target cannot reuse proof");
             liveTarget = target;
-            Check(ledger.ExecuteSyntheticOwnerControl(resume, Owner, observeTarget: Observe) is
-                { Applied: true, Epoch: 2, Phase: HumanControlPhase.Running }, "current owner resumes once after readback");
+            Check(ledger.ExecuteSyntheticOwnerControl(resume with { OperationId = Guid.NewGuid() }, Owner,
+                observeTarget: Observe).Status == "SYNTHETIC_WEBUI_RECOVERY_NO_LONGER_VERIFIED",
+                "the persisted proof alone cannot rearm the same target");
+            int currentChecks = 0;
+            var staleResume = resume with { OperationId = Guid.NewGuid() };
+            Check(ledger.ExecuteSyntheticOwnerControl(staleResume, Owner, observeTarget: Observe, verifyWebUiRecovery: proof =>
+                {
+                    currentChecks++;
+                    Check(proof == witnessed.WebUiRecovery, "resume asks about the recorded witness");
+                    return false;
+                }).Status == "SYNTHETIC_WEBUI_RECOVERY_NO_LONGER_VERIFIED" && currentChecks == 1,
+                "same-target recovery loss fences resume");
+            Check(ledger.ReadSyntheticOwnerControl().Policy is { Phase: HumanControlPhase.Quiescent, Epoch: 1 },
+                "unverified resume leaves the epoch and quiescence unchanged");
+            var freshProof = witnessed.WebUiRecovery! with { EvidenceId = Guid.NewGuid() };
+            Check(ledger.ExecuteSyntheticOwnerControl(witnessed with { OperationId = Guid.NewGuid(), WebUiRecovery = freshProof },
+                Witness, observeTarget: Observe, verifyWebUiRecovery: proof => proof == freshProof).Applied,
+                "a fresh canary can be observed independently");
+            Check(ledger.ExecuteSyntheticOwnerControl(resume, Owner, observeTarget: Observe,
+                verifyWebUiRecovery: proof => proof == freshProof) is
+                { Applied: true, Epoch: 2, Phase: HumanControlPhase.Running }, "current owner resumes once with latest readback");
+            Check(ledger.ExecuteSyntheticOwnerControl(resume, Owner, observeTarget: Observe,
+                verifyWebUiRecovery: _ => throw new InvalidOperationException("Replayed resume callback")).IsReplay,
+                "resume replay preserves its original receipt without a new witness call");
             Check(!ledger.ReadSyntheticOwnerControl().SyntheticWebUiRecoveryVerified &&
                 ledger.ExecuteSyntheticOwnerControl(witnessed with { OperationId = Guid.NewGuid() }, Witness,
                     observeTarget: Observe, verifyWebUiRecovery: _ => true).Status == "STALE_EPOCH_FENCED",
                 "consumed proof cannot rearm a later epoch");
         }
-        Console.WriteLine("SYNTHETIC_WEBUI_OWNER_RECOVERY_PASS target_bound=true witness_required=true reopen_quiescent=true real_provider=false");
+        using (var store = new W9DurableSessionStore(path))
+            Check(Open(store).ReadSyntheticOwnerControl().Policy is { Phase: HumanControlPhase.Running, Epoch: 2 },
+                "the new stale-proof refusal and completed resume reopen");
+        Console.WriteLine("SYNTHETIC_WEBUI_OWNER_RECOVERY_PASS target_bound=true witness_required=true resume_rechecked=true reopen_quiescent=true real_provider=false");
     }
 
     private static void VerifyStopReserve(string path, Func<string, (long Revision, string Digest, string Json)> readRow)
