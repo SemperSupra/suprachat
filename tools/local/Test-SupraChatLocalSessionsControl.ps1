@@ -396,6 +396,43 @@ try {
     $receipt.checks += 'cli_rpc_command_output_pages','old_command_and_future_cursor_refused','clear_reports_cursor_gap'
     $receipt.checks += 'cli_rpc_shell_exit_separate_from_stdout_and_stderr'
 
+    $receipt.phase = 'uia-terminal-job-stop'
+    $input = Wait-DesktopControl 'Terminal.CommandInput' -Enabled
+    $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue(
+        "Write-Output 'LOCAL_CONTROL_STOP_READY'; Start-Sleep -Seconds 40")
+    Invoke-DesktopControl 'Terminal.Run'
+    $deadline.Restart()
+    do {
+        $running = Invoke-Cli $textRead
+        if ($running.state.terminal_phase -eq 'Running' -and
+            $running.terminal.last_output.text.Trim() -eq 'LOCAL_CONTROL_STOP_READY') { break }
+        Start-Sleep -Milliseconds 150
+    } while ($deadline.Elapsed.TotalSeconds -lt 15)
+    if ($running.state.terminal_phase -ne 'Running' -or
+        $running.state.terminal_command_id -eq $commandId -or
+        $running.terminal.last_output.text.Trim() -ne 'LOCAL_CONTROL_STOP_READY') {
+        throw 'UIA_STOP_COMMAND_NOT_RUNNING'
+    }
+    Invoke-DesktopControl 'Terminal.Stop'
+    $deadline.Restart()
+    do {
+        $stopped = Invoke-Cli $read
+        $pill = Find-DesktopControl 'Terminal.StatusPill'
+        if ($stopped.state.terminal_phase -eq 'ScopeStopped' -and $pill -and
+            $pill.Current.Name -eq 'Terminal job stopped') { break }
+        Start-Sleep -Milliseconds 150
+    } while ($deadline.Elapsed.TotalSeconds -lt 15)
+    $stoppedObservation = $stopped.state.terminal_observation
+    if ($stopped.state.terminal_phase -ne 'ScopeStopped' -or
+        $stopped.state.terminal_command_id -ne $running.state.terminal_command_id -or
+        !$stoppedObservation.process_exit_observed -or !$stoppedObservation.stdout_eof_observed -or
+        !$stoppedObservation.stderr_eof_observed -or !$stoppedObservation.scope_empty_observed -or
+        !$pill -or $pill.Current.IsOffscreen -or $pill.Current.Name -ne 'Terminal job stopped' -or
+        $pill.Current.HelpText -notlike '*terminal job is empty*') {
+        throw 'UIA_AND_CLI_TERMINAL_STOP_UNVERIFIED'
+    }
+    $receipt.checks += 'uia_stop_matches_cli_job_and_stream_observation'
+
     $receipt.phase = 'revocation'
     Invoke-DesktopControl 'Sessions.LocalControl'
     Invoke-Cli $read 'ENDPOINT_UNAVAILABLE'
