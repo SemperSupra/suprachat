@@ -9,7 +9,7 @@ public sealed partial class InteractionLogWindow : Window
     private static readonly string[] PurposeLabels =
         Enum.GetValues<InteractionPurpose>().Select(SavedInteraction.PurposeLabel).ToArray();
     private readonly LocalInteractionLog _log = new(Path.Combine(AppState.DirectoryPath, "interaction-log"));
-    private readonly WorkbenchSession? _session;
+    private readonly SessionLedgerState? _session;
     private readonly SavedInteraction? _terminal;
     private SavedInteraction? _draft;
     private SavedInteractionList _entries = new([], 0);
@@ -18,7 +18,7 @@ public sealed partial class InteractionLogWindow : Window
     {
     }
 
-    internal InteractionLogWindow(WorkbenchSession? session, SavedInteraction? terminal)
+    internal InteractionLogWindow(SessionLedgerState? session, SavedInteraction? terminal)
     {
         InitializeComponent();
         _session = session;
@@ -26,6 +26,7 @@ public sealed partial class InteractionLogWindow : Window
         ShowEditor.IsEnabled = session is not null;
         LoadTerminal.IsEnabled = terminal is not null;
         NewPurpose.ItemsSource = PurposeLabels;
+        NewPurpose.SelectedIndex = (int)InteractionPurpose.Unclassified;
         SavedPurpose.ItemsSource = PurposeLabels;
         EntrySession.Text = session?.Title;
         PurposeFilter.SelectionChanged += (_, _) => ApplyFilters();

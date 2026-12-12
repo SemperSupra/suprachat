@@ -762,16 +762,17 @@ public partial class WorkbenchView : UserControl
         InteractionLogButton.IsEnabled = false;
         try
         {
-            WorkbenchSession? session = null;
+            SessionLedgerState? session = null;
             if (_selectedId is { } selected)
             {
+                using var inspect = new CancellationTokenSource(TimeSpan.FromSeconds(3));
                 try
                 {
-                    var observed = await _authority.InspectAsync(selected, CancellationToken.None);
+                    var observed = await _authority.InspectAsync(selected, inspect.Token);
                     if (observed is { IsArchived: false } && selected == _selectedId)
                         session = observed;
                 }
-                catch (Exception ex) when (IsSessionAuthorityFailure(ex))
+                catch (Exception ex) when (IsSessionAuthorityFailure(ex) || ex is OperationCanceledException)
                 {
                     // The saved history is still available when the selected session cannot be verified.
                 }
