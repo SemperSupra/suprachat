@@ -36,12 +36,14 @@ jobs:
         if: matrix.shell == 'powershell'
         shell: powershell
         run: |
+          ./tools/local/Test-S0W1SyntheticBridge.ps1 -IdentityOnly
           ./tools/local/Test-S0W1SyntheticBridge.ps1 -ReceiptPath "$env:RUNNER_TEMP/s0-w1-bridge.json"
           if ($LASTEXITCODE -ne 0) { throw 'S0_W1_PS51_BRIDGE_SCRIPT_FAILED' }
       - name: Qualify W1 GUI CLI agent using PowerShell 7
         if: matrix.shell == 'pwsh'
         shell: pwsh
         run: |
+          ./tools/local/Test-S0W1SyntheticBridge.ps1 -IdentityOnly
           ./tools/local/Test-S0W1SyntheticBridge.ps1 -ReceiptPath "$env:RUNNER_TEMP/s0-w1-bridge.json"
           if ($LASTEXITCODE -ne 0) { throw 'S0_W1_PWSH_BRIDGE_SCRIPT_FAILED' }
       - name: Validate exact synthetic three-audience native receipt and shell identity
@@ -49,12 +51,14 @@ jobs:
         run: |
           $receipt=Get-Content -LiteralPath "$env:RUNNER_TEMP/s0-w1-bridge.json" -Raw | ConvertFrom-Json
           $expectedMajor=if ('${{ matrix.shell }}' -eq 'powershell') { 5 } else { 7 }
+          $identity=$receipt.uia_identity
           if ($receipt.powershell_major -ne $expectedMajor -or
               $receipt.schema -ne 'suprachat-s0-w1-bridge/v1' -or
               !$receipt.passed -or $receipt.phase -ne 'PASS' -or
               ($receipt.same_session_versions -join ',') -ne '0,1,2' -or
               !$receipt.synthetic_only -or $receipt.authenticated_principals -or
-              $receipt.production_storage -or $receipt.provider_actions) {
+              $receipt.production_storage -or $receipt.provider_actions -or
+              !$identity.root_bound -or $identity.root_candidates -lt 1 -or $identity.descendant_candidates -lt 1) {
             throw 'S0_W1_NATIVE_RECEIPT_INVALID'
           }
       - name: Preserve metadata-only sanitized receipt

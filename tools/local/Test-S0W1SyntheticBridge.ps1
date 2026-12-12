@@ -1,5 +1,47 @@
-param([Parameter(Mandatory=$true)][string]$ReceiptPath)
+[CmdletBinding(DefaultParameterSetName='Native')]
+param(
+  [Parameter(Mandatory=$true, ParameterSetName='Native')][string]$ReceiptPath,
+  [Parameter(Mandatory=$true, ParameterSetName='Identity')][switch]$IdentityOnly
+)
 $ErrorActionPreference = 'Stop'
+
+function Test-W1UiaIdentity($candidate, [int]$expectedPid, [int64]$expectedHandle, [string]$expectedId,
+  [switch]$Descendant) {
+  if (!$candidate -or $candidate.ProcessId -ne $expectedPid -or $candidate.AutomationId -cne $expectedId) {
+    return $false
+  }
+  # UIA exposes an Int32 HWND and Process exposes IntPtr. Windows handles
+  # have 32 significant bits even when retrieved by a 64-bit process.
+  $actual = ([int64]$candidate.NativeWindowHandle) -band [uint32]::MaxValue
+  $expected = $expectedHandle -band [uint32]::MaxValue
+  return ($expected -ne 0 -and ($actual -eq $expected -or ($Descendant -and $actual -eq 0)))
+}
+
+if ($IdentityOnly) {
+  $id = 'SupraChat.MainWindow'
+  $owned = [pscustomobject]@{ProcessId=41; NativeWindowHandle=100; AutomationId=$id}
+  $foreign = [pscustomobject]@{ProcessId=42; NativeWindowHandle=100; AutomationId=$id}
+  $replacement = [pscustomobject]@{ProcessId=41; NativeWindowHandle=101; AutomationId=$id}
+  $signedHandle = [pscustomobject]@{ProcessId=41; NativeWindowHandle=-2147483648; AutomationId=$id}
+  $child = [pscustomobject]@{ProcessId=41; NativeWindowHandle=0; AutomationId='Tab.Sessions'}
+  $foreignChild = [pscustomobject]@{ProcessId=42; NativeWindowHandle=0; AutomationId='Tab.Sessions'}
+  # The predecessor's global AutomationId-only fallback would accept $foreign.
+  if ($foreign.AutomationId -cne $id -or
+      !(Test-W1UiaIdentity $owned 41 100 $id) -or
+      (Test-W1UiaIdentity $foreign 41 100 $id) -or
+      (Test-W1UiaIdentity $replacement 41 100 $id) -or
+      (Test-W1UiaIdentity $owned 41 100 'Tab.Sessions') -or
+      (Test-W1UiaIdentity $owned 41 0 $id) -or
+      !(Test-W1UiaIdentity $signedHandle 41 2147483648 $id) -or
+      (Test-W1UiaIdentity $child 41 100 'Tab.Sessions') -or
+      !(Test-W1UiaIdentity $child 41 100 'Tab.Sessions' -Descendant) -or
+      (Test-W1UiaIdentity $foreignChild 41 100 'Tab.Sessions' -Descendant)) {
+    throw 'W1_UIA_IDENTITY_FIXTURE_FAILED'
+  }
+  'W1_UIA_IDENTITY_FIXTURE_PASS foreign_root_refused=true replacement_handle_refused=true foreign_descendant_refused=true'
+  return
+}
+
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $dotnet = if ($env:DOTNET_ROOT -and (Test-Path (Join-Path $env:DOTNET_ROOT 'dotnet.exe'))) {
@@ -26,6 +68,12 @@ $env:SUPRACHAT_LEDGER_TOKEN = [guid]::NewGuid().ToString('N')+[guid]::NewGuid().
 $env:SUPRACHAT_W6_GUI_PORT = [string]$port
 $env:SUPRACHAT_INITIAL_TAB = 'Sessions'
 $owner = $null; $desktop = $null; $passed = $false; $phase = 'START'
+$uia = @{ handle_seen=0; root_candidates=0; root_identity_refused=0; descendant_candidates=0;
+          descendant_identity_refused=0; native_lookup_failures=0; last_hresult=$null; root_bound=$false }
+function Record-W1UiaFailure($failure) {
+  $uia.native_lookup_failures++
+  $uia.last_hresult = '{0:X8}' -f $failure.Exception.HResult
+}
 try {
   $pi = [Diagnostics.ProcessStartInfo]::new()
   $pi.FileName = $dotnet; $pi.UseShellExecute = $false
@@ -55,114 +103,84 @@ try {
   $desktop = [Diagnostics.Process]::Start($desktopInfo)
   if (!$desktop) { throw 'GUI_START_FAILED' }
   $window = $null; $deadline=[datetime]::UtcNow.AddSeconds(20)
+  $mainWindowId = 'SupraChat.MainWindow'
   $mainWinCond = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
-    'SupraChat.MainWindow')
+    $mainWindowId)
   $procCond = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::ProcessIdProperty,
     $desktop.Id)
+  $ownedRootCondition = New-Object System.Windows.Automation.AndCondition($procCond, $mainWinCond)
+  function Test-W1RootCandidate($candidate, [int64]$expectedHandle) {
+    if (!$candidate) { return $false }
+    $uia.root_candidates++
+    $current = $candidate.Current
+    if ($expectedHandle -eq 0) { $expectedHandle = [int64]$current.NativeWindowHandle }
+    if (Test-W1UiaIdentity $current $desktop.Id $expectedHandle $mainWindowId) { return $true }
+    $uia.root_identity_refused++
+    return $false
+  }
   do {
     $desktop.Refresh()
     if ($desktop.HasExited) { throw 'GUI_EXITED' }
-    $hwnd = $desktop.MainWindowHandle
-    if ($hwnd -and $hwnd -ne [intptr]::Zero) {
+    $hwnd = [int64]0
+    try { $hwnd = [int64]$desktop.MainWindowHandle } catch { Record-W1UiaFailure $_ }
+    if ($hwnd -ne 0) {
+      $uia.handle_seen++
       try {
-        $candidate=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-        if ($candidate.Current.AutomationId -eq 'SupraChat.MainWindow') {
-          $window = $candidate
-        }
-      } catch {}
+        $candidate = [System.Windows.Automation.AutomationElement]::FromHandle([intptr]$hwnd)
+        if (Test-W1RootCandidate $candidate $hwnd) { $window = $candidate }
+      } catch { Record-W1UiaFailure $_ }
     }
     if (!$window) {
-      try {
-        $candidate = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
-          [System.Windows.Automation.TreeScope]::Children,
-          $procCond)
-        if (!$candidate) {
+      foreach ($scope in @([System.Windows.Automation.TreeScope]::Children,
+                           [System.Windows.Automation.TreeScope]::Descendants)) {
+        try {
           $candidate = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
-            [System.Windows.Automation.TreeScope]::Descendants,
-            $procCond)
-        }
-        if ($candidate -and $candidate.Current.AutomationId -eq 'SupraChat.MainWindow') {
-          $window = $candidate
-        }
-      } catch {}
-    }
-    if (!$window) {
-      try {
-        $candidate = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
-          [System.Windows.Automation.TreeScope]::Children,
-          $mainWinCond)
-        if (!$candidate) {
-          $candidate = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
-            [System.Windows.Automation.TreeScope]::Descendants,
-            $mainWinCond)
-        }
-        if ($candidate -and $candidate.Current.AutomationId -eq 'SupraChat.MainWindow') {
-          $window = $candidate
-        }
-      } catch {}
+            $scope, $ownedRootCondition)
+          if (Test-W1RootCandidate $candidate $hwnd) {
+            $candidateHandle = [int64]$candidate.Current.NativeWindowHandle
+            $handleRoot = [System.Windows.Automation.AutomationElement]::FromHandle([intptr]$candidateHandle)
+            if (Test-W1RootCandidate $handleRoot $candidateHandle) {
+              $window = $handleRoot
+              break
+            }
+          }
+        } catch { Record-W1UiaFailure $_ }
+      }
     }
     if (!$window) { Start-Sleep -Milliseconds 150 }
   } while (!$window -and [datetime]::UtcNow -lt $deadline)
   if (!$window) { throw 'GUI_UIA_ROOT_UNAVAILABLE' }
+  $ownedHandle = [int64]$window.Current.NativeWindowHandle
+  $uia.root_bound = $true
   function Get-Control([string]$id, [int]$timeoutSeconds = 20) {
     $predicate = New-Object System.Windows.Automation.PropertyCondition(
       [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
-    $procCondition = New-Object System.Windows.Automation.PropertyCondition(
-      [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $desktop.Id)
-    $andCondition = New-Object System.Windows.Automation.AndCondition($procCondition, $predicate)
+    $andCondition = New-Object System.Windows.Automation.AndCondition($procCond, $predicate)
     $deadline = [datetime]::UtcNow.AddSeconds($timeoutSeconds)
     do {
-      $element = $null
       try {
         $desktop.Refresh()
-        $hwnd = $null
-        try { $hwnd = $desktop.MainWindowHandle } catch {}
-        if ($hwnd -ne $null -and [int64]$hwnd -ne 0) {
-          try {
-            $candidate = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-            if ($candidate -and $candidate.Current.ProcessId -eq $desktop.Id) {
-              $element = $candidate.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $predicate)
+        $mainHandle = ([int64]$desktop.MainWindowHandle) -band [uint32]::MaxValue
+        if (!$desktop.HasExited -and ($mainHandle -eq 0 -or $mainHandle -eq ($ownedHandle -band [uint32]::MaxValue))) {
+          $currentRoot = [System.Windows.Automation.AutomationElement]::FromHandle([intptr]$ownedHandle)
+          if (Test-W1RootCandidate $currentRoot $ownedHandle) {
+            $element = $currentRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $andCondition)
+            if ($element) {
+              $uia.descendant_candidates++
+              if (Test-W1UiaIdentity $element.Current $desktop.Id $ownedHandle $id -Descendant) { return $element }
+              $uia.descendant_identity_refused++
             }
-          } catch {}
+          }
         }
-        if (-not $element -and $window) {
-          try {
-            $element = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $predicate)
-          } catch {}
-        }
-        if (-not $element) {
-          try {
-            $element = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
-              [System.Windows.Automation.TreeScope]::Descendants, $andCondition)
-          } catch {}
-        }
-      } catch {}
-      if ($element) { return $element }
+      } catch { Record-W1UiaFailure $_ }
       Start-Sleep -Milliseconds 150
     } while ([datetime]::UtcNow -lt $deadline)
     throw "UIA_MISSING:$id"
   }
-  $rootTabs = Get-Control 'RootTabs'
-  $tab = $null
-  try { $tab = Get-Control 'Tab.Sessions' 5 } catch {}
-  if (!$tab) {
-    try {
-      $children = $rootTabs.FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-      foreach ($c in $children) {
-        if ($c.Current.AutomationId -eq 'Tab.Sessions' -or $c.Current.Name -eq 'Sessions') {
-          $tab = $c
-          break
-        }
-      }
-      if (!$tab -and $children.Count -ge 4) {
-        $tab = $children[3]
-      }
-    } catch {}
-  }
-  if (!$tab) { throw 'UIA_MISSING:Tab.Sessions' }
+  $null = Get-Control 'RootTabs'
+  $tab = Get-Control 'Tab.Sessions' 5
   try {
     $selection = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
     $selection.Select()
@@ -296,7 +314,7 @@ try {
     powershell_major=$PSVersionTable.PSVersion.Major;
     same_session_versions=$(if($passed){@(0,1,2)}else{@()});
     synthetic_only=$true;authenticated_principals=$false;production_storage=$false;
-    provider_actions=$false}
+    provider_actions=$false;uia_identity=$uia}
   [IO.File]::WriteAllText([IO.Path]::GetFullPath($ReceiptPath),($result|ConvertTo-Json -Depth 4 -Compress))
   Remove-Item Env:SUPRACHAT_W6_GUI_PORT,Env:SUPRACHAT_W6_LEDGER_TOKEN,Env:SUPRACHAT_LEDGER_TOKEN,Env:SUPRACHAT_W6_DISPOSABLE_ONLY -ErrorAction SilentlyContinue
 }
