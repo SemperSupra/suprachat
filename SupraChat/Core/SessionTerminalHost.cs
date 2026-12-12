@@ -158,7 +158,8 @@ public sealed class SessionTerminalHost : IDisposable
             var isWindows = OperatingSystem.IsWindows();
             var shell = isWindows ? Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") : "bash";
             var args = isWindows
-                ? $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand {WindowsBootstrap}"
+                ? "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command " +
+                    $"& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{WindowsBootstrap}'))))"
                 : $"-c \"{command.Replace("\"", "\\\"")}\"";
 
             var resolvedDir = Directory.Exists(WorkingDirectory) ? WorkingDirectory : Directory.GetCurrentDirectory();

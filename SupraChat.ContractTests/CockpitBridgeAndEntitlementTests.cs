@@ -367,6 +367,7 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         using var owned = new SessionTerminalHost();
         var unrelatedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var draining = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var descendantId = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         unrelated.OutputReceived += line =>
         {
             if (line == "unrelated-job-ready") unrelatedStarted.TrySetResult();
@@ -375,6 +376,12 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         {
             if (owned.Status.Phase == SessionTerminalHost.TerminalPhase.ScopeDraining)
                 draining.TrySetResult();
+        };
+        owned.OutputReceived += line =>
+        {
+            var ids = line.Split(':');
+            if (ids.Length == 2 && int.TryParse(ids[0], out _) && int.TryParse(ids[1], out var child))
+                descendantId.TrySetResult(child);
         };
         var unrelatedRun = unrelated.ExecuteCommandAsync("Write-Output 'unrelated-job-ready'; Start-Sleep -Seconds 40");
         await unrelatedStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
@@ -387,7 +394,7 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
         try { await owned.ExecuteCommandAsync("Write-Output 'replacement-must-refuse'"); }
         catch (InvalidOperationException) { refused = true; }
         Require(refused, "A live owned descendant fences replacement after both EOFs");
-        var childId = int.Parse(owned.LastOutput.Trim().Split(':')[1]);
+        var childId = await descendantId.Task.WaitAsync(TimeSpan.FromSeconds(5));
         using (var child = Process.GetProcessById(childId))
         {
             Require(!child.HasExited, "The retained slot corresponds to a real live descendant");
@@ -401,6 +408,14 @@ Unhandled exception: System.NullReferenceException: Object reference not set to 
             "Stop verifies the owned job while a separate terminal job stays live");
         unrelated.Stop();
         Require(await unrelatedRun.WaitAsync(TimeSpan.FromSeconds(10)) == -1, "The unrelated fixture cleans up independently");
+        var exitCode = await owned.ExecuteCommandAsync("""
+            Write-Output 'quoted "content"'
+            [Console]::Error.WriteLine('fixed diagnostic')
+            exit 17
+            """).WaitAsync(TimeSpan.FromSeconds(10));
+        Require(exitCode == 17 && owned.LastOutput.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                .Order().SequenceEqual(new[] { "[stderr] fixed diagnostic", "quoted \"content\"" }.Order()),
+            "The Windows bootstrap preserves multiline commands, separate streams, and an explicit exit code");
         Console.WriteLine("TERMINAL_JOB_SCOPE_FENCE_PASS both_eof_before_stop=true unrelated_job_survived=true");
     }
 
