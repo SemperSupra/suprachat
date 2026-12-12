@@ -29,6 +29,7 @@ internal sealed class LocalInteractionLog(string directory)
     internal const int WorkItemLimit = 160;
     private const int FileLimit = 4 * 1024 * 1024;
     private const string Schema = "suprachat-local-interaction/v1";
+    private static readonly SemaphoreSlim Writes = new(1, 1);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter<InteractionSurface>(), new JsonStringEnumConverter<InteractionPurpose>() }
@@ -40,23 +41,29 @@ internal sealed class LocalInteractionLog(string directory)
     {
         exchange = Validate(exchange);
         var path = EntryPath(exchange.Id);
+        await Writes.WaitAsync().ConfigureAwait(false);
         try
         {
+            using var writeLock = OpenWriteLock();
+            if (File.Exists(path)) return false;
             await WriteAsync(path, exchange, overwrite: false).ConfigureAwait(false);
             return true;
         }
-        catch (IOException) when (File.Exists(path))
-        {
-            return false;
-        }
+        finally { Writes.Release(); }
     }
 
     internal async Task SetPurposeAsync(Guid id, InteractionPurpose purpose, string? workItem)
     {
         var path = EntryPath(id);
-        var saved = await ReadAsync(path).ConfigureAwait(false);
-        var updated = Validate(saved with { Purpose = purpose, WorkItem = workItem });
-        await WriteAsync(path, updated, overwrite: true).ConfigureAwait(false);
+        await Writes.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            using var writeLock = OpenWriteLock();
+            var saved = await ReadAsync(path).ConfigureAwait(false);
+            var updated = Validate(saved with { Purpose = purpose, WorkItem = workItem });
+            await WriteAsync(path, updated, overwrite: true).ConfigureAwait(false);
+        }
+        finally { Writes.Release(); }
     }
 
     internal async Task<SavedInteractionList> ListAsync()
@@ -84,6 +91,15 @@ internal sealed class LocalInteractionLog(string directory)
 
     private string EntryPath(Guid id) => Path.Combine(directory, $"{id:N}.json");
 
+    private FileStream OpenWriteLock()
+    {
+        Directory.CreateDirectory(directory);
+        // The lock file remains available after process exit. Only its open handle owns the lock.
+        var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        return new FileStream(Path.Combine(directory, ".write-lock"), options);
+    }
+
     private static async Task<SavedInteraction> ReadAsync(string path)
     {
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
@@ -96,7 +112,6 @@ internal sealed class LocalInteractionLog(string directory)
 
     private async Task WriteAsync(string path, SavedInteraction exchange, bool overwrite)
     {
-        Directory.CreateDirectory(directory);
         var temp = Path.Combine(directory, $".{Guid.NewGuid():N}.tmp");
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
