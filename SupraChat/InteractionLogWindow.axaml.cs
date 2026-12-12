@@ -161,7 +161,7 @@ public sealed partial class InteractionLogWindow : Window
         LogContent.IsEnabled = false;
         try { await action(); }
         catch (ArgumentException) { LogStatus.Text = "Enter a prompt and a WebUI response. Check text length and work item format."; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             LogStatus.Text = "The local log could not be read or saved.";
         }

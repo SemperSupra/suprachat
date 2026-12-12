@@ -34,9 +34,10 @@ internal static class LocalInteractionLogChecks
             catch (ArgumentException) { refused = true; }
             Check(refused, "an incomplete WebUI pair cannot become a saved exchange");
             await File.WriteAllTextAsync(Path.Combine(root, $"{Guid.NewGuid():N}.json"), "{");
+            await File.WriteAllTextAsync(Path.Combine(root, $"{Guid.NewGuid():N}.json"), """{"schema":"future"}""");
             await File.WriteAllTextAsync(Path.Combine(root, $".{Guid.NewGuid():N}.tmp"), "interrupted save");
             var recovered = await reopened.ListAsync();
-            Check(recovered is { Unreadable: 1, Items.Count: 2 }, "incomplete and corrupt writes leave prior records readable");
+            Check(recovered is { Unreadable: 2, Items.Count: 2 }, "unrecognized and incomplete files leave prior records readable");
             if (!OperatingSystem.IsWindows())
                 Check(File.GetUnixFileMode(Path.Combine(root, $"{web.Id:N}.json")) ==
                     (UnixFileMode.UserRead | UnixFileMode.UserWrite), "saved content is owner-readable only");
