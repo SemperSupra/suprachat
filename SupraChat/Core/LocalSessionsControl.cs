@@ -19,10 +19,13 @@ public sealed record LocalPaneDraft(string Revision, LocalPaneText Content, bool
 
 public sealed record LocalWebUiText(LocalPaneDraft? Draft, LocalPaneText? LatestVisibleReply);
 
+public sealed record LocalWebUiDiagnostic(string Adapter, string Layout, string Composer,
+    int DesktopCandidates, int CompactCandidates, int OtherEditableTextboxes, bool ModalOpen);
+
 public sealed record LocalTerminalText(LocalPaneDraft Draft, LocalPaneText? LastOutput);
 
 public sealed record LocalSessionsResponse(string Status, LocalSessionsState? State = null,
-    LocalWebUiText? WebUi = null, LocalTerminalText? Terminal = null)
+    LocalWebUiText? WebUi = null, LocalTerminalText? Terminal = null, LocalWebUiDiagnostic? WebUiDiagnostic = null)
 {
     public string Schema => "suprachat-local-sessions-control/v1";
 }

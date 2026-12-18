@@ -21,6 +21,7 @@ on:
       - 'SupraChat/MainWindow.axaml*'
       - 'tools/local/Test-SupraChatWebViewProbe.ps1'
       - 'tools/local/Test-SupraChatProgrammaticPairedControl.ps1'
+      - 'tools/local/Watch-SupraChatWebUiDrift.ps1'
       - '.github/workflows/qualify-webview-probe.yml'
   workflow_dispatch:
 permissions:
@@ -44,6 +45,19 @@ jobs:
         shell: pwsh
         run: |
           ./tools/local/Test-SupraChatProgrammaticPairedControl.ps1 -ReceiptPath "$env:RUNNER_TEMP/programmatic-paired-control.json" -ProtocolCaptureDirectory "$env:RUNNER_TEMP/paired-plaintext"
+      - name: Package the synthetic drift for an independent reviewer
+        shell: pwsh
+        run: |
+          $path = ./tools/local/Watch-SupraChatWebUiDrift.ps1 -ProbeReceipt "$env:RUNNER_TEMP/webview-probe-receipt.json" -OutputDirectory "$env:RUNNER_TEMP/webui-drift"
+          $incident = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+          if ($incident.schema -ne 'suprachat-webui-drift-incident/v1' -or
+              $incident.source -ne 'synthetic-probe' -or
+              $incident.diagnostic.composer -ne 'missing' -or
+              $incident.diagnostic.other_editable_textboxes -ne 1 -or
+              (($incident.diagnostic.PSObject.Properties.Name | Sort-Object) -join ',') -ne
+                  'adapter,compact_candidates,composer,desktop_candidates,layout,modal_open,other_editable_textboxes') {
+            throw 'Unexpected synthetic drift incident.'
+          }
       - name: Preserve sanitized receipt only
         if: always()
         uses: actions/upload-artifact@v4
@@ -53,4 +67,5 @@ jobs:
             ${{ runner.temp }}/webview-probe-receipt.json
             ${{ runner.temp }}/programmatic-paired-control.json
             ${{ runner.temp }}/paired-plaintext/*.json
+            ${{ runner.temp }}/webui-drift/*.incident.json
           if-no-files-found: ignore

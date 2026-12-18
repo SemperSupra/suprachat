@@ -14,7 +14,7 @@ public partial class WorkbenchView
     private string _terminalDraftRevision = "";
     private long? _observedTerminalDraftVersion;
     internal Func<(bool Ready, bool Visible)>? ReadPairedWebUi { get; set; }
-    internal Func<string?, string, string?, string?, CancellationToken, Task<WindowsWebUiDraft.Result>>?
+    internal Func<string?, string, string?, string?, CancellationToken, bool, Task<WindowsWebUiDraft.Result>>?
         RequestPairedWebUiText { get; set; }
 
     private void SelectLocalSession(string? session)
@@ -94,9 +94,11 @@ public partial class WorkbenchView
                     PairedPaneView.SelectedIndex = request.Pane switch { "webui" => 1, "terminal" => 2, _ => 0 };
                 }
                 return new("APPLIED", ReadLocalControlState(target));
-            case { Operation: "terminal/read" or "terminal/stage" or "webui/read" or "webui/stage", Pane: null }:
+            case { Operation: "terminal/read" or "terminal/stage" or "webui/read" or "webui/stage" or "webui/diagnose", Pane: null }:
                 if (request.Session != target) return new("SESSION_MISMATCH");
-                if (_paneTextScope is not { } scope) return new("TEXT_ACCESS_REQUIRED");
+                var diagnosticOnly = request.Operation == "webui/diagnose";
+                var scope = _paneTextScope;
+                if (scope is null && !diagnosticOnly) return new("TEXT_ACCESS_REQUIRED");
                 var stage = request.Operation.EndsWith("/stage", StringComparison.Ordinal);
                 var webUi = request.Operation.StartsWith("webui/", StringComparison.Ordinal);
                 if (stage
@@ -109,10 +111,11 @@ public partial class WorkbenchView
                 if (!IsLocalControlActive(listener, target, token) || session is null || session.IsArchived)
                     return new("SESSION_REVOKED");
                 var text = stage ? request.Text!.ReplaceLineEndings("\n") : null;
-                var result = await access(session.ConversationUrl, scope, request.Revision, text, token);
+                var result = await access(session.ConversationUrl, scope ?? "", request.Revision, text, token, diagnosticOnly);
                 if (!IsLocalControlActive(listener, target, token))
                     return new(stage ? "DRAFT_STATE_UNKNOWN" : "SESSION_REVOKED");
-                return new(result.Status, result.WebUi is null ? null : ReadLocalControlState(target), result.WebUi);
+                var state = result.WebUi is null && result.Diagnostic is null ? null : ReadLocalControlState(target);
+                return new(result.Status, state, result.WebUi, WebUiDiagnostic: result.Diagnostic);
             default:
                 return new("OPERATION_REFUSED");
         }
