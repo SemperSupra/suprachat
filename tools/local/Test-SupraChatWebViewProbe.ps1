@@ -61,13 +61,36 @@ try {
         !$probeReceipt.details.native_review_ui.close_during_enable -or !$probeReceipt.details.native_review_ui.close_during_prepare -or
         !$probeReceipt.details.native_review_ui.owner_waits_for_review_close -or !$probeReceipt.details.native_review_ui.owner_close_default_off -or
         !$probeReceipt.details.native_review_ui.owner_without_review_unblocked -or
-        $probeReceipt.details.consented_native.first_party_live_executed) {
+        $probeReceipt.details.consented_native.first_party_live_executed -or
+        $probeReceipt.details.paired_local_trace.browser_loopback_and_terminal_observed -ne $true -or
+        $probeReceipt.details.paired_local_trace.same_recorder_session_and_run -ne $true -or
+        $probeReceipt.details.paired_local_trace.distinct_operation_ids -ne $true -or
+        $probeReceipt.details.paired_local_trace.foreign_session_isolated -ne $true -or
+        $probeReceipt.details.paired_local_trace.terminal_content_exported -ne $false -or
+        $probeReceipt.details.paired_local_trace.causality_established -ne $false -or
+        $probeReceipt.details.attempt_bound_trace.scripted_owned_ui_action -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.server_and_visible_receipt_match -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.exact_native_browser_witness -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.shared_fixture_attempt -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.monotonic_recorder_order -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.local_exit_and_drain -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.separate_file_effect_readback -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.replay_refused_without_new_terminal_run -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.wrong_attempt_refused -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.foreign_session_refused -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.missing_witness_unresolved -ne $true -or
+        $probeReceipt.details.attempt_bound_trace.production_admitted -ne $false -or
+        $probeReceipt.details.attempt_bound_trace.browser_completion_sequence -le 0 -or
+        $probeReceipt.details.attempt_bound_trace.terminal_launch_sequence -le $probeReceipt.details.attempt_bound_trace.browser_completion_sequence -or
+        $probeReceipt.details.attempt_bound_trace.terminal_completion_sequence -le $probeReceipt.details.attempt_bound_trace.terminal_launch_sequence) {
         throw 'Probe receipt scope/qualification contract failed.'
     }
     [ordered]@{
         ok = $true
         qualification_scope = $probeReceipt.qualification_scope
         stream_lifecycle_disagreement = $probeReceipt.stream_lifecycle_disagreement
+        paired_local_trace = $probeReceipt.details.paired_local_trace
+        attempt_bound_trace = $probeReceipt.details.attempt_bound_trace
         production_admitted = $false
         assembly_sha256 = (Get-FileHash -LiteralPath $probeDll -Algorithm SHA256).Hash.ToLowerInvariant()
     } | ConvertTo-Json

@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../SupraChat/SupraChat.csproj" />
+    <Compile Include="../SupraChat.WebViewProbe/PairedAttemptEvidence.cs" Link="PairedAttemptEvidence.cs" />
   </ItemGroup>
 </Project>
