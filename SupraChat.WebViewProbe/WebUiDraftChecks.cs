@@ -15,6 +15,8 @@ internal static class WebUiDraftChecks
         core.Navigate(uri);
         await PairedAttemptChecks.WaitAsync(() => core.Source == uri && core.DocumentTitle == "composer-ready" &&
             document.Generation is { } generation && generation != initialGeneration);
+        Require(document.LastRendererObservation == DesktopRendererObservation.NavigationSucceeded,
+            "native-renderer-navigation-not-observed");
         async Task Mutate(string script, string check) =>
             Require(await core.ExecuteScriptAsync("(() => {\n" + script + "\nreturn true; })()")
                 .WaitAsync(lifetime.Token) == "true", check);
@@ -179,7 +181,8 @@ internal static class WebUiDraftChecks
         return new { latest_visible_reply = true, intervening_edit_refused = true, existing_draft_preserved = true,
             foreign_document_refused = true, staged_without_send = true, compact_composer_verified = true,
             ambiguous_and_blocked_refused = true, silent_edit_refused = true,
-            replaced_target_outcome_unknown = true, same_url_reload_fenced = true, drift = drift.Diagnostic };
+            replaced_target_outcome_unknown = true, same_url_reload_fenced = true,
+            native_renderer_navigation_observed = true, drift = drift.Diagnostic };
     }
 
     private static void Require(bool condition, string check)

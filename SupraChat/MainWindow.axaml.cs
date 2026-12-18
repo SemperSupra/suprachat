@@ -42,6 +42,7 @@ public partial class MainWindow : Window
     private bool _focusChatWhenVisible;
     private WindowsChatFocusHandoff? _chatFocusHandoff;
     private WindowsWebUiDocument? _chatDraftDocument;
+    private readonly DesktopLivenessObservation? _desktopLiveness;
     private IWindowsWebView2PlatformHandle? _chatDraftAdapter;
     private IntPtr _chatDraftHandle;
     private string _nativeMetadataOutputDirectory = Path.Combine(AppState.DirectoryPath, "metadata-experiments");
@@ -129,6 +130,9 @@ public partial class MainWindow : Window
                 });
         };
         ScalingChanged += (_, _) => RefreshAccessibilityStatus();
+        _desktopLiveness = DesktopLivenessObservation.TryStart(
+            Environment.GetEnvironmentVariable("SUPRACHAT_DESKTOP_LIVENESS_FILE"), Dispatcher,
+            () => _chatDraftDocument?.LastRendererObservation ?? DesktopRendererObservation.Unobserved);
         _ = InitializeAgentLabAsync();
     }
 
@@ -2106,6 +2110,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _desktopLiveness?.Dispose();
         StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.WindowClosed, _chatWebViewMountEpoch);
         SessionsWorkbench.EndLocalControl();
         ResetChatDraftDocument();
