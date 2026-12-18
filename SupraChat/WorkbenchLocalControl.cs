@@ -1,4 +1,5 @@
 using System.Security;
+using System.Text.Json;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using SupraChat.Core;
@@ -54,13 +55,15 @@ public partial class WorkbenchView
         }
     }
 
-    internal void EndLocalControl()
+    internal void EndLocalControl() => ClearLocalControl(disconnect: true);
+
+    private void ClearLocalControl(bool disconnect)
     {
         var previous = _localControl;
         _localControl = null;
         _paneTextScope = null;
         _observedTerminalDraftVersion = null;
-        if (OperatingSystem.IsWindows()) previous?.Dispose();
+        if (disconnect && OperatingSystem.IsWindows()) previous?.Dispose();
         LocalControlButton.Content = "Enable local controls";
         LocalControlEndpoint.Text = null;
         LocalControlEndpoint.IsVisible = false;
@@ -78,8 +81,30 @@ public partial class WorkbenchView
     {
         if (!IsLocalControlActive(listener, target, token))
             return new("SESSION_REVOKED");
+        if (request.Session is { } requested && requested != target)
+            return new("SESSION_MISMATCH");
         if (request.Operation != "terminal/output" && (request.CommandId is not null || request.Cursor is not null))
             return new("OPERATION_REFUSED");
+
+        SessionLedgerState? session;
+        try
+        {
+            session = await _authority.InspectAsync(target, token);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException ||
+                                   ex is InvalidOperationException { Message: "W6_SYNTHETIC_OWNER_UNAVAILABLE" })
+        {
+            return new("SESSION_AUTHORITY_UNAVAILABLE");
+        }
+        if (!IsLocalControlActive(listener, target, token))
+            return new("SESSION_REVOKED");
+        if (session is null || session.IsArchived)
+        {
+            // The pipe sends this last refusal before closing the endpoint.
+            ClearLocalControl(disconnect: false);
+            return new("SESSION_REVOKED");
+        }
+
         switch (request)
         {
             case { Operation: "read", Session: null, Pane: null, Revision: null, Text: null }:
@@ -119,9 +144,6 @@ public partial class WorkbenchView
                     : request.Text is not null || request.Revision is not null)
                     return new("INVALID_DRAFT_REQUEST");
                 if (!webUi) return ApplyTerminalText(target, request, stage);
-                var session = await _authority.InspectAsync(target, token);
-                if (!IsLocalControlActive(listener, target, token) || session is null || session.IsArchived)
-                    return new("SESSION_REVOKED");
                 var text = stage ? request.Text!.ReplaceLineEndings("\n") : null;
                 var result = RequestPairedWebUiText is { } access
                     ? await access(session.ConversationUrl, scope ?? "", request.Revision, text, token, diagnosticOnly)
