@@ -64,15 +64,23 @@ if ($ProducerId) {
         $pattern.Select()
         Mark 'SelectReturn'
 
-        $operation = 'DetachWitness'
+        # Transition witness: since #288 the product retains the native WebView
+        # visual parent during tab switches, so selecting Sessions no longer
+        # detaches the WebView. The matched window now starts on the product's
+        # tab-transition stage marker instead, and any mount-epoch 1 detach
+        # before or during the window is an unexpected regression.
+        $operation = 'TransitionWitness'
         $deadline = [DateTime]::UtcNow.AddSeconds(4)
         do {
-            $detached = @(Read-Startup | Select-String ' chat-webview-stage=Detached mount-epoch=1 seq=\d+$').Count -gt 0
-            if ($detached) { break }
+            if (@(Read-Startup | Select-String ' chat-webview-stage=Detached mount-epoch=1 seq=\d+$').Count) {
+                throw 'UNEXPECTED_DETACH'
+            }
+            $transitioned = @(Read-Startup | Select-String ' webview-stage seq=\d+ stage=OtherTabSelected$').Count -gt 0
+            if ($transitioned) { break }
             Start-Sleep -Milliseconds 25
         } while ([DateTime]::UtcNow -lt $deadline)
-        if (!$detached) { throw 'DETACH_MISSING' }
-        Mark 'DetachWitnessed'
+        if (!$transitioned) { throw 'TRANSITION_MISSING' }
+        Mark 'TransitionWitnessed'
         # The controller owns the matched observation window and process lifetime.
         while (!(Test-Path -LiteralPath (Join-Path $Output 'observe'))) { Start-Sleep -Milliseconds 15 }
         if ($Arm -eq 'idle') { Mark 'IdleStarted'; exit 0 }
@@ -129,7 +137,7 @@ try {
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     while (!$producer.HasExited -and !$observer.HasExited -and [DateTime]::UtcNow -lt $deadline) {
         if ((Test-Path -LiteralPath $markers) -and
-            (Select-String -LiteralPath $markers -Pattern '^DetachWitnessed$' -Quiet)) {
+            (Select-String -LiteralPath $markers -Pattern '^TransitionWitnessed$' -Quiet)) {
             $gate = $true
             break
         }
@@ -146,12 +154,15 @@ try {
     $com = $lines | Select-String 'fatal-com-evidence depth=\d+ hresult=([0-9A-F]{8}) ' | Select-Object -First 1
     $operations = if (Test-Path -LiteralPath $markers) {
         @(Get-Content -LiteralPath $markers | Where-Object {
-            $_ -cmatch '^(InitialLookupEnter|Select(Enter|Return|ed)|DetachWitnessed|IdleStarted|(SemanticLookup|SelectionPattern|IsSelected)(Enter|Return))$'
+            $_ -cmatch '^(InitialLookupEnter|Select(Enter|Return|ed)|TransitionWitnessed|IdleStarted|(SemanticLookup|SelectionPattern|IsSelected)(Enter|Return))$'
         })
     }
     $faultPath = Join-Path $Output 'observer-fault.json'
     $fault = if (Test-Path -LiteralPath $faultPath) { Get-Content -Raw -LiteralPath $faultPath | ConvertFrom-Json }
+    $transitionWitnessed = @($lines | Select-String ' webview-stage seq=\d+ stage=OtherTabSelected$').Count -gt 0
+    $producerDetached = @($lines | Select-String ' chat-webview-stage=Detached mount-epoch=1 seq=\d+$').Count -gt 0
     $passed = $gate -and $completedWindow -and !$fatal -and $null -eq $fault -and
+        $transitionWitnessed -and !$producerDetached -and
         (($Arm -eq 'confirm' -and 'Selected' -cin $operations) -or
          ($Arm -eq 'idle' -and 'IdleStarted' -cin $operations -and 'SemanticLookupEnter' -cnotin $operations))
     $receipt = [ordered]@{
@@ -163,7 +174,8 @@ try {
         gate = $gate
         matched_window_completed = $completedWindow
         natural_producer_exit = $exitCode
-        producer_detached = @($lines | Select-String ' chat-webview-stage=Detached mount-epoch=1 seq=\d+$').Count -gt 0
+        producer_detached = $producerDetached
+        producer_transition_witnessed = $transitionWitnessed
         producer_fatal = $fatal
         producer_com = if ($com) { $com.Matches[0].Groups[1].Value }
         observer = @($operations | Where-Object { $_ })
