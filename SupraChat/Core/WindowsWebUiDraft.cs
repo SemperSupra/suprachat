@@ -69,14 +69,26 @@ internal static class WindowsWebUiDraft
             const focused = () => document.hasFocus() && composer.contains(document.activeElement);
             const empty = () => composer.textContent.length === 0 &&
                 !composer.querySelector('img, video, audio, input, [contenteditable="false"]');
+            const isCurrentComposer = () => {
+                const current = findComposers();
+                return location.href === expectedUri && current.length === 1 && current[0] === composer &&
+                    usable(composer) && !modalOpen();
+            };
 
             const key = Symbol.for('suprachat.webui.draft-observation');
             let observation = composer[key];
             if (!observation) {
                 observation = composer[key] = {};
-                composer.addEventListener('input', () => { observation.revision = null; });
+                const invalidate = () => { observation.revision = null; };
+                composer.addEventListener('input', invalidate);
+                observation.mutations = new MutationObserver(invalidate);
+                observation.mutations.observe(composer, {
+                    subtree: true, childList: true, characterData: true,
+                    attributes: true, attributeFilter: ['id', 'contenteditable', 'inert', 'aria-disabled', 'aria-readonly']
+                });
             }
             const refresh = () => {
+                if (observation.mutations.takeRecords().length) observation.revision = null;
                 const text = draftText();
                 if (!observation.revision || observation.scope !== scope || observation.uri !== expectedUri ||
                     observation.text !== text) {
@@ -106,17 +118,17 @@ internal static class WindowsWebUiDraft
             const previous = document.activeElement;
             const selection = document.getSelection();
             const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+            let inserted;
             try {
                 composer.focus({preventScroll: true});
-                // Focusing can synchronously replace or populate the editor.
-                const current = findComposers();
-                if (location.href !== expectedUri || current.length !== 1 || current[0] !== composer ||
-                    !usable(composer) || modalOpen() ||
+                // Focusing can synchronously replace or mutate the editor.
+                refresh();
+                if (!isCurrentComposer() || revision !== observation.revision ||
                     !composer.contains(document.activeElement) || !empty())
                     return {Status: 'COMPOSER_CHANGED'};
                 selection?.selectAllChildren(composer);
                 selection?.collapseToEnd();
-                document.execCommand('insertText', false, draft);
+                inserted = document.execCommand('insertText', false, draft);
             } finally {
                 if (previous?.isConnected && previous !== composer) previous.focus({preventScroll: true});
                 if (composer.contains(document.activeElement) && previous !== composer) composer.blur();
@@ -125,7 +137,7 @@ internal static class WindowsWebUiDraft
                     selection.addRange(range);
                 }
             }
-            if (location.href !== expectedUri || !composer.isConnected) return {Status: 'DRAFT_STATE_UNKNOWN'};
+            if (!inserted || !isCurrentComposer()) return {Status: 'DRAFT_STATE_UNKNOWN'};
             const observed = snapshot();
             return observed.Draft.Content.Text === draft && !observed.Draft.Content.Truncated
                 ? {Status: 'STAGED', WebUi: observed} : {Status: 'DRAFT_STATE_UNKNOWN'};

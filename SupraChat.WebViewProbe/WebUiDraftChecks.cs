@@ -47,6 +47,19 @@ internal static class WebUiDraftChecks
         Require((await Request(revision, "Agent proposal")).Status == "STALE_DRAFT", "human-edit-invalidated-revision");
 
         var current = (await Request()).WebUi!.Draft!;
+        await Mutate("""
+            const editor = document.querySelector('#prompt-textarea');
+            fixtureEffects.beforeSilentEditInputs = fixtureEffects.inputs;
+            editor.textContent = 'Transient programmatic edit';
+            editor.textContent = '';
+            """, "fixture-silent-edit-and-revert");
+        Require((await Request(current.Revision, "Unobserved change")).Status == "STALE_DRAFT",
+            "same-text-mutation-invalidates-revision");
+        Require(await core.ExecuteScriptAsync("""
+            document.querySelector('#prompt-textarea').textContent === '' &&
+                fixtureEffects.inputs === fixtureEffects.beforeSilentEditInputs && fixtureEffects.submits === 0
+            """).WaitAsync(lifetime.Token) == "true", "silent-edit-refusal-left-page-unchanged");
+        current = (await Request()).WebUi!.Draft!;
         Require((await Request(current.Revision, "Agent proposal", "another-scope")).Status == "STALE_DRAFT",
             "other-grant-invalidated-revision");
         current = (await Request()).WebUi!.Draft!;
@@ -116,12 +129,37 @@ internal static class WebUiDraftChecks
                 fixtureEffects.inputs === fixtureEffects.beforeDriftInputs && fixtureEffects.submits === 0
             """)
             .WaitAsync(lifetime.Token) == "true", "drift-left-draft-and-send-untouched");
+
+        await Mutate("""
+            const editor = document.querySelector('#synthetic-new-composer');
+            editor.id = 'mobile-composer-prompt';
+            editor.textContent = '';
+            editor.addEventListener('input', () => {
+                editor.id = 'synthetic-retired-composer';
+                editor.hidden = true;
+                const replacement = document.createElement('div');
+                replacement.id = 'mobile-composer-prompt';
+                replacement.contentEditable = 'true';
+                editor.after(replacement);
+            }, {once: true});
+            """, "fixture-replace-composer-during-input");
+        var replaceDuringStage = (await Request()).WebUi!.Draft!;
+        var replacementResult = await Request(replaceDuringStage.Revision, text);
+        Require(replacementResult is { Status: "DRAFT_STATE_UNKNOWN", WebUi: null },
+            "retired-composer-cannot-confirm-staged-text");
+        Require((await Request()).WebUi?.Draft is { CanStage: true, Content.Text: "" } &&
+            await core.ExecuteScriptAsync("""
+                document.querySelector('#synthetic-retired-composer').isConnected &&
+                    fixtureEffects.inputs === fixtureEffects.beforeDriftInputs + 1 && fixtureEffects.submits === 0
+                """).WaitAsync(lifetime.Token) == "true", "replacement-observed-without-retry-or-send");
+
         core.Navigate(alternatePage.AbsoluteUri);
         await PairedAttemptChecks.WaitAsync(() => core.Source == alternatePage.AbsoluteUri);
         Require((await Request()).Status == "CONVERSATION_CHANGED", "foreign-document-refused");
         return new { latest_visible_reply = true, intervening_edit_refused = true, existing_draft_preserved = true,
             foreign_document_refused = true, staged_without_send = true, compact_composer_verified = true,
-            ambiguous_and_blocked_refused = true, drift = drift.Diagnostic };
+            ambiguous_and_blocked_refused = true, silent_edit_refused = true,
+            replaced_target_outcome_unknown = true, drift = drift.Diagnostic };
     }
 
     private static void Require(bool condition, string check)
