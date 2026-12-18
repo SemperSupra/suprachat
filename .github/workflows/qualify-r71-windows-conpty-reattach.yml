@@ -29,6 +29,14 @@ jobs:
           R84_CONPTY_OUTPUT: r84-conpty-output
         run: |
           $exe = Join-Path $PWD 'tools/r69/windows-conpty-reattach/bin/Release/net10.0/WindowsConPtyReattach.exe'
+          $dll = [IO.Path]::ChangeExtension($exe, '.dll')
+          $checkout = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $checkout -cne $env:GITHUB_SHA) { throw 'WRONG_CONPTY_CHECKOUT' }
+          $attempt = [Guid]::NewGuid().ToString('N')
+          $apphost = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+          $managed = (Get-FileHash -LiteralPath $dll).Hash.ToLowerInvariant()
+          $env:R84_CONPTY_CHECKOUT = $checkout
+          $env:R84_CONPTY_ATTEMPT = $attempt
           $output = @(& $exe)
           $exit = $LASTEXITCODE
           if ($exit -ne 0) { throw ('NATIVE_CONPTY_FIXTURE_EXIT_' + $exit) }
@@ -36,6 +44,41 @@ jobs:
           if ($output -notcontains 'R84_ACTUAL_CONPTY_PRODUCT_PASS') { throw 'ACTUAL_PRODUCT_RECEIPT_MISSING' }
           if ($output -notcontains 'CONPTY_OWNED_SCOPE_PASS clean_exit=true scoped_stop=true') { throw 'CONPTY_SCOPE_RECEIPT_MISSING' }
           if ($output -notcontains 'CONPTY_DRAIN_WITNESS_PASS eof=true final_output=true read_fault_distinct=true receiver_fault_distinct=true') { throw 'CONPTY_DRAIN_RECEIPT_MISSING' }
+          if ($apphost -cne (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -or
+              $managed -cne (Get-FileHash -LiteralPath $dll).Hash.ToLowerInvariant()) {
+            throw 'CONPTY_BINARY_CHANGED_DURING_RUN'
+          }
+          $verify = './tools/r69/windows-conpty-reattach/Assert-ConPtyRunEvidence.ps1'
+          $identity = @{
+            Directory = $env:R84_CONPTY_OUTPUT
+            Checkout = $checkout
+            Attempt = $attempt
+            AppHostHash = $apphost
+            ManagedHash = $managed
+          }
+          & $verify @identity
+          foreach ($field in @('Attempt', 'Checkout', 'AppHostHash', 'ManagedHash')) {
+            $substituted = $identity.Clone()
+            $substituted[$field] = $identity[$field] -replace '[0-9a-f]', '0'
+            try {
+              & $verify @substituted
+              throw 'CONPTY_SUBSTITUTED_IDENTITY_ACCEPTED'
+            } catch {
+              if ($_.Exception.Message -cne 'CONPTY_RECEIPT_WRONG_IDENTITY') { throw }
+            }
+          }
+          $tampered = Join-Path $env:RUNNER_TEMP "conpty-substitution-$attempt"
+          Copy-Item -LiteralPath $env:R84_CONPTY_OUTPUT -Destination $tampered -Recurse
+          Add-Content -LiteralPath (Join-Path $tampered 'result.csv') -Value 'synthetic replacement'
+          $substituted = $identity.Clone()
+          $substituted.Directory = $tampered
+          try {
+            & $verify @substituted
+            throw 'CONPTY_SUBSTITUTED_PRODUCT_ACCEPTED'
+          } catch {
+            if ($_.Exception.Message -cne 'CONPTY_RECEIPT_WRONG_PRODUCT') { throw }
+          }
+          Write-Output 'CONPTY_PROVENANCE_PASS checkout=true binaries=true attempt=true result=true substitutions_refused=true'
           Write-Output 'R71_WINDOWS_CONPTY_REATTACH_PASS'
       - name: Publish actual product and bounded receipt
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
