@@ -10,6 +10,15 @@ public enum StartupStage
     StartupArgumentsEntering, StartupArgumentsReturned
 }
 
+// Observation ordinal only, never an authenticated control epoch.
+public enum WebViewLifetimeStage
+{
+    HookInstalled, EnvironmentRequested, EnvironmentReturned, AdapterCreated,
+    VisualAttached, VisualDetached, ChatTabSelected, OtherTabSelected,
+    BackRequested, ForwardRequested, ReloadRequested, HomeRequested,
+    NavigationCompletedEntered, NavigationCompletedReturned, WindowClosed
+}
+
 internal enum ChatWebViewStage
 {
     Attached, Detached, EnvironmentRequested, EnvironmentConfigured,
@@ -23,6 +32,29 @@ internal enum ChatWebViewStage
 /// </summary>
 public static class StartupLifecycleObservation
 {
+    private static readonly object WebViewGate = new();
+    private const int WebViewStageLimit = 64;
+    private static int _webViewSequence;
+
+    // Existing opt-in startup sink. Fixed enum and ordinal, no URI/profile/ID.
+    public static void WriteWebViewStage(WebViewLifetimeStage stage)
+    {
+        try
+        {
+            var path = Environment.GetEnvironmentVariable("SUPRACHAT_STARTUP_LOG");
+            if (string.IsNullOrWhiteSpace(path) || !Enum.IsDefined(stage)) return;
+            lock (WebViewGate)
+            {
+                if (_webViewSequence >= WebViewStageLimit) return;
+                var sequence = _webViewSequence + 1;
+                File.AppendAllText(path, FormattableString.Invariant(
+                    $"{DateTimeOffset.UtcNow:O} webview-stage seq={sequence} stage={stage}{Environment.NewLine}"));
+                _webViewSequence = sequence;
+            }
+        }
+        catch { /* Diagnostics cannot become an application dependency. */ }
+    }
+
     private const int ChatWebViewMarkerLimit = 64;
     private static readonly object ChatWebViewMarkerGate = new();
     private static int _chatWebViewSequence;

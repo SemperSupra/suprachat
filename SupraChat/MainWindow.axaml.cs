@@ -52,6 +52,19 @@ public partial class MainWindow : Window
         _responses = new ResponsesClient(_trace.Binding, _trace.Controls);
         _core = new SupraChatCore(responses: _responses);
         InitializeComponent();
+        // Observation only. Hooks installed after XAML loading; absence of an
+        // earlier event is not evidence that the event did not occur.
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.HookInstalled);
+        ChatView.AdapterCreated += (_, _) => StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.AdapterCreated);
+        ChatView.AttachedToVisualTree += (_, _) => StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.VisualAttached);
+        ChatView.DetachedFromVisualTree += (_, _) => StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.VisualDetached);
+        RootTabs.SelectionChanged += (_, e) =>
+        {
+            if (ReferenceEquals(e.Source, RootTabs))
+                StartupLifecycleObservation.WriteWebViewStage(RootTabs.SelectedIndex == 0
+                    ? WebViewLifetimeStage.ChatTabSelected : WebViewLifetimeStage.OtherTabSelected);
+        };
+        Closed += (_, _) => StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.WindowClosed);
         SessionsWorkbench.TerminalTrace = _trace.Binding;
         SessionsWorkbench.ReadPairedWebUi = () => (
             OperatingSystem.IsWindows() && ChatView.TryGetPlatformHandle() is IWindowsWebView2PlatformHandle
@@ -547,13 +560,30 @@ public partial class MainWindow : Window
         }
     }
 
-    private void Back_Click(object? sender, RoutedEventArgs e) => ChatView.GoBack();
-    private void Forward_Click(object? sender, RoutedEventArgs e) => ChatView.GoForward();
-    private void Reload_Click(object? sender, RoutedEventArgs e) => ChatView.Refresh();
-    private void Home_Click(object? sender, RoutedEventArgs e) => ChatView.Navigate(new Uri("https://chatgpt.com/"));
+    private void Back_Click(object? sender, RoutedEventArgs e)
+    {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.BackRequested);
+        ChatView.GoBack();
+    }
+    private void Forward_Click(object? sender, RoutedEventArgs e)
+    {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.ForwardRequested);
+        ChatView.GoForward();
+    }
+    private void Reload_Click(object? sender, RoutedEventArgs e)
+    {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.ReloadRequested);
+        ChatView.Refresh();
+    }
+    private void Home_Click(object? sender, RoutedEventArgs e)
+    {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.HomeRequested);
+        ChatView.Navigate(new Uri("https://chatgpt.com/"));
+    }
 
     private void ChatView_EnvironmentRequested(object? sender, WebViewEnvironmentRequestedEventArgs e)
     {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.EnvironmentRequested);
         StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.EnvironmentRequested, _chatWebViewMountEpoch);
         var webRoot = Path.Combine(AppState.DirectoryPath, "webview");
         Directory.CreateDirectory(webRoot);
@@ -577,14 +607,17 @@ public partial class MainWindow : Window
             gtk.BaseDataDirectory = Path.Combine(webRoot, "linux", "data");
             gtk.BaseCacheDirectory = Path.Combine(webRoot, "linux", "cache");
         }
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.EnvironmentReturned);
         StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.EnvironmentConfigured, _chatWebViewMountEpoch);
     }
 
     private void ChatView_NavigationCompleted(object? sender, WebViewNavigationCompletedEventArgs e)
     {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.NavigationCompletedEntered);
         StartupLifecycleObservation.WriteChatWebViewStage(
             e.IsSuccess ? ChatWebViewStage.NavigationSucceeded : ChatWebViewStage.NavigationFailed, _chatWebViewMountEpoch);
         UpdatePlanIndicatorFromUri(ChatView.Source);
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.NavigationCompletedReturned);
     }
 
     private bool _isExplicitWorkPlanSelected;
