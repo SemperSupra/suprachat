@@ -14,15 +14,17 @@ internal static class Program
     internal static string ReceiptPath = "";
     internal static int Result = 1;
     internal static bool StdioControl;
+    internal static string? ProtocolReceiptPath;
 
     [STAThread]
     public static int Main(string[] args)
     {
         if (!OperatingSystem.IsWindows()) return 64;
-        StdioControl = args is ["--stdio-control"];
+        StdioControl = args is ["--stdio-control"] or ["--stdio-control", "--protocol-receipt", _];
         if (StdioControl)
         {
             if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 64;
+            if (args.Length == 3) ProtocolReceiptPath = args[2];
         }
         else
         {
@@ -97,7 +99,7 @@ internal sealed class ProbeApp : Application
             {
                 if (Program.StdioControl)
                 {
-                    Program.Result = await ProgrammaticPairedControl.RunAsync(views[0], created[0].Task);
+                    Program.Result = await ProgrammaticPairedControl.RunAsync(views[0], created[0].Task, Program.ProtocolReceiptPath);
                     desktop.Shutdown(Program.Result);
                 }
                 else await RunAsync(desktop, views, created);

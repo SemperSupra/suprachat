@@ -12,7 +12,9 @@ namespace SupraChat.WebViewProbe;
 internal sealed class FixtureServer : IAsyncDisposable
 {
     public const string Sentinel = "synthetic-private-sentinel-51";
+    private const string PairedRequestBody = "paired-action/v1";
     private readonly WebApplication _app;
+    private readonly PairedProtocolCapture? _pairedProtocol;
     private readonly ConcurrentDictionary<string, int> _requests = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _firstChunkAcks = new();
     private readonly Guid _pairedAttempt = Guid.NewGuid();
@@ -21,8 +23,9 @@ internal sealed class FixtureServer : IAsyncDisposable
     public string Nonce { get; } = Guid.NewGuid().ToString("N");
     public Uri? ForeignRedirectTarget { get; set; }
 
-    public FixtureServer()
+    public FixtureServer(PairedProtocolCapture? pairedProtocol = null)
     {
+        _pairedProtocol = pairedProtocol;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
@@ -77,15 +80,7 @@ internal sealed class FixtureServer : IAsyncDisposable
                         """);
                     break;
                 case "paired-action" when parts[1] == "a" && parts[2] == "observed":
-                    if (!HttpMethods.IsPost(context.Request.Method))
-                        context.Response.StatusCode = 405;
-                    else if (Interlocked.CompareExchange(ref _pairedActionAccepted, 1, 0) != 0)
-                        context.Response.StatusCode = 409;
-                    else
-                    {
-                        context.Response.ContentType = "text/plain";
-                        await WriteAsync(context, _pairedAttempt.ToString("N"));
-                    }
+                    await ServePairedActionAsync(context);
                     break;
                 case "redirect-page":
                     context.Response.ContentType = "text/html";
@@ -148,6 +143,38 @@ internal sealed class FixtureServer : IAsyncDisposable
         catch (Exception) { /* Fixture disconnect/cancellation has no raw error output. */ }
     }
 
+    private async Task ServePairedActionAsync(HttpContext context)
+    {
+        if (!HttpMethods.IsPost(context.Request.Method))
+        {
+            context.Response.StatusCode = 405;
+            return;
+        }
+        var buffer = new byte[PairedRequestBody.Length];
+        if (context.Request.ContentLength != buffer.Length)
+        {
+            context.Response.StatusCode = 400;
+            return;
+        }
+        await context.Request.Body.ReadExactlyAsync(buffer, context.RequestAborted);
+        var body = Encoding.UTF8.GetString(buffer);
+        if (!string.Equals(body, PairedRequestBody, StringComparison.Ordinal))
+        {
+            context.Response.StatusCode = 400;
+            return;
+        }
+        // The recorded route intentionally omits the private fixture nonce.
+        var transaction = Guid.NewGuid();
+        _pairedProtocol?.Record("webui", "http.request", new { transaction, method = "POST", route = "paired-action", body });
+        var accepted = Interlocked.CompareExchange(ref _pairedActionAccepted, 1, 0) == 0;
+        context.Response.StatusCode = accepted ? 200 : 409;
+        var reply = accepted ? _pairedAttempt.ToString("N") : string.Empty;
+        _pairedProtocol?.Record("webui", "http.response.issued", new { transaction, status = context.Response.StatusCode, body = reply });
+        if (!accepted) return;
+        context.Response.ContentType = "text/plain";
+        await WriteAsync(context, reply);
+    }
+
     private Task WriteAsync(HttpContext context, string text) =>
         context.Response.Body.WriteAsync(Encoding.UTF8.GetBytes(text), context.RequestAborted).AsTask();
 
@@ -158,7 +185,7 @@ internal sealed class FixtureServer : IAsyncDisposable
         <script>
         document.querySelector('#paired-action').addEventListener('click', async () => {
           try {
-            const response = await fetch('paired-action', {method:'POST'});
+            const response = await fetch('paired-action', {method:'POST', body:'paired-action/v1'});
             const result = await response.text();
             document.querySelector('#paired-result').textContent = response.ok ? result : '';
             document.title = response.ok ? 'paired-accepted' : 'paired-refused';
