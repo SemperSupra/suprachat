@@ -268,7 +268,8 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
             PairedAttemptEvidence.Assess(receipt, _binding,
                 new PairedAttemptReference(_binding, _binding, _browserResponse.HostRunId, _browserResponse.EventId,
                     events[0].StreamId!)) == PairedAttemptResult.FixtureSequenceObserved;
-        var localExitAfterStop = status.Phase == SessionTerminalHost.TerminalPhase.LocalExitAfterStop &&
+        var localExitAfterStop = status.Phase is (SessionTerminalHost.TerminalPhase.LocalExitAfterStop or
+            SessionTerminalHost.TerminalPhase.ScopeStopped) &&
             status.Observation is { ProcessExitObserved: true, StdoutEofObserved: true, StderrEofObserved: true } &&
             !receipt.CaptureGap && receipt.TotalEvictedEvents == 0 && TracePageStructure.IsConsistent(receipt) &&
             _browserResponse is not null && events.Length == 4 &&
@@ -284,7 +285,7 @@ internal sealed class ProgrammaticPairedControl(CoreWebView2 core, FixtureServer
         RecordTerminalProtocol(events, status, observed, verified || localExitAfterStop);
         return new { state = status.Phase.ToString(), exit_code = status.ExitCode, effect_observed = observed,
             sequence_verified = verified, local_exit_after_stop_observed = localExitAfterStop,
-            stop_verified = false, can_stop = status.CanStop };
+            stop_verified = localExitAfterStop && status.Observation?.ScopeEmptyObserved == true, can_stop = status.CanStop };
     }
 
     private static string WitnessLine(Guid attempt) => $"PAIRED_WITNESS:{attempt:N}";

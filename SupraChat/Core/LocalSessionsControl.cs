@@ -13,7 +13,11 @@ public sealed record LocalSessionsState(string Session, string Pane, bool WebUiR
     bool TerminalVisible, string TerminalPhase, int? TerminalExitCode, bool TextAccess = false,
     string? TerminalCommandId = null, LocalTerminalObservation? TerminalObservation = null);
 
-public sealed record LocalTerminalObservation(bool ProcessExitObserved, bool StdoutEofObserved, bool StderrEofObserved);
+public sealed record LocalTerminalObservation(bool ProcessExitObserved, bool StdoutEofObserved, bool StderrEofObserved)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ScopeEmptyObserved { get; init; }
+}
 
 public sealed record LocalPaneText(string Text, bool Truncated);
 
