@@ -801,4 +801,5 @@ await SupraChat.ContractTests.ManagedUserscriptLifecycleTests.RunAsync();
 await SupraChat.ContractTests.CodexEgressFlowOracleTests.RunAsync();
 await SupraChat.ContractTests.FirstPartyHilAndParityDriftTests.RunAsync();
 await SupraChat.ContractTests.CockpitBridgeAndEntitlementTests.RunAsync();
+if (OperatingSystem.IsWindows()) await WindowsOwnedProcessScopeChecks.RunAsync();
 Console.WriteLine("SupraChat contract checks PASS");

@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'SupraChat.Automation/W9DurableSessionStore.cs'
+      - 'SupraChat.Automation/W12ScopedGrantAuthority.cs'
+      - 'SupraChat/Core/SharedSessionSyntheticOwnerControl.cs'
       - 'SupraChat.W9RecoveryRoundtripTests/**'
       - 'SupraChat.ProviderContracts/**'
       - 'tools/r88/web-provider-binding/SyntheticWorkspaceRouting.cs'

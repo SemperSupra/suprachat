@@ -30,7 +30,9 @@ public sealed class SessionTerminalHost : IDisposable
     internal event Action? StatusChanged;
 
     internal enum TerminalPhase { Ready, Running, StopRequested, StopUnverified, Stopped, Exited, Failed }
-    internal sealed record TerminalStatus(TerminalPhase Phase, int? ExitCode = null, bool CanStop = false);
+    internal sealed record TerminalStatus(TerminalPhase Phase, int? ExitCode = null, bool CanStop = false,
+        LocalTerminalObservation? Observation = null);
+    private enum CompletionSignal { ProcessExit, StdoutEof, StderrEof }
 
     private sealed class CommandRun(Process process, OwnedTransportTrace? trace)
     {
@@ -42,6 +44,7 @@ public sealed class SessionTerminalHost : IDisposable
         internal bool ExitAndOutputObserved { get; set; }
         internal bool ObservationFailed { get; set; }
         internal bool CleanupScheduled { get; set; }
+        internal LocalTerminalObservation Observation { get; set; } = new(false, false, false);
         internal bool CanStop => !ExitAndOutputObserved && !CleanupScheduled && (StopAttempt is null || StopFailed);
 
         internal void Observe(TraceEventKind kind, TraceOutcome outcome) =>
@@ -51,8 +54,13 @@ public sealed class SessionTerminalHost : IDisposable
 
     internal TerminalStatus Status
     {
-        get { lock (_lock) return _status with { CanStop = _activeRun?.CanStop == true }; }
+        get { lock (_lock) return SnapshotStatus(); }
     }
+
+    // Called with the host lock held so observations and command output share a snapshot.
+    private TerminalStatus SnapshotStatus() => _activeRun is { } run
+        ? _status with { CanStop = run.CanStop, Observation = run.Observation }
+        : _status;
 
     // The slot stays busy through exit observation and output drainage.
     public bool IsRunning
@@ -95,17 +103,17 @@ public sealed class SessionTerminalHost : IDisposable
         {
             var start = Math.Max(cursor, _outputStartCursor);
             var end = _outputStartCursor + _lastCommandOutput.Length;
-            if (cursor < 0 || start > end) return (_status, null);
+            if (cursor < 0 || start > end) return (SnapshotStatus(), null);
             var index = (int)(start - _outputStartCursor);
             if (index > 0 && index < _lastCommandOutput.Length &&
                 char.IsHighSurrogate(_lastCommandOutput[index - 1]) && char.IsLowSurrogate(_lastCommandOutput[index]))
-                return (_status, null);
+                return (SnapshotStatus(), null);
             var count = Math.Min(LocalSessionsControl.OutputLimit, _lastCommandOutput.Length - index);
             if (index + count < _lastCommandOutput.Length && count > 0 &&
                 char.IsHighSurrogate(_lastCommandOutput[index + count - 1]))
                 count--;
             var next = start + count;
-            return (_status, new(start, next, cursor < start, next < end, _lastCommandOutput.ToString(index, count)));
+            return (SnapshotStatus(), new(start, next, cursor < start, next < end, _lastCommandOutput.ToString(index, count)));
         }
     }
 
@@ -156,8 +164,9 @@ public sealed class SessionTerminalHost : IDisposable
             };
 
             run = new(new Process { StartInfo = psi }, trace);
-            run.Process.OutputDataReceived += (_, e) => RecordOutput(e.Data, string.Empty);
-            run.Process.ErrorDataReceived += (_, e) => RecordOutput(e.Data, "[stderr] ");
+            run.Process.Exited += (_, _) => MarkCompletion(run, CompletionSignal.ProcessExit);
+            run.Process.OutputDataReceived += (_, e) => RecordOutput(run, e.Data, CompletionSignal.StdoutEof);
+            run.Process.ErrorDataReceived += (_, e) => RecordOutput(run, e.Data, CompletionSignal.StderrEof);
             try
             {
                 if (!externalCt.IsCancellationRequested)
@@ -190,6 +199,8 @@ public sealed class SessionTerminalHost : IDisposable
         int exitCode;
         try
         {
+            run.Process.EnableRaisingEvents = true;
+            if (run.Process.HasExited) MarkCompletion(run, CompletionSignal.ProcessExit);
             run.Process.BeginOutputReadLine();
             run.Process.BeginErrorReadLine();
             // This runner has no interactive input channel. Inheriting stdin can
@@ -216,12 +227,36 @@ public sealed class SessionTerminalHost : IDisposable
         return await FinishAsync(run, exitCode).ConfigureAwait(false);
     }
 
-    private void RecordOutput(string? data, string prefix)
+    private void MarkCompletion(CommandRun run, CompletionSignal signal)
     {
-        if (data is null) return;
-        var line = prefix + data;
         lock (_lock)
         {
+            if (_activeRun != run) return;
+            var before = run.Observation;
+            var after = signal switch
+            {
+                CompletionSignal.ProcessExit => before with { ProcessExitObserved = true },
+                CompletionSignal.StdoutEof => before with { StdoutEofObserved = true },
+                CompletionSignal.StderrEof => before with { StderrEofObserved = true },
+                _ => throw new ArgumentOutOfRangeException(nameof(signal))
+            };
+            if (after == before) return;
+            run.Observation = after;
+        }
+        StatusChanged?.Invoke();
+    }
+
+    private void RecordOutput(CommandRun run, string? data, CompletionSignal endOfStream)
+    {
+        if (data is null)
+        {
+            MarkCompletion(run, endOfStream);
+            return;
+        }
+        var line = endOfStream == CompletionSignal.StderrEof ? "[stderr] " + data : data;
+        lock (_lock)
+        {
+            if (_activeRun != run) return;
             AppendToBuffer(line + Environment.NewLine);
             _lastCommandOutput.AppendLine(line);
         }
@@ -234,13 +269,15 @@ public sealed class SessionTerminalHost : IDisposable
         lock (_lock)
         {
             run.ExitAndOutputObserved = true;
+            run.Observation = run.Observation with { ProcessExitObserved = true };
             pendingStop = run.StopAttempt;
         }
         if (pendingStop is not null) await pendingStop.ConfigureAwait(false);
 
         lock (_lock)
         {
-            _status = new(pendingStop is null ? TerminalPhase.Exited : TerminalPhase.Stopped, exitCode);
+            _status = new(pendingStop is null ? TerminalPhase.Exited : TerminalPhase.Stopped, exitCode,
+                Observation: run.Observation);
             run.Observe(TraceEventKind.Completed, TraceOutcome.Observed);
             _activeRun = null;
         }

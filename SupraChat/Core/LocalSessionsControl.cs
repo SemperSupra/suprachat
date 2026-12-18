@@ -11,7 +11,9 @@ public sealed record LocalSessionsRequest(string Operation, string? Session = nu
 
 public sealed record LocalSessionsState(string Session, string Pane, bool WebUiReady, bool WebUiVisible,
     bool TerminalVisible, string TerminalPhase, int? TerminalExitCode, bool TextAccess = false,
-    string? TerminalCommandId = null);
+    string? TerminalCommandId = null, LocalTerminalObservation? TerminalObservation = null);
+
+public sealed record LocalTerminalObservation(bool ProcessExitObserved, bool StdoutEofObserved, bool StderrEofObserved);
 
 public sealed record LocalPaneText(string Text, bool Truncated);
 

@@ -6,4 +6,7 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../SupraChat/Core/WindowsOwnedProcessScope.cs" Link="WindowsOwnedProcessScope.cs" />
+  </ItemGroup>
 </Project>

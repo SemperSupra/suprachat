@@ -313,7 +313,8 @@ try {
     $receipt.phase = 'terminal-observation'
     $textRead = @('sessions-local-terminal-read','--endpoint',$endpoint,'--session',$session)
     $before = Invoke-Cli $textRead
-    if (!$before.terminal.draft.can_stage -or $before.state.terminal_phase -ne 'Ready' -or $before.terminal.last_output) {
+    if (!$before.terminal.draft.can_stage -or $before.state.terminal_phase -ne 'Ready' -or
+        $before.state.terminal_observation -or $before.terminal.last_output) {
         throw 'TERMINAL_DRAFT_PRECONDITION_FAILED'
     }
     $command = 'Write-Output LOCAL_CONTROL_FIXTURE'
@@ -346,7 +347,9 @@ try {
         throw 'REMOTE_TERMINAL_EXIT_UNVERIFIED'
     }
     $output = Invoke-Cli $textRead
+    $observation = $output.state.terminal_observation
     if ($output.state.terminal_command_id -ne $status.state.terminal_command_id -or
+        !$observation.process_exit_observed -or !$observation.stdout_eof_observed -or !$observation.stderr_eof_observed -or
         $output.terminal.last_output.text.Trim() -ne 'LOCAL_CONTROL_FIXTURE') {
         throw 'TERMINAL_OUTPUT_MISMATCH'
     }
@@ -374,9 +377,11 @@ try {
         endpoint=$endpoint; session=$session; command_id=$commandId; cursor=$next
     }}
     $chunk = $secondPage.result.terminal_output
+    $pageObservation = $secondPage.result.state.terminal_observation
     if ($firstPage.state.terminal_phase -ne 'Exited' -or $firstPage.terminal_output.from_cursor -ne 0 -or
         !$firstPage.terminal_output.more -or $firstPage.terminal_output.gap -or $next -ne 8192 -or
         $secondPage.result.state.terminal_command_id -ne $commandId -or $chunk.from_cursor -ne $next -or
+        !$pageObservation.process_exit_observed -or !$pageObservation.stdout_eof_observed -or !$pageObservation.stderr_eof_observed -or
         $chunk.more -or $chunk.gap -or
         ($firstPage.terminal_output.text + $chunk.text) -cne (('A' * 9000) + [Environment]::NewLine)) {
         throw 'COMMAND_OUTPUT_PAGING_MISMATCH'
@@ -389,6 +394,7 @@ try {
         throw 'CLEARED_OUTPUT_GAP_NOT_REPORTED'
     }
     $receipt.checks += 'cli_rpc_command_output_pages','old_command_and_future_cursor_refused','clear_reports_cursor_gap'
+    $receipt.checks += 'cli_rpc_shell_exit_separate_from_stdout_and_stderr'
 
     $receipt.phase = 'revocation'
     Invoke-DesktopControl 'Sessions.LocalControl'
