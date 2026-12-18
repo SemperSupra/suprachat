@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'SupraChat.WebViewProbe/**'
+      - 'SupraChat/Core/WindowsWebUiDocument.cs'
       - 'SupraChat/Core/WindowsWebViewTraceAdapter.cs'
       - 'SupraChat/Core/LocalTraceController.cs'
       - 'SupraChat/Core/TrafficTrace.cs'
