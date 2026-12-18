@@ -3,9 +3,13 @@ on:
   pull_request:
     paths:
       - 'SupraChat.WebViewProbe/**'
+      - 'SupraChat/Core/WindowsWebUiDocument.cs'
       - 'SupraChat/Core/WindowsWebViewTraceAdapter.cs'
       - 'SupraChat/Core/LocalTraceController.cs'
       - 'SupraChat/Core/TrafficTrace.cs'
+      - 'SupraChat/Core/SessionTerminalHost.cs'
+      - 'SupraChat/Core/WindowsWebUiDraft.cs'
+      - 'SupraChat/Core/LocalSessionsControl.cs'
       - 'SupraChat/Core/MetadataCaptureConsent.cs'
       - 'SupraChat/Core/NativeMetadata*.cs'
       - 'SupraChat/Core/NativeCaptureDiagnostics.cs'
@@ -17,6 +21,9 @@ on:
       - 'SupraChat/ReviewOperationFence.cs'
       - 'SupraChat/MainWindow.axaml*'
       - 'tools/local/Test-SupraChatWebViewProbe.ps1'
+      - 'tools/local/Test-SupraChatProgrammaticPairedControl.ps1'
+      - 'tools/local/Watch-SupraChatWebUiDrift.ps1'
+      - 'tools/local/Test-SupraChatWebUiDriftCoverage.ps1'
       - '.github/workflows/qualify-webview-probe.yml'
   workflow_dispatch:
 permissions:
@@ -30,16 +37,40 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
+      - name: Verify live watcher coverage against controlled responses
+        shell: pwsh
+        run: ./tools/local/Test-SupraChatWebUiDriftCoverage.ps1
       - name: Build isolated probe
         run: dotnet build SupraChat.WebViewProbe/SupraChat.WebViewProbe.csproj -c Release
       - name: Qualify two disposable native browsers against synthetic loopback fixtures
         shell: pwsh
         run: |
           ./tools/local/Test-SupraChatWebViewProbe.ps1 -ReceiptPath "$env:RUNNER_TEMP/webview-probe-receipt.json"
+      - name: Drive the paired WebUI and terminal from a separate process
+        shell: pwsh
+        run: |
+          ./tools/local/Test-SupraChatProgrammaticPairedControl.ps1 -ReceiptPath "$env:RUNNER_TEMP/programmatic-paired-control.json" -ProtocolCaptureDirectory "$env:RUNNER_TEMP/paired-plaintext"
+      - name: Package the synthetic drift for an independent reviewer
+        shell: pwsh
+        run: |
+          $path = ./tools/local/Watch-SupraChatWebUiDrift.ps1 -ProbeReceipt "$env:RUNNER_TEMP/webview-probe-receipt.json" -OutputDirectory "$env:RUNNER_TEMP/webui-drift"
+          $incident = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+          if ($incident.schema -ne 'suprachat-webui-drift-incident/v1' -or
+              $incident.source -ne 'synthetic-probe' -or
+              $incident.diagnostic.composer -ne 'missing' -or
+              $incident.diagnostic.other_editable_textboxes -ne 1 -or
+              (($incident.diagnostic.PSObject.Properties.Name | Sort-Object) -join ',') -ne
+                  'adapter,compact_candidates,composer,desktop_candidates,layout,modal_open,other_editable_textboxes') {
+            throw 'Unexpected synthetic drift incident.'
+          }
       - name: Preserve sanitized receipt only
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: synthetic-webview-probe-receipt
-          path: ${{ runner.temp }}/webview-probe-receipt.json
+          path: |
+            ${{ runner.temp }}/webview-probe-receipt.json
+            ${{ runner.temp }}/programmatic-paired-control.json
+            ${{ runner.temp }}/paired-plaintext/*.json
+            ${{ runner.temp }}/webui-drift/*.incident.json
           if-no-files-found: ignore

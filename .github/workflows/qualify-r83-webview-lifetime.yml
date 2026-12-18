@@ -1,0 +1,37 @@
+name: R83 controlled native WebView lifetime differential
+on:
+  pull_request:
+    paths:
+      - 'SupraChat.WebViewLifetimeProbe/**'
+      - 'tools/r83/webview-lifetime/**'
+      - '.github/workflows/qualify-r83-webview-lifetime.yml'
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build exact-version standalone native fixture
+        shell: pwsh
+        run: dotnet build SupraChat.WebViewLifetimeProbe/SupraChat.WebViewLifetimeProbe.csproj -c Release -o "$env:RUNNER_TEMP/r83-probe-bin"
+      - name: Execute matched stable and cancelled navigation arms with and without UIA
+        shell: pwsh
+        run: |
+          & ./tools/r83/webview-lifetime/Compare-Lifetime.ps1 -Executable "$env:RUNNER_TEMP/r83-probe-bin/SupraChat.WebViewLifetimeProbe.exe" -Output "$PWD/r83-webview-evidence"
+      - name: Retain only fixed diagnostic receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: r83-webview-lifetime-differential
+          path: |
+            r83-webview-evidence/summary.json
+            r83-webview-evidence/*/producer.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -5,6 +5,24 @@ using Avalonia.Automation.Provider;
 using SupraChat;
 using SupraChat.Core;
 
+if (args is ["--synthetic-terminal-detached-child"])
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+    WindowsOwnedProcessScopeChecks.LaunchDetachedFixtureChild();
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--synthetic-mission-process-fixture")
+{
+    MissionEffectFenceChecks.RunProcessFixture();
+    return;
+}
+if (args.Length == 1 && args[0] == "--synthetic-mission-validator-fixture")
+{
+    MissionEffectFenceChecks.RunValidatorFixture();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--synthetic-jsonrpc-control-fixture")
 {
     await GovernedControlChecks.RunRpcFixtureAsync();
@@ -57,9 +75,38 @@ Require(StartupLifecycleObservation.DescribeOuterExceptionKind(
         new NotSupportedException("PRIVATE-UNKNOWN")) == "fatal-exception-kind=OTHER_OR_UNRECOGNIZED",
     "unallowlisted type incorrectly attributed");
 
+var webViewLog = Path.Combine(Path.GetTempPath(), $"suprachat-webview-contract-{Guid.NewGuid():N}.log");
+const string startupLogVariable = "SUPRACHAT_STARTUP_LOG";
+var originalStartupLog = Environment.GetEnvironmentVariable(startupLogVariable);
+try
+{
+    Environment.SetEnvironmentVariable(startupLogVariable, webViewLog);
+    StartupLifecycleObservation.WriteChatWebViewStage((ChatWebViewStage)int.MaxValue, 1);
+    StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, 65);
+    Require(!File.Exists(webViewLog), "Invalid WebView marker opened the diagnostic sink");
+    StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.EnvironmentRequested, 0);
+    Parallel.For(0, 80, _ => StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, 1));
+    var markers = File.ReadAllLines(webViewLog);
+    Require(markers.Length == 64, "WebView marker limit changed");
+    Require(markers[0].EndsWith(" chat-webview-stage=EnvironmentRequested mount-epoch=0 seq=1", StringComparison.Ordinal),
+        "WebView pre-attach observation was lost");
+    for (var i = 1; i < markers.Length; i++)
+        Require(markers[i].EndsWith($" chat-webview-stage=Attached mount-epoch=1 seq={i + 1}", StringComparison.Ordinal),
+            "WebView observations are not contiguous in append order");
+}
+finally
+{
+    Environment.SetEnvironmentVariable(startupLogVariable, originalStartupLog);
+    File.Delete(webViewLog);
+}
 Console.WriteLine("Startup lifecycle diagnostic producer checks PASS (bounded categorical evidence only)");
 
 BrokerContractTests.Run();
+MissionUnderstandingChecks.Run();
+MissionEffectFenceChecks.Run();
+await MissionEffectFenceChecks.RunProcessChecksAsync();
+RuntimeCapacityProjectionChecks.Run();
+ConvergenceCrossProjectionChecks.Run();
 SupraChat.ContractTests.SharedSessionAdversarialChecks.Run();
 
 var attempt = SiwcProtocol.CreateAuthorization(
@@ -737,6 +784,13 @@ var appXamlPath = Path.Combine("SupraChat", "App.axaml");
 Require(File.ReadAllText(appXamlPath).Contains("RequestedThemeVariant=\"Default\"", StringComparison.Ordinal),
     "application must follow the platform theme/high-contrast preference");
 
+ConversationLifecycleChecks.Run();
+InteractionCorrelationChecks.Run();
+ConversationInteractionJoinChecks.Run();
+TurnScopedTraceCorrelationChecks.Run();
+PairedAttemptEvidenceChecks.Run();
+UsageCorrelationChecks.Run();
+BlackBoxBehaviorChecks.Run();
 await TrafficTraceChecks.RunAsync();
 await OwnedTransportTraceChecks.RunAsync();
 await GovernedControlChecks.RunAsync();
@@ -754,4 +808,6 @@ await SupraChat.ContractTests.ManagedUserscriptLifecycleTests.RunAsync();
 await SupraChat.ContractTests.CodexEgressFlowOracleTests.RunAsync();
 await SupraChat.ContractTests.FirstPartyHilAndParityDriftTests.RunAsync();
 await SupraChat.ContractTests.CockpitBridgeAndEntitlementTests.RunAsync();
+await LocalInteractionLogChecks.RunAsync();
+if (OperatingSystem.IsWindows()) await WindowsOwnedProcessScopeChecks.RunAsync();
 Console.WriteLine("SupraChat contract checks PASS");

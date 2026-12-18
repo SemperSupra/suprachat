@@ -1,0 +1,83 @@
+using System.Runtime.InteropServices;
+using IWebViewAdapter = ProbeAdapter;
+
+const int OtherFailure = unchecked((int)0x80004005);
+
+var cases = new[]
+{
+    new Scenario("stale-abort", true, HResults.Abort, "fault", "discarded-fault"),
+    new Scenario("current-abort", false, HResults.Abort, "fault", "fault"),
+    new Scenario("stale-unexpected", true, OtherFailure, "fault", "fault"),
+    new Scenario("current-unexpected", false, OtherFailure, "fault", "fault"),
+    new Scenario("stale-success", true, null, "disposed", "disposed"),
+    new Scenario("current-success", false, null, "published", "published")
+};
+
+foreach (var scenario in cases)
+{
+    var baseline = await Observe(scenario, candidate: false);
+    var candidate = await Observe(scenario, candidate: true);
+    Console.WriteLine($"{scenario.Name} baseline={baseline} candidate={candidate}");
+    if (baseline != scenario.ExpectedBaseline || candidate != scenario.ExpectedCandidate)
+        return 1;
+}
+Console.WriteLine("R125_PINNED_CONTINUATION_PASS cases=6");
+return 0;
+
+static async Task<string> Observe(Scenario scenario, bool candidate)
+{
+
+    var completion = new object();
+    object _webViewReadyCompletion = completion;
+    var request = new TaskCompletionSource<ProbeAdapter>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var result = new ProbeAdapter();
+    ProbeAdapter? published = null;
+    var wrapper = new AdapterWrapper(request.Task);
+    var continuation = candidate ? CompleteCandidate(wrapper) : CompleteBaseline(wrapper);
+    if (continuation.IsCompleted)
+        throw new InvalidOperationException("Request was expected to be pending.");
+    if (scenario.InvalidatesGeneration)
+        _webViewReadyCompletion = new object();
+
+    var failure = scenario.HResult is { } code ? new COMException("synthetic", code) : null;
+    if (failure is null)
+        request.SetResult(result);
+    else
+        request.SetException(failure);
+
+    try
+    {
+        await continuation;
+    }
+    catch (COMException exception) when (ReferenceEquals(exception, failure) && result.DisposeCount == 0 && published is null)
+    {
+        return "fault";
+    }
+
+    if (failure is not null && published is null && result.DisposeCount == 0)
+        return "discarded-fault";
+    if (ReferenceEquals(published, result) && result.DisposeCount == 0)
+        return "published";
+    if (published is null && result.DisposeCount == 1)
+        return "disposed";
+    return "invalid-side-effects";
+
+    void WebViewAdapterOnInitialized(IWebViewAdapter adapter) => published = adapter;
+
+    /* BASELINE */
+
+    /* CANDIDATE */
+}
+
+sealed record Scenario(string Name, bool InvalidatesGeneration, int? HResult, string ExpectedBaseline, string ExpectedCandidate);
+sealed class ProbeAdapter : IDisposable
+{
+    public int DisposeCount { get; private set; }
+    public void Dispose() => DisposeCount++;
+}
+
+static class HResults
+{
+    public const int Abort = unchecked((int)0x80004004);
+}
+sealed record AdapterWrapper(Task<IWebViewAdapter> AdapterInitializeTask);

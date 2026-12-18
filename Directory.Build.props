@@ -11,4 +11,8 @@
     <PackageProjectUrl>https://github.com/SemperSupra/suprachat</PackageProjectUrl>
     <RepositoryUrl>https://github.com/SemperSupra/suprachat</RepositoryUrl>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SelfContained)' == 'true' and '$(RuntimeFrameworkVersion)' == ''">
+    <!-- Self-contained packages carry their own runtime. Keep the patched runtime explicit. -->
+    <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
+  </PropertyGroup>
 </Project>

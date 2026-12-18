@@ -31,11 +31,20 @@ try {
         return $root
     }
 
-    function Require-Element([string]$Id) {
+    function Require-Element {
+        param(
+            [string]$Id,
+            [ValidateSet('INITIAL_PASSPHRASE','INITIAL_FILL','INITIAL_STATE','PRE_FILL_EXPOSURE',
+                'WAIT_FILLED_STATE','FILL_POSTCONDITION','POST_FILL_EXPOSURE')]
+            [string]$Phase
+        )
         $deadline = [DateTime]::UtcNow.AddSeconds(8)
+        $rootObserved = $false
         do {
             $root = Get-Window
+            if ($process.HasExited) { throw "SYNTHETIC_UIA_LOOKUP_FAILED phase=$Phase reason=PROCESS_EXITED" }
             if ($root) {
+                $rootObserved = $true
                 $condition = [System.Windows.Automation.PropertyCondition]::new(
                     [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
                 $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
@@ -43,7 +52,8 @@ try {
             }
             Start-Sleep -Milliseconds 100
         } while ([DateTime]::UtcNow -lt $deadline)
-        throw 'SYNTHETIC_SEMANTIC_ELEMENT_MISSING'
+        $reason = if ($rootObserved) { 'SEMANTIC_ELEMENT_MISSING' } else { 'OWNER_WINDOW_UNOBSERVED' }
+        throw "SYNTHETIC_UIA_LOOKUP_FAILED phase=$Phase reason=$reason"
     }
 
     function Check-Not-Synthetic([string]$Candidate, [string]$FailureCode) {
@@ -53,8 +63,8 @@ try {
         }
     }
 
-    function Check-Exposure {
-        $secretControl = Require-Element 'Synthetic.Probe.Passphrase'
+    function Check-Exposure([string]$Phase) {
+        $secretControl = Require-Element 'Synthetic.Probe.Passphrase' $Phase
         $exposed = $null
         if ($secretControl.TryGetCurrentPattern(
             [System.Windows.Automation.ValuePattern]::Pattern, [ref]$exposed)) {
@@ -113,24 +123,24 @@ try {
         Write-Host ('Native UIA3 audit status: ' + $safeOutput[0])
     }
 
-    $passphrase = Require-Element 'Synthetic.Probe.Passphrase'
-    $fill = Require-Element 'Synthetic.Probe.Fill'
-    $state = Require-Element 'Synthetic.Probe.State'
+    $passphrase = Require-Element 'Synthetic.Probe.Passphrase' 'INITIAL_PASSPHRASE'
+    $fill = Require-Element 'Synthetic.Probe.Fill' 'INITIAL_FILL'
+    $state = Require-Element 'Synthetic.Probe.State' 'INITIAL_STATE'
     if ($state.Current.Name -cne 'EMPTY') { throw 'SYNTHETIC_INITIAL_STATE_REFUSED' }
-    Check-Exposure
+    Check-Exposure 'PRE_FILL_EXPOSURE'
 
     $fill.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     $deadline = [DateTime]::UtcNow.AddSeconds(8)
     do {
-        $state = Require-Element 'Synthetic.Probe.State'
+        $state = Require-Element 'Synthetic.Probe.State' 'WAIT_FILLED_STATE'
         if ($state.Current.Name -ceq 'FILLED') { break }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($state.Current.Name -cne 'FILLED') { throw 'SYNTHETIC_FILL_NOT_OBSERVED' }
-    if ((Require-Element 'Synthetic.Probe.Fill').Current.IsEnabled) {
+    if ((Require-Element 'Synthetic.Probe.Fill' 'FILL_POSTCONDITION').Current.IsEnabled) {
         throw 'SYNTHETIC_FILL_POSTCONDITION_REFUSED'
     }
-    Check-Exposure
+    Check-Exposure 'POST_FILL_EXPOSURE'
     # The pre- and post-fill managed UIA checks passed. Record that evidence
     # independently before attempting the separate COM LegacyIAccessible gate;
     # overall PASS is still impossible unless the legacy gate also qualifies.

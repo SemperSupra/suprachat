@@ -1,6 +1,6 @@
 # R48 — Parallel execution way of working (human, automation, agent)
 
-**Status:** durable engineering policy proposal. Public product/source/qualification: `SemperSupra/suprachat`. Private DLE/assignment authority: `SemperSupra/suprachat-private#2` and `worksets/active-parallel-workset.json` pointing to the latest bounded manifest (until its private PR is integrated, follow the exact linked branch/issue receipt). Current bounded mission: `SemperSupra/suprachat#195`; predecessor #19/#38/#39 and architecture #7. Actor Dispatch provides authorized execution, not a duplicate source of truth or session state.
+**Status:** durable engineering policy proposal. Public product, source, and qualification live in `SemperSupra/suprachat`. Private [DLE #2](https://github.com/SemperSupra/suprachat-private/issues/2) records current authority, exact revisions, and any admitted manifest. The optional `worksets/active-parallel-workset.json` pointer identifies the manifest when available on its referenced revision. The concurrent-session mission remains `SemperSupra/suprachat#195`. Public #7, #19, #38, #39, and #51 preserve prior work. Agent Dispatch provides authorized execution.
 
 **Pointer continuity note (2026-11-29):** The private `worksets/active-parallel-workset.json` pointer may be absent from `main` while a proposal is still under review. Absence holds **only tasks dependent on that unverified manifest**, not independently authorized bounded READY tasks already present in the latest private issue #2. Reconcile exact authority and acceptance for each task. Do not fabricate a default pointer or globally pause safe independent work.
 
@@ -50,10 +50,11 @@ The PS5.1-compatible `tools/local/Enter-SupraChatCowork.ps1 -Mode Apply` fetches
 
 ### Verified private workset pointer
 
-From the public checkout, use the following only when the private source branch referenced by issue #2 is available in the trusted sibling checkout. The exact file may not yet be present on private `main`. Do not synthesize a pointer or load an obsolete historical manifest.
+Run the following from the reconciled public checkout when processing a manifest-dependent package. Set `$privateCheckout` to the clean worktree for the exact private revision referenced by issue #2. The pointer may reside on a proposal revision. Use the linked revision and preserve existing worktrees.
 
 ```powershell
-$pointerPath = '../suprachat-private/worksets/active-parallel-workset.json'
+$privateRoot = (Resolve-Path -LiteralPath $privateCheckout).Path
+$pointerPath = Join-Path $privateRoot 'worksets/active-parallel-workset.json'
 if (-not (Test-Path -LiteralPath $pointerPath -PathType Leaf)) {
     throw 'ACTIVE_WORKSET_POINTER_UNAVAILABLE_RECONCILE_PRIVATE_DLE'
 }
@@ -64,7 +65,6 @@ if ($pointer.schema -ne 'suprachat-active-parallel-workset/v1' -or
     $pointer.workset_path -notmatch '^worksets/parallel-batches-r[0-9]+[.]json$') {
     throw 'UNTRUSTED_DLE_WORKSET_POINTER'
 }
-$privateRoot = (Resolve-Path -LiteralPath '../suprachat-private').Path
 $workset = Join-Path $privateRoot $pointer.workset_path
 if (-not (Test-Path -LiteralPath $workset -PathType Leaf)) {
     throw 'ACTIVE_WORKSET_MISSING_RECONCILE_PRIVATE_DLE'

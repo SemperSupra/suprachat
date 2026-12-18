@@ -16,12 +16,19 @@ on:
 permissions:
   contents: read
 
+# Cancel only superseded revisions of this PR, not independent manual/main reps.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   metadata-summary-contract:
     name: Synthetic metadata summary contract
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Validate aggregate schema and fail-closed live-test guard without a desktop
         shell: pwsh
         run: |
@@ -42,17 +49,21 @@ jobs:
           if (!$refused) { throw 'LIVE_HIL_OPT_IN_GUARD_FAILED' }
 
   compatibility:
-    uses: SupraShellScripts/github-ops-lab/.github/workflows/powershell-compatibility.yml@main
+    # Pin both the reusable workflow and its validator source to the reviewed upstream merge.
+    uses: SupraShellScripts/github-ops-lab/.github/workflows/powershell-compatibility.yml@e47f2bbfcaacf91c9b79aebfeca9c635cbcabe05
     with:
       repository: SemperSupra/suprachat
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
       path: tools/local
+      validator_ref: e47f2bbfcaacf91c9b79aebfeca9c635cbcabe05
 
   selftest-winps51:
     name: SelfTest - Windows PowerShell 5.1
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Execute non-mutating self-test
         shell: powershell
         run: |
@@ -69,7 +80,9 @@ jobs:
     name: SelfTest - PowerShell 7 Windows
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Execute non-mutating self-test
         shell: pwsh
         run: |
@@ -84,7 +97,9 @@ jobs:
     name: SelfTest - PowerShell 7 Linux
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Execute non-mutating self-test
         shell: pwsh
         run: |
@@ -99,7 +114,9 @@ jobs:
     name: SelfTest - PowerShell 7 macOS
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Execute non-mutating self-test
         shell: pwsh
         run: |
@@ -114,7 +131,9 @@ jobs:
     name: Apply simulation - Windows PowerShell 5.1
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Exercise Apply with isolated command shims
         shell: powershell
         run: |
@@ -224,7 +243,9 @@ jobs:
     name: Apply simulation - PowerShell 7 Windows
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Exercise Apply with isolated command shims
         shell: pwsh
         run: |

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
@@ -18,11 +19,18 @@ namespace SupraChat;
 
 public partial class WorkbenchView : UserControl
 {
+    private enum PaneLayout { Ledger, SideBySide, Stacked, ChatOnly, TerminalOnly }
+
     private readonly IWorkbenchSessionAuthority _authority;
     private readonly LedgerLocalDrafts _drafts;
     private readonly SessionTerminalHost _terminalHost = new();
+    internal OwnedTransportTrace? TerminalTrace { get; set; }
+    private (GridLength Chat, GridLength Terminal) _pairedColumnWidths = (GridLength.Star, GridLength.Star);
+    private (GridLength Chat, GridLength Terminal) _pairedRowHeights = (GridLength.Star, GridLength.Star);
     private string? _w2ReviewId;
     private bool _refreshing;
+    private bool _recordFieldsWide;
+    private PaneLayout _paneLayout;
     private string? _selectedId;
     private int _refreshGeneration;
     private IReadOnlyList<CodeSnippet> _extractedSnippets = Array.Empty<CodeSnippet>();
@@ -47,11 +55,159 @@ public partial class WorkbenchView : UserControl
         _authority = authority ?? throw new ArgumentNullException(nameof(authority));
         _drafts = new LedgerLocalDrafts(_authority);
         InitializeComponent();
+        PairedChatLayout.IsCheckedChanged += (_, _) =>
+        {
+            if (PairedChatLayout.IsChecked != true) PairedPaneView.SelectedIndex = 0;
+            UpdateChatTerminalLayout();
+        };
+        PairedPaneView.SelectionChanged += (_, _) => UpdateChatTerminalLayout();
+        SplitPaneGrid.SizeChanged += (_, _) => UpdateChatTerminalLayout();
+        W0RecordFields.SizeChanged += (_, _) => UpdateRecordFieldLayout();
+        PropertyChanged += (_, change) =>
+        {
+            if (change.Property != FontSizeProperty) return;
+            UpdateRecordFieldLayout();
+            UpdateChatTerminalLayout();
+        };
+        foreach (var target in new Control[] { W0NewTitle, W0Conversation, W0Workspace,
+                     W0CreateAction, W0RenameAction, W0CloseAction, W0RestoreAction })
+        {
+            target.GotFocus += (_, _) => target.BringIntoView();
+        }
 
         _terminalHost.OutputReceived += OnTerminalOutputReceived;
-        _terminalHost.StateChanged += OnTerminalStateChanged;
+        _terminalHost.StatusChanged += OnTerminalStatusChanged;
+        LocalControlButton.IsVisible = OperatingSystem.IsWindows();
+        LocalControlTextAccess.IsVisible = OperatingSystem.IsWindows();
+        DetachedFromVisualTree += (_, _) => EndLocalControl();
 
         _ = RefreshAsync();
+    }
+
+    public Control? PairedChatViewport => _paneLayout is PaneLayout.SideBySide or PaneLayout.Stacked or PaneLayout.ChatOnly
+        ? SessionChatViewport
+        : null;
+
+    internal Control? PairedChatExitFocusTarget => _paneLayout switch
+    {
+        PaneLayout.ChatOnly => PairedPaneView,
+        PaneLayout.SideBySide or PaneLayout.Stacked => TerminalCommandInput,
+        _ => null
+    };
+
+    public event EventHandler? PairedChatLayoutChanged;
+    public event EventHandler? PairedChatFocusRequested;
+
+    private void FocusPairedChat_Click(object? sender, RoutedEventArgs e) =>
+        PairedChatFocusRequested?.Invoke(this, EventArgs.Empty);
+
+    private void FocusPairedTerminal_Click(object? sender, RoutedEventArgs e) =>
+        TerminalCommandInput.Focus();
+
+    private void UpdateChatTerminalLayout()
+    {
+        const double sideBySideWidth = 720;
+        const double dividerSize = 8;
+        const double defaultChatMinimumHeight = 120;
+        const double minimumChatHeight = 48;
+        const double defaultTerminalMinimumHeight = 190;
+        const double defaultInterfaceFontSize = 14;
+        var width = SplitPaneGrid.Bounds.Width;
+        var narrow = width > 0
+            ? width < sideBySideWidth * Math.Max(1, FontSize / defaultInterfaceFontSize)
+            : _paneLayout == PaneLayout.Stacked;
+        var layout = PairedPaneView.SelectedItem switch
+        {
+            _ when PairedChatLayout.IsChecked != true => PaneLayout.Ledger,
+            var selection when selection == ChatOnlyChoice => PaneLayout.ChatOnly,
+            var selection when selection == TerminalOnlyChoice => PaneLayout.TerminalOnly,
+            _ => narrow ? PaneLayout.Stacked : PaneLayout.SideBySide
+        };
+        var stacked = layout == PaneLayout.Stacked;
+        var height = SplitPaneGrid.Bounds.Height;
+        var terminalMinimumHeight = defaultTerminalMinimumHeight + Math.Max(0, FontSize - defaultInterfaceFontSize);
+        // In a short stacked window, leave room for the terminal's input and review actions.
+        var stackedChatMinimum = height > 0
+            ? Math.Clamp(height - dividerSize - terminalMinimumHeight, minimumChatHeight, defaultChatMinimumHeight)
+            : defaultChatMinimumHeight;
+        if (layout == _paneLayout)
+        {
+            if (stacked)
+            {
+                SplitPaneGrid.RowDefinitions[0].MinHeight = stackedChatMinimum;
+                SplitPaneGrid.RowDefinitions[2].MinHeight = terminalMinimumHeight;
+            }
+            return;
+        }
+
+        var columns = SplitPaneGrid.ColumnDefinitions;
+        var rows = SplitPaneGrid.RowDefinitions;
+        if (_paneLayout == PaneLayout.Stacked)
+            _pairedRowHeights = (rows[0].Height, rows[2].Height);
+        else if (_paneLayout == PaneLayout.SideBySide)
+            _pairedColumnWidths = (columns[0].Width, columns[2].Width);
+        _paneLayout = layout;
+
+        var ledger = layout == PaneLayout.Ledger;
+        var sideBySide = layout == PaneLayout.SideBySide;
+        var chatOnly = layout == PaneLayout.ChatOnly;
+        var terminalOnly = layout == PaneLayout.TerminalOnly;
+        SessionLedgerPane.IsVisible = ledger;
+        SessionChatViewport.IsVisible = PairedChatViewport is not null;
+        SessionTerminalPane.IsVisible = !chatOnly;
+        ChatTerminalDivider.IsVisible = sideBySide || stacked;
+        PairedPaneView.IsVisible = !ledger;
+        FocusPairedChat.IsVisible = SessionChatViewport.IsVisible;
+        FocusPairedTerminal.IsVisible = !ledger && !chatOnly;
+        UpdateChatOnlyTerminalControls(_terminalHost.Status);
+        SessionTerminalPane.Margin = ledger ? new(8, 0, 0, 0) : default;
+
+        // Keep the grid's definitions attached. Changing their unit types invalidates
+        // Avalonia's cell caches and preserves each orientation's splitter weights.
+        var zero = new GridLength(0);
+        columns[0].Width = sideBySide ? _pairedColumnWidths.Chat : GridLength.Star;
+        columns[1].Width = sideBySide ? GridLength.Auto : zero;
+        columns[2].Width = sideBySide ? _pairedColumnWidths.Terminal : ledger ? GridLength.Star : zero;
+        columns[0].MinWidth = columns[2].MinWidth = sideBySide ? 240 : 0;
+        rows[0].Height = stacked ? _pairedRowHeights.Chat : GridLength.Star;
+        rows[1].Height = stacked ? GridLength.Auto : zero;
+        rows[2].Height = stacked ? _pairedRowHeights.Terminal : zero;
+        rows[0].MinHeight = stacked ? stackedChatMinimum : 0;
+        rows[2].MinHeight = stacked ? terminalMinimumHeight : 0;
+        Grid.SetColumn(ChatTerminalDivider, stacked ? 0 : 1);
+        Grid.SetRow(ChatTerminalDivider, stacked ? 1 : 0);
+        Grid.SetColumn(SessionTerminalPane, stacked || terminalOnly ? 0 : 2);
+        Grid.SetRow(SessionTerminalPane, stacked ? 2 : 0);
+        ChatTerminalDivider.Width = stacked ? double.NaN : dividerSize;
+        ChatTerminalDivider.Height = stacked ? dividerSize : double.NaN;
+        ChatTerminalDivider.ResizeDirection = stacked ? GridResizeDirection.Rows : GridResizeDirection.Columns;
+        AutomationProperties.SetHelpText(ChatTerminalDivider, stacked
+            ? "Use the up and down arrow keys to resize the panes."
+            : "Use the left and right arrow keys to resize the panes.");
+
+        PairedChatLayoutChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpdateRecordFieldLayout()
+    {
+        const double defaultFontSize = 14;
+        const double editorWidth = 220;
+        var width = W0RecordFields.Bounds.Width;
+        if (width <= 0 || !double.IsFinite(width)) return;
+
+        var requiredWidth = 3 * editorWidth * FontSize / defaultFontSize + 2 * W0RecordFields.ColumnSpacing;
+        var wide = width >= requiredWidth;
+        if (wide == _recordFieldsWide) return;
+
+        _recordFieldsWide = wide;
+        W0RecordFields.ColumnDefinitions = new ColumnDefinitions(wide ? "*,*,*" : "*");
+        W0RecordFields.RowDefinitions = new RowDefinitions(wide ? "Auto" : "Auto,Auto,Auto");
+        var fields = new[] { W0TitleField, W0ConversationField, W0WorkspaceField };
+        for (var index = 0; index < fields.Length; index++)
+        {
+            Grid.SetColumn(fields[index], wide ? index : 0);
+            Grid.SetRow(fields[index], wide ? 0 : index);
+        }
     }
 
     private void OnTerminalOutputReceived(string line)
@@ -68,14 +224,63 @@ public partial class WorkbenchView : UserControl
         });
     }
 
-    private void OnTerminalStateChanged(bool isRunning)
+    private void OnTerminalStatusChanged() => Dispatcher.UIThread.Post(UpdateTerminalStatus);
+
+    private void UpdateTerminalStatus()
     {
-        Dispatcher.UIThread.Post(() =>
+        var status = _terminalHost.Status;
+        TerminalRunButton.IsEnabled = status.Phase is not (SessionTerminalHost.TerminalPhase.Running or
+            SessionTerminalHost.TerminalPhase.ScopeDraining or
+            SessionTerminalHost.TerminalPhase.StopRequested or SessionTerminalHost.TerminalPhase.StopUnverified);
+        TerminalStopButton.IsEnabled = status.CanStop;
+        var (label, detail) = status.Phase switch
         {
-            TerminalRunButton.IsEnabled = !isRunning;
-            TerminalStopButton.IsEnabled = isRunning;
-            TerminalStatusText.Text = isRunning ? "Running..." : "Shell Ready";
-        });
+            SessionTerminalHost.TerminalPhase.Running => ("Running...", ""),
+            SessionTerminalHost.TerminalPhase.ScopeDraining => ("Waiting for terminal processes",
+                "The shell exited and both streams drained. Processes remain in the terminal job."),
+            SessionTerminalHost.TerminalPhase.StopRequested => ("Stop requested", DescribeTerminalStop(status.Observation)),
+            SessionTerminalHost.TerminalPhase.StopUnverified => ("Stop unverified",
+                DescribeTerminalStop(status.Observation) + " New commands remain blocked."),
+            SessionTerminalHost.TerminalPhase.LocalExitAfterStop => ("Shell exit observed",
+                "The shell exited and both streams drained after Stop. Descendant shutdown remains unverified."),
+            SessionTerminalHost.TerminalPhase.ScopeStopped => ("Terminal job stopped",
+                "The shell exited, both streams drained, and the terminal job is empty."),
+            SessionTerminalHost.TerminalPhase.Exited => ($"Exit: {status.ExitCode}", ""),
+            SessionTerminalHost.TerminalPhase.Failed => ("Launch failed", "The local command could not start."),
+            _ => ("Shell Ready", "")
+        };
+        TerminalStatusText.Text = label;
+        AutomationProperties.SetHelpText(TerminalStatusText, detail);
+        ToolTip.SetTip(TerminalStatusText, detail.Length == 0 ? null : detail);
+        ChatOnlyTerminalStatus.Text = label;
+        AutomationProperties.SetHelpText(ChatOnlyTerminalStatus, detail);
+        ToolTip.SetTip(ChatOnlyTerminalStatus, detail.Length == 0 ? null : detail);
+        UpdateChatOnlyTerminalControls(status);
+    }
+
+    private static string DescribeTerminalStop(LocalTerminalObservation? observation)
+    {
+        if (observation is null) return "Waiting for local shell exit and output drainage.";
+        var exit = observation.ProcessExitObserved ? "Local shell exit observed." : "Local shell exit pending.";
+        var stdout = observation.StdoutEofObserved ? "Standard output drained." : "Standard output drain pending.";
+        var stderr = observation.StderrEofObserved ? "Standard error drained." : "Standard error drain pending.";
+        var scope = !OperatingSystem.IsWindows() ? "" : observation.ScopeEmptyObserved == true
+            ? " Terminal job is empty." : " Terminal job emptiness pending.";
+        return $"{exit} {stdout} {stderr}{scope}";
+    }
+
+    private void UpdateChatOnlyTerminalControls(SessionTerminalHost.TerminalStatus status)
+    {
+        var showStop = _paneLayout == PaneLayout.ChatOnly && status.Phase is
+            SessionTerminalHost.TerminalPhase.Running or SessionTerminalHost.TerminalPhase.ScopeDraining or
+            SessionTerminalHost.TerminalPhase.StopRequested or
+            SessionTerminalHost.TerminalPhase.StopUnverified;
+        if ((!showStop || !status.CanStop) && ChatOnlyStop.IsFocused && _paneLayout == PaneLayout.ChatOnly)
+            PairedPaneView.Focus();
+        ChatOnlyStop.IsVisible = showStop;
+        ChatOnlyStop.IsEnabled = status.CanStop;
+        ChatOnlyTerminalStatus.IsVisible = _paneLayout == PaneLayout.ChatOnly &&
+            status.Phase != SessionTerminalHost.TerminalPhase.Ready;
     }
 
     // A remote owner may reply asynchronously. Never block the Avalonia UI thread
@@ -92,6 +297,7 @@ public partial class WorkbenchView : UserControl
         {
             if (generation == _refreshGeneration)
             {
+                SelectLocalSession(null);
                 W0Sessions.ItemsSource = null;
                 W0Output.Text = string.Empty;
                 W0Status.Text = "OWNER_UNAVAILABLE: session view cannot connect; no local fallback.";
@@ -102,13 +308,14 @@ public partial class WorkbenchView : UserControl
         if (generation != _refreshGeneration) return;
         if (receipt.Snapshot is null)
         {
+            SelectLocalSession(null);
             W0Sessions.ItemsSource = null;
             W0Output.Text = string.Empty;
             W0Status.Text = "Session view refused: " + receipt.Status;
             W0CollisionBorder.IsVisible = false;
             return;
         }
-        _selectedId = receipt.Snapshot.ActiveSessionId;
+        SelectLocalSession(receipt.Snapshot.ActiveSessionId);
         if (_drafts.SelectedId != _selectedId)
         {
             try
@@ -140,7 +347,7 @@ public partial class WorkbenchView : UserControl
             {
                 _terminalHost.WorkingDirectory = Directory.GetCurrentDirectory();
                 TerminalWorkingDirectory.Text = "Working Dir: " + Directory.GetCurrentDirectory();
-                WorkbenchPairStatusText.Text = "Local Execution Bound";
+                WorkbenchPairStatusText.Text = "No session selected";
             }
         }
         finally { _refreshing = false; }
@@ -148,7 +355,7 @@ public partial class WorkbenchView : UserControl
         if (receipt.Snapshot.Collisions.Count > 0)
         {
             var collisionLines = receipt.Snapshot.Collisions.Select(c =>
-                $"{c.Type}: {c.LeftSessionId} ↔ {c.RightSessionId}" +
+                $"{c.Type}: {c.LeftSessionId} â†” {c.RightSessionId}" +
                 (string.IsNullOrWhiteSpace(c.Detail) ? "" : $" ({c.Detail})"));
             W0CollisionText.Text = "Collision alerts detected:\n" + string.Join("\n", collisionLines);
             W0CollisionBorder.IsVisible = true;
@@ -168,7 +375,7 @@ public partial class WorkbenchView : UserControl
     private async void W0Sessions_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_refreshing || W0Sessions.SelectedItem is not WorkbenchSession item) return;
-        _selectedId = item.Id;
+        SelectLocalSession(item.Id);
         W2ClearReview();
         W0Output.Text = string.Empty;
         await RefreshAsync("Selected a local session");
@@ -196,7 +403,7 @@ public partial class WorkbenchView : UserControl
                 title!, W0Conversation.Text, W0Workspace.Text);
             if (outcome.Applied && outcome.Session is not null)
             {
-                _selectedId = outcome.Session.Id;
+                SelectLocalSession(outcome.Session.Id);
                 W2ClearReview();
                 W0Output.Text = string.Empty;
                 await RefreshAsync("Local metadata created; no browser or terminal started");
@@ -241,23 +448,44 @@ public partial class WorkbenchView : UserControl
             W0Status.Text = "SESSION_SELECTION_REQUIRED";
             return;
         }
+        SessionLedgerResult outcome;
+        long expectedVersion;
         try
         {
             var existing = await _authority.InspectAsync(selected);
-            if (existing is null || _selectedId != selected)
+            if (existing is null || existing.Id != selected || existing.IsArchived || _selectedId != selected)
             {
                 W0Status.Text = "SESSION_SELECTION_STALE";
                 return;
             }
-            _drafts.Forget(selected);
-            W2ClearReview();
-            var outcome = await _authority.CloseAsync("workbench-ui-" + Guid.NewGuid().ToString("N"),
-                existing.Id, existing.Version);
-            _selectedId = null;
-            W0Output.Text = string.Empty;
-            await RefreshAsync(outcome.Applied ? "Session archived; draft buffers cleared." : "Close refused: " + outcome.Status);
+            expectedVersion = existing.Version;
+            outcome = await _authority.CloseAsync("workbench-ui-" + Guid.NewGuid().ToString("N"),
+                existing.Id, expectedVersion);
         }
-        catch (Exception) { W0Status.Text = "OUTCOME_UNKNOWN: close may have committed; reconnect and refresh before retrying."; }
+        catch (Exception)
+        {
+            W0Status.Text = "OUTCOME_UNKNOWN: close may have committed; drafts retained. Reconnect and refresh before retrying.";
+            return;
+        }
+
+        if (!_drafts.ForgetAfterAcceptedClose(selected, expectedVersion, outcome))
+        {
+            W0Status.Text = "CLOSE_NOT_CONFIRMED: drafts retained. Reconnect and refresh before retrying.";
+            return;
+        }
+
+        // Completion for the original session must not erase a different selection or review.
+        if (_selectedId != selected || _drafts.SelectedId is not null)
+        {
+            W0Status.Text = "Original session archived; current selection and other drafts retained. Refresh to reconcile.";
+            return;
+        }
+
+        SelectLocalSession(null);
+        W2ClearReview();
+        W0Output.Text = string.Empty;
+        RefreshDraftFields();
+        await RefreshAsync("Session archived; its draft buffers cleared.");
     }
 
     private async void W0Restore_Click(object? sender, RoutedEventArgs e)
@@ -281,7 +509,7 @@ public partial class WorkbenchView : UserControl
                 existing.Id, existing.Version);
             if (outcome.Applied && outcome.Session is not null)
             {
-                _selectedId = outcome.Session.Id;
+                SelectLocalSession(outcome.Session.Id);
                 await RefreshAsync("Session restored to active list");
             }
             else
@@ -528,6 +756,57 @@ public partial class WorkbenchView : UserControl
 
     // ================= PAIRED TERMINAL ACTIONS =================
 
+    private async void OpenInteractionLog_Click(object? sender, RoutedEventArgs e)
+    {
+        InteractionLogButton.IsEnabled = false;
+        try
+        {
+            SessionLedgerState? session = null;
+            if (_selectedId is { } selected)
+            {
+                using var inspect = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try
+                {
+                    var observed = await _authority.InspectAsync(selected, inspect.Token);
+                    if (observed is { IsArchived: false } && selected == _selectedId)
+                        session = observed;
+                }
+                catch (Exception ex) when (IsSessionAuthorityFailure(ex) || ex is OperationCanceledException)
+                {
+                    // The saved history is still available when the selected session cannot be verified.
+                }
+            }
+            if (!IsEffectivelyVisible) return;
+            SavedInteraction? terminal = null;
+            if (session is not null && _terminalCommandSession == session.Id &&
+                Guid.TryParseExact(_terminalCommandId, "N", out var commandId) &&
+                _terminalHost.ReadCompletedExchange() is { } completed)
+            {
+                terminal = new(commandId, default, session.Id, session.Title, InteractionSurface.Terminal,
+                    InteractionPurpose.Unclassified, null, completed.Command, completed.Output,
+                    completed.OutputPartial, completed.Phase.ToString(), completed.ExitCode);
+            }
+            var log = new InteractionLogView(session, terminal);
+            var paired = PairedChatLayout.IsChecked == true;
+            var pane = PairedPaneView.SelectedIndex;
+            log.CloseRequested += () =>
+            {
+                InteractionLogHost.IsVisible = false;
+                InteractionLogHost.Content = null;
+                WorkbenchHeader.IsVisible = SplitPaneGrid.IsVisible = true;
+                PairedChatLayout.IsChecked = paired;
+                PairedPaneView.SelectedIndex = pane;
+                InteractionLogButton.Focus();
+            };
+            PairedChatLayout.IsChecked = false;
+            WorkbenchHeader.IsVisible = SplitPaneGrid.IsVisible = false;
+            InteractionLogHost.Content = log;
+            InteractionLogHost.IsVisible = true;
+            log.Focus();
+        }
+        finally { InteractionLogButton.IsEnabled = true; }
+    }
+
     private async void TerminalRun_Click(object? sender, RoutedEventArgs e)
     {
         await ExecuteTerminalCommandAsync();
@@ -545,13 +824,16 @@ public partial class WorkbenchView : UserControl
     private async Task ExecuteTerminalCommandAsync()
     {
         var cmd = TerminalCommandInput.Text?.Trim();
-        if (string.IsNullOrWhiteSpace(cmd)) return;
+        if (string.IsNullOrWhiteSpace(cmd) || _terminalHost.IsRunning) return;
 
         TerminalCommandInput.Text = string.Empty;
+        _terminalCommandSession = _selectedId;
+        _terminalCommandId = _selectedId is null ? null : Guid.NewGuid().ToString("N");
         try
         {
-            var exitCode = await _terminalHost.ExecuteCommandAsync(cmd);
-            TerminalStatusText.Text = $"Exit: {exitCode}";
+            var execution = _terminalHost.ExecuteCommandAsync(cmd, TerminalTrace);
+            UpdateTerminalStatus();
+            await execution;
         }
         catch (Exception ex)
         {
@@ -562,7 +844,7 @@ public partial class WorkbenchView : UserControl
     private void TerminalStop_Click(object? sender, RoutedEventArgs e)
     {
         _terminalHost.Stop();
-        TerminalStatusText.Text = "Stopped by operator";
+        UpdateTerminalStatus();
     }
 
     private void TerminalClear_Click(object? sender, RoutedEventArgs e)
@@ -575,16 +857,19 @@ public partial class WorkbenchView : UserControl
         if (!string.IsNullOrWhiteSpace(W2TerminalDraft.Text))
         {
             TerminalCommandInput.Text = W2TerminalDraft.Text;
-            TerminalStatusText.Text = "Pasted staged terminal draft into command line.";
+            if (!_terminalHost.IsRunning)
+                TerminalStatusText.Text = "Pasted staged terminal draft into command line.";
         }
         else
         {
-            TerminalStatusText.Text = "No staged terminal draft to paste.";
+            if (!_terminalHost.IsRunning)
+                TerminalStatusText.Text = "No staged terminal draft to paste.";
         }
     }
 
     private void TerminalSendLastOutput_Click(object? sender, RoutedEventArgs e)
     {
+        RevealTerminalTransferReview();
         var last = _terminalHost.LastOutput;
         if (string.IsNullOrWhiteSpace(last))
         {
@@ -606,6 +891,7 @@ public partial class WorkbenchView : UserControl
 
     private void TerminalSendErrorTrace_Click(object? sender, RoutedEventArgs e)
     {
+        RevealTerminalTransferReview();
         var last = _terminalHost.LastOutput;
         if (string.IsNullOrWhiteSpace(last))
         {
@@ -630,5 +916,16 @@ public partial class WorkbenchView : UserControl
 
         W2DraftInput.Text = sb.ToString();
         W2Status.Text = "Extracted error trace and formatted for ChatGPT debugging draft.";
+    }
+
+    private void RevealTerminalTransferReview()
+    {
+        if (_paneLayout == PaneLayout.Ledger) return;
+        PairedChatLayout.IsChecked = false;
+        Dispatcher.UIThread.Post(() =>
+        {
+            W2DraftInput.Focus();
+            W2DraftInput.BringIntoView();
+        }, DispatcherPriority.Loaded);
     }
 }
