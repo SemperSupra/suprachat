@@ -23,6 +23,7 @@ on:
       - 'tools/local/Test-SupraChatWebViewProbe.ps1'
       - 'tools/local/Test-SupraChatProgrammaticPairedControl.ps1'
       - 'tools/local/Watch-SupraChatWebUiDrift.ps1'
+      - 'tools/local/Test-SupraChatWebUiDriftCoverage.ps1'
       - '.github/workflows/qualify-webview-probe.yml'
   workflow_dispatch:
 permissions:
@@ -36,6 +37,9 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
+      - name: Verify live watcher coverage against controlled responses
+        shell: pwsh
+        run: ./tools/local/Test-SupraChatWebUiDriftCoverage.ps1
       - name: Build isolated probe
         run: dotnet build SupraChat.WebViewProbe/SupraChat.WebViewProbe.csproj -c Release
       - name: Qualify two disposable native browsers against synthetic loopback fixtures

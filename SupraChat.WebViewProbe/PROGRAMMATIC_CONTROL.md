@@ -88,6 +88,14 @@ other candidate and a visible modal remain health observations only.
 The incident contains no conversation URL, draft, reply, raw DOM, or
 arbitrary selector values.
 
+Each live watch also writes a `*.coverage.json` receipt with aggregate
+counts and the adapter hash. `COMPLETE` means every requested sample
+returned a composer classification other than unavailable. `PARTIAL`
+means at least one sample yielded that evidence. `NONE` includes runs
+where the pane stayed hidden or the composer stayed unavailable. Check
+`watch_completed` separately. The receipt contains no session identifier,
+endpoint, raw response, or pane text.
+
 Add `-SubmitToChatGPT` to ask the locally signed-in Codex CLI, in a fresh
 ephemeral session, to review the incident and the checked-out adapter
 source. It saves a structured diagnosis, candidate diff and regression
