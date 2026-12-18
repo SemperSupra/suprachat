@@ -52,7 +52,10 @@ static int RunChild()
         }
         Console.WriteLine($"[r69:{Environment.ProcessId}:{count}]");
     }
-    return Console.ReadKey(intercept: true).KeyChar == 'q' ? 0 : 4;
+    if (Console.ReadKey(intercept: true).KeyChar != 'q')
+        return 4;
+    Console.WriteLine("[r69-final-output]");
+    return 0;
 }
 
 [SupportedOSPlatform("windows")]
@@ -91,6 +94,7 @@ static async Task<int> RunSupervisor()
 
     try
     {
+        VerifyDrainFaults();
         var childPid = await ReadMarker(0);
         Require(!File.Exists(product),"PRODUCT_BEFORE_INPUT");
         await ServeClient("first", 1);
@@ -111,6 +115,9 @@ static async Task<int> RunSupervisor()
         Require(terminal.Send("q"), "exit_input_refused");
         Require(await terminal.Completion.WaitAsync(token) == 0, "child_exit_failed");
         Require(terminal.ScopeEmptyObserved, "NATIVE_SCOPE_NOT_EMPTY_AFTER_EXIT");
+        Require(terminal.OutputState == ConPtyOutputState.Eof, "NATIVE_OUTPUT_EOF_UNOBSERVED");
+        while (output.Reader.TryRead(out var chunk)) buffered += chunk;
+        Require(buffered.Contains("[r69-final-output]", StringComparison.Ordinal), "NATIVE_FINAL_OUTPUT_MISSING");
         Require(!terminal.Send("x"),"POST_EXIT_INPUT_ADMITTED");
         Require(File.ReadAllBytes(product).SequenceEqual(raw),"PRODUCT_REPLACED");
         var digest=Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant();
@@ -128,6 +135,8 @@ static async Task<int> RunSupervisor()
                 wrong_attempt_refused=true,duplicate_attach_refused=true,duplicate_input_refused=true,
                 post_exit_input_refused=true,no_product_before_reattach=true,exit_observed=true,exit_code=0,
                 terminal_completion_observed=true,scope_empty_after_exit=true,scope_empty_after_stop=true,
+                output_eof_after_exit=true,output_eof_after_stop=true,final_output_observed=true,
+                read_fault_refused=true,receiver_fault_refused=true,
                 rows=128,result_sha256=digest,attempt_id=attempt,
                 production_authority=false,product_integration="NOT_TESTED",host_reboot="NOT_TESTED"
             },new JsonSerializerOptions{WriteIndented=true}));
@@ -135,6 +144,7 @@ static async Task<int> RunSupervisor()
         Console.WriteLine("PASS distinct_client_processes same_child wrong_attempt_refused duplicate_refused exit_and_pipe_cleanup");
         Console.WriteLine("R84_ACTUAL_CONPTY_PRODUCT_PASS");
         Console.WriteLine("CONPTY_OWNED_SCOPE_PASS clean_exit=true scoped_stop=true");
+        Console.WriteLine("CONPTY_DRAIN_WITNESS_PASS eof=true final_output=true read_fault_distinct=true receiver_fault_distinct=true");
         return 0;
 
         async Task ServeClient(string scenario, int count)
@@ -226,6 +236,7 @@ static async Task VerifyOwnedStop(string executable, string root, CancellationTo
         }
         terminal.Stop();
         Require(await terminal.Completion.WaitAsync(token) == 1 && terminal.ScopeEmptyObserved &&
+            terminal.OutputState == ConPtyOutputState.Eof &&
             !terminal.Send("x"), "NATIVE_SCOPE_STOP_UNVERIFIED");
     }
     finally
@@ -236,6 +247,20 @@ static async Task VerifyOwnedStop(string executable, string root, CancellationTo
             await terminal.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
+}
+
+static void VerifyDrainFaults()
+{
+    using var broken = new FaultingReader(new IOException("synthetic EOF", unchecked((int)0x8007006D)));
+    Require(WindowsInteractiveTerminal.DrainOutput(broken, _ => { }) == ConPtyOutputState.Eof,
+        "NATIVE_BROKEN_PIPE_NOT_EOF");
+    using var fault = new FaultingReader(new IOException("synthetic read fault", unchecked((int)0x80070005)));
+    Require(WindowsInteractiveTerminal.DrainOutput(fault, _ => { }) == ConPtyOutputState.ReadFailed,
+        "NATIVE_READ_FAULT_REPORTED_AS_EOF");
+    using var receiver = new StringReader(new string('x', 5000));
+    Require(WindowsInteractiveTerminal.DrainOutput(receiver, _ => throw new IOException("synthetic receiver fault",
+                unchecked((int)0x8007006D))) == ConPtyOutputState.ReceiverFailed && receiver.Peek() == -1,
+        "NATIVE_RECEIVER_FAULT_REPORTED_AS_EOF_OR_DRAIN_ABANDONED");
 }
 
 static async Task<int> RunClient(string pipeName, string scenario)
@@ -272,4 +297,9 @@ static void Require(bool condition, string reason)
 {
     if (!condition)
         throw new InvalidOperationException(reason);
+}
+
+sealed class FaultingReader(IOException fault) : TextReader
+{
+    public override int Read(char[] buffer, int index, int count) => throw fault;
 }

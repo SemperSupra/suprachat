@@ -35,6 +35,7 @@ jobs:
           if ($output -notcontains 'PASS distinct_client_processes same_child wrong_attempt_refused duplicate_refused exit_and_pipe_cleanup') { throw 'NATIVE_CONPTY_RECEIPT_MISSING' }
           if ($output -notcontains 'R84_ACTUAL_CONPTY_PRODUCT_PASS') { throw 'ACTUAL_PRODUCT_RECEIPT_MISSING' }
           if ($output -notcontains 'CONPTY_OWNED_SCOPE_PASS clean_exit=true scoped_stop=true') { throw 'CONPTY_SCOPE_RECEIPT_MISSING' }
+          if ($output -notcontains 'CONPTY_DRAIN_WITNESS_PASS eof=true final_output=true read_fault_distinct=true receiver_fault_distinct=true') { throw 'CONPTY_DRAIN_RECEIPT_MISSING' }
           Write-Output 'R71_WINDOWS_CONPTY_REATTACH_PASS'
       - name: Publish actual product and bounded receipt
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
