@@ -48,6 +48,12 @@ stdin. A stale revision or occupied draft requires a fresh read and a new
 decision. Machine calls and the human UI work against the same panes. An ACP
 or MCP adapter can forward the typed calls through JSON-RPC stdio.
 
+After a WebUI stage is dispatched, a lost reply or cancelled wait can return
+`DRAFT_STATE_UNKNOWN`. While the browser task is settling, text reads and
+additional stage requests return `WEBUI_DRAFT_IN_FLIGHT`. The structural
+diagnostic stays available. Read the composer again after settlement and use
+the new revision to decide whether to stage.
+
 The host returns bounded text with a truncation flag. Staging changes the
 local draft. Sending a prompt and starting or stopping a shell process
 through machine interfaces require the owner and session authority in issue #195.

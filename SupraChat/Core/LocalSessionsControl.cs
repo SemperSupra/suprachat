@@ -60,19 +60,21 @@ public static class LocalSessionsControl
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         using var pipe = new NamedPipeClientStream(".", endpoint, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
+        var stageMayHaveReachedHost = false;
         try
         {
             await pipe.ConnectAsync(deadline.Token).ConfigureAwait(false);
+            stageMayHaveReachedHost = request.Operation == "webui/stage";
             await WriteAsync(pipe, request, deadline.Token).ConfigureAwait(false);
             return await ReadAsync<LocalSessionsResponse>(pipe, deadline.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
         {
-            return new("ENDPOINT_UNAVAILABLE");
+            return new(stageMayHaveReachedHost ? "DRAFT_STATE_UNKNOWN" : "ENDPOINT_UNAVAILABLE");
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidDataException)
         {
-            return new("INVALID_REPLY");
+            return new(stageMayHaveReachedHost ? "DRAFT_STATE_UNKNOWN" : "INVALID_REPLY");
         }
     }
 

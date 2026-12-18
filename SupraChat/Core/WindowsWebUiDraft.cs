@@ -13,23 +13,39 @@ internal static class WindowsWebUiDraft
     {
         token.ThrowIfCancellationRequested();
         if (document.Generation is not { } generation) return new("WEBUI_DOCUMENT_UNAVAILABLE");
+        if (document.DraftDispatchPending && !diagnosticOnly) return new("WEBUI_DRAFT_IN_FLIGHT");
         var core = document.Core;
         if (!string.Equals(core.Source, expectedUri, StringComparison.Ordinal))
             return new("CONVERSATION_CHANGED");
 
-        var arguments = JsonSerializer.Serialize(new { expectedUri, scope = scope + "/" + generation.ToString("N"),
+        var arguments = JsonSerializer.Serialize(new { expectedUri,
+            scope = scope + "/" + generation.ToString("N") + "/" + document.DraftObservationEpoch.ToString("N"),
             revision, draft, diagnosticOnly,
             draftLimit = LocalSessionsControl.DraftLimit, outputLimit = LocalSessionsControl.OutputLimit });
+        token.ThrowIfCancellationRequested();
         try
         {
-            var result = await core.ExecuteScriptAsync($"({Script})({arguments})").WaitAsync(token);
+            var result = await document.StartScript($"({Script})({arguments})", draft is not null).WaitAsync(token);
             if (document.Generation != generation || !string.Equals(core.Source, expectedUri, StringComparison.Ordinal))
-                return new(draft is null ? "CONVERSATION_CHANGED" : "DRAFT_STATE_UNKNOWN");
-            return JsonSerializer.Deserialize<Result>(result) ?? new("WEBUI_UNAVAILABLE");
+                return draft is null ? new("CONVERSATION_CHANGED") : UnknownStage();
+            var readback = JsonSerializer.Deserialize<Result>(result);
+            if (readback is null || readback.Status == "DRAFT_STATE_UNKNOWN")
+                return draft is null ? new("WEBUI_UNAVAILABLE") : UnknownStage();
+            return readback;
+        }
+        catch (OperationCanceledException) when (draft is not null)
+        {
+            return UnknownStage();
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException or JsonException)
         {
-            return new(draft is null ? "WEBUI_UNAVAILABLE" : "DRAFT_STATE_UNKNOWN");
+            return draft is null ? new("WEBUI_UNAVAILABLE") : UnknownStage();
+        }
+
+        Result UnknownStage()
+        {
+            document.InvalidateDraftObservations();
+            return new("DRAFT_STATE_UNKNOWN");
         }
     }
 
