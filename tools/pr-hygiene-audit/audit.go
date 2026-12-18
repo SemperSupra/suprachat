@@ -76,7 +76,43 @@ func (c Client)get(ctx context.Context,path string,v any)error{
  if err=json.Unmarshal(body,v);err!=nil{return errors.New("GitHub JSON shape invalid")}
  return nil
 }
-// Collect reads a bounded 100-PR/100-file window. It refuses to label omitted
+const openPRPageSize = 100
+const maxOpenPRs = 300
+
+func (c Client) listOpenPRs(ctx context.Context, repo string) ([]PR, error) {
+	prs := []PR{}
+	seen := map[int]bool{}
+	for page := 1; ; page++ {
+		// Numbered pages stay on the configured API origin. The last request can
+		// be an empty boundary probe when the queue exactly fills the budget.
+		path := fmt.Sprintf("/repos/%s/pulls?state=open&sort=created&direction=asc&per_page=%d&page=%d", repo, openPRPageSize, page)
+		var batch []PR
+		if err := c.get(ctx, path, &batch); err != nil {
+			return nil, err
+		}
+		if batch == nil || len(batch) > openPRPageSize {
+			return nil, errors.New("invalid open PR page")
+		}
+		if len(prs)+len(batch) > maxOpenPRs {
+			return nil, errors.New("open PR limit exceeded; refuse incomplete census")
+		}
+		for _, p := range batch {
+			if p.Number <= 0 || !shaRE.MatchString(p.Head.SHA) {
+				return nil, errors.New("invalid PR identity")
+			}
+			if seen[p.Number] {
+				return nil, errors.New("duplicate open PR across pages; refuse incomplete census")
+			}
+			seen[p.Number] = true
+		}
+		prs = append(prs, batch...)
+		if len(batch) < openPRPageSize {
+			return prs, nil
+		}
+	}
+}
+
+// Collect reads up to 300 open PRs with a bounded changed-file window. It refuses to label omitted
 // pages as fully reconciled. Candidate classification is a REVIEW PROMPT,
 // never proof of behavioral equivalence and never automated close authority.
 func (c Client)Collect(ctx context.Context,repo,mainSHA string)(Report,error){
@@ -90,13 +126,10 @@ func (c Client)Collect(ctx context.Context,repo,mainSHA string)(Report,error){
  for _,x:=range tree.Tree{
   if x.Type=="blob"{main[x.Path]=x.SHA}
  }
- var prs []PR
- if err:=c.get(ctx,"/repos/"+repo+"/pulls?state=open&per_page=100",&prs);err!=nil{return Report{},err}
- if prs==nil{return Report{},errors.New("missing open PR array")}
- if len(prs)>=100{return Report{},errors.New("open PR pagination needed; refuse incomplete census")}
+ prs,err:=c.listOpenPRs(ctx,repo)
+ if err!=nil{return Report{},err}
  sort.Slice(prs,func(i,j int)bool{return prs[i].Number<prs[j].Number})
  for _,p:=range prs{
-  if p.Number<=0||!shaRE.MatchString(p.Head.SHA){return Report{},errors.New("invalid PR identity")}
   outcome:=Outcome{Number:p.Number,Title:p.Title,HeadSHA:p.Head.SHA}
   var files []File
   if err:=c.get(ctx,fmt.Sprintf("/repos/%s/pulls/%d/files?per_page=100",repo,p.Number),&files);err!=nil{return Report{},err}

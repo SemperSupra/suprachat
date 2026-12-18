@@ -130,6 +130,58 @@ static class Program
         Check(renameResult.Applied, "authority_session_renamed");
         await RefuseAsync(async () => await asyncDrafts.StageReviewedAsync(asyncReview2.ReviewId, "BEFORE_RENAME"), "async_version_fence");
 
+        // 3. Exact accepted close, refused/uncertain receipts and a selection change.
+        var e = await authority.CreateAsync("close-fixture-create-001", "Close original");
+        var f = await authority.CreateAsync("close-fixture-create-002", "Keep other");
+        Check(e.Applied && f.Applied && e.Session is not null && f.Session is not null,
+            "close_fixture_sessions");
+        var original = e.Session!;
+        var other = f.Session!;
+        using var closeDrafts = new LedgerLocalDrafts(authority, () => clock);
+        await closeDrafts.SelectAsync(original.Id);
+        var originalReview = await closeDrafts.PrepareAsync("chat-to-terminal", "ORIGINAL_LOCAL_ONLY");
+        await closeDrafts.StageReviewedAsync(originalReview.ReviewId, "ORIGINAL_LOCAL_ONLY");
+        var refused = await authority.CloseAsync("close-fixture-refused-001", original.Id, original.Version + 1);
+        Check(!refused.Applied && !closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version, refused),
+            "close_refusal_no_erase");
+        Check(!closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version, null),
+            "close_unknown_no_erase");
+        Check(closeDrafts.ReadSelected().TerminalInput == "ORIGINAL_LOCAL_ONLY", "close_refusal_unknown_preserve");
+
+        var accepted = await authority.CloseAsync("close-fixture-accepted-001", original.Id, original.Version);
+        Check(accepted.Applied && accepted.Session is { IsArchived: true }, "close_actual_archive");
+        Check(!closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version, accepted with { IsReplay = true }),
+            "close_replay_no_erase");
+        Check(!closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version, accepted with { Schema = "unknown" }),
+            "close_schema_no_erase");
+        Check(!closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version, accepted with { Status = "UNKNOWN" }),
+            "close_status_no_erase");
+        Check(!closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version, accepted with { Session = null }),
+            "close_missing_session_no_erase");
+        Check(!closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version, accepted with { Session = other with { IsArchived = true } }),
+            "close_wrong_session_no_erase");
+        Check(!closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version + 1, accepted),
+            "close_wrong_version_no_erase");
+        Check(!closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version, accepted with { Session = accepted.Session! with { IsArchived = false } }),
+            "close_not_archived_no_erase");
+        Check(closeDrafts.ReadSelected().TerminalInput == "ORIGINAL_LOCAL_ONLY", "close_mismatches_preserve");
+
+        await closeDrafts.SelectAsync(other.Id);
+        var otherReview = await closeDrafts.PrepareAsync("terminal-to-chat", "OTHER_LOCAL_ONLY");
+        await closeDrafts.StageReviewedAsync(otherReview.ReviewId, "OTHER_LOCAL_ONLY");
+        var pendingOther = await closeDrafts.PrepareAsync("chat-to-terminal", "OTHER_PENDING");
+        Check(closeDrafts.ForgetAfterAcceptedClose(original.Id, original.Version, accepted), "close_exact_accept_erases_original");
+        Check(closeDrafts.SelectedId == other.Id &&
+              closeDrafts.ReadSelected().ChatInput == "OTHER_LOCAL_ONLY", "close_other_selection_and_buffer_preserved");
+        Check(closeDrafts.ExportSnapshot().Buffers!.ContainsKey(original.Id) == false, "close_original_buffer_removed");
+        Check((await closeDrafts.StageReviewedAsync(pendingOther.ReviewId, "OTHER_PENDING")).Staged,
+            "close_other_pending_review_preserved");
+
+        var closeOther = await authority.CloseAsync("close-fixture-accepted-002", other.Id, other.Version);
+        Check(closeDrafts.ForgetAfterAcceptedClose(other.Id, other.Version, closeOther) &&
+              closeDrafts.SelectedId is null && closeDrafts.ExportSnapshot().Buffers!.Count == 0,
+            "close_selected_exact_accept_clears_only_target");
+
         Console.WriteLine($"LEDGER_DRAFT_LOCAL_ONLY_PASS cases={passed} " +
             "provider_contact=false terminal_execution=false persistent_state=false " +
             "actor_authentication=false payloads_logged=false");

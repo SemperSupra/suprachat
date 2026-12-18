@@ -71,6 +71,20 @@ session authority and W8 proof. Browser observation and first-party actuation re
 
 ## Qualification
 
+The paired terminal can use the desktop window's opt-in metadata recorder. Its
+`SESSION_TERMINAL` and `LOCAL_PROCESS` entries share one opaque run alias per
+command. The recorder distinguishes a launch request, observed launch, Stop
+request, unresolved Stop, and observed completion after child exit and output
+drain. A Stop request and observed completion establish their local sequence.
+Remote effects and cross-plane causality require independent evidence.
+
+The scope includes typed lifecycle fields and opaque aliases. Command text,
+output, paths, process IDs, and exit codes stay with the terminal. The Windows
+synthetic probe verifies that native loopback WebView events and a bounded local
+terminal run can enter one recorder session with separate operation IDs. A
+second recorder session remains isolated. The separate Windows browser review
+retains its own consent and local aggregate.
+
 ```powershell
 dotnet run --project SupraChat.ContractTests/SupraChat.ContractTests.csproj -c Release
 dotnet build SupraChat.Automation/SupraChat.Automation.csproj -c Release

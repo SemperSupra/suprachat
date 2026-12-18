@@ -13,21 +13,38 @@ internal static class Program
 {
     internal static string ReceiptPath = "";
     internal static int Result = 1;
+    internal static bool StdioControl;
+    internal static string? ProtocolReceiptPath;
 
     [STAThread]
     public static int Main(string[] args)
     {
-        if (!OperatingSystem.IsWindows() || args.Length != 2 || args[0] != "--receipt") return 64;
-        ReceiptPath = Path.GetFullPath(args[1]);
+        if (!OperatingSystem.IsWindows()) return 64;
+        StdioControl = args is ["--stdio-control"] or ["--stdio-control", "--protocol-receipt", _];
+        if (StdioControl)
+        {
+            if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 64;
+            if (args.Length == 3) ProtocolReceiptPath = args[2];
+        }
+        else
+        {
+            if (args is not ["--receipt", _]) return 64;
+            ReceiptPath = Path.GetFullPath(args[1]);
+        }
         if (new[] { "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
             "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER" }.Any(name =>
                 !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
         {
-            WriteReceipt(new { schema = "suprachat-webview-probe/v1", evidence = "SYNTHETIC", passed = false, phase = "environment-override-refused" });
+            if (!StdioControl)
+                WriteReceipt(new { schema = "suprachat-webview-probe/v1", evidence = "SYNTHETIC", passed = false, phase = "environment-override-refused" });
             return 64;
         }
         try { AppBuilder.Configure<ProbeApp>().UsePlatformDetect().StartWithClassicDesktopLifetime(args); }
-        catch { WriteReceipt(new { schema = "suprachat-webview-probe/v1", evidence = "SYNTHETIC", passed = false, phase = "startup" }); }
+        catch
+        {
+            if (StdioControl) Console.Error.WriteLine("CONTROL_STARTUP_FAILED");
+            else WriteReceipt(new { schema = "suprachat-webview-probe/v1", evidence = "SYNTHETIC", passed = false, phase = "startup" });
+        }
         return Result;
     }
 
@@ -46,14 +63,21 @@ internal sealed class ProbeApp : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var window = new Window { Title = "SupraChat synthetic native WebView probe", Width = 1000, Height = 600 };
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*") };
+            var window = new Window
+            {
+                Title = "SupraChat synthetic native WebView probe", Width = 1000, Height = 600,
+                ShowActivated = !Program.StdioControl
+            };
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(Program.StdioControl ? "*" : "*,*,*") };
             var profileRoot = Path.Combine(Path.GetTempPath(), "suprachat-webview-probe", Guid.NewGuid().ToString("N"));
-            var views = new[] { new NativeWebView(), new NativeWebView(), new NativeWebView() };
-            var created = new[] { new TaskCompletionSource(), new TaskCompletionSource(), new TaskCompletionSource() };
+            var viewCount = Program.StdioControl ? 1 : 3;
+            var views = new NativeWebView[viewCount];
+            var created = new TaskCompletionSource[viewCount];
             for (var i = 0; i < views.Length; i++)
             {
                 var index = i;
+                views[i] = new NativeWebView();
+                created[i] = new TaskCompletionSource();
                 views[i].EnvironmentRequested += (_, args) =>
                 {
                     args.EnableDevTools = false;
@@ -71,7 +95,15 @@ internal sealed class ProbeApp : Application
             }
             window.Content = grid;
             desktop.MainWindow = window;
-            window.Opened += async (_, _) => await RunAsync(desktop, views, created);
+            window.Opened += async (_, _) =>
+            {
+                if (Program.StdioControl)
+                {
+                    Program.Result = await ProgrammaticPairedControl.RunAsync(views[0], created[0].Task, Program.ProtocolReceiptPath);
+                    desktop.Shutdown(Program.Result);
+                }
+                else await RunAsync(desktop, views, created);
+            };
         }
         base.OnFrameworkInitializationCompleted();
     }
@@ -151,6 +183,38 @@ internal sealed class ProbeApp : Application
             foreach (var session in new[] { "a", "b" })
                 foreach (var route in new[] { "page", "stream", "events", "cancel", "socket", "ack" })
                     Require(server.Count(session, "observed", route) == 1);
+
+            phase = "loopback-browser-and-local-terminal";
+            using (var terminal = new SessionTerminalHost())
+            {
+                var binding = new OwnedTransportTrace(sharedTrace, traceSessions[0]);
+                Require(await terminal.ExecuteCommandAsync("echo terminal-private-fixture-marker", binding) == 0,
+                    "terminal-fixture-exit");
+                var paired = sharedTrace.Read(traceSessions[0], limit: 256);
+                var shell = paired.Events.Where(e => e.ProviderSurface == TraceSurface.SessionTerminal).ToArray();
+                var browser = paired.Events.Where(e => e.Adapter == TraceAdapter.WebView2).ToArray();
+                Require(shell.Select(e => e.EventKind).SequenceEqual(
+                    new[] { TraceEventKind.Request, TraceEventKind.Response, TraceEventKind.Completed }) &&
+                    shell.All(e => e.Adapter == TraceAdapter.LocalProcess && e.ObservedOrigin == TraceOrigin.Unknown) &&
+                    shell.Select(e => e.StreamId).Distinct().Count() == 1 && shell[0].StreamId is { Length: 64 },
+                    "terminal-lifecycle-metadata");
+                Require(browser.Length > 0 && paired.Events.All(e => e.SessionId == traceSessions[0].SessionId &&
+                    e.HostRunId == shell[0].HostRunId) &&
+                    browser.All(e => e.StreamId != shell[0].StreamId), "shared-run-distinct-operations");
+                Require(sharedTrace.Read(traceSessions[1], limit: 256).Events.All(e =>
+                    e.ProviderSurface != TraceSurface.SessionTerminal), "terminal-foreign-session-refused");
+                Require(!JsonSerializer.Serialize(paired, TraceNormalizer.JsonOptions).Contains(
+                    "terminal-private-fixture-marker", StringComparison.Ordinal), "terminal-content-absent");
+            }
+
+            phase = "attempt-bound-browser-and-terminal";
+            if (views[0].TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle pairedHandle)
+                throw new InvalidOperationException("Paired fixture handle unavailable.");
+            var pairedAttempt = await PairedAttemptChecks.RunAsync(CoreWebView2.CreateFromComICoreWebView2(pairedHandle.CoreWebView2),
+                server, observers[0], sharedTrace, traceSessions[0], traceSessions[1]);
+            phase = "webui-draft";
+            var browserDraft = await WebUiDraftChecks.RunAsync(
+                CoreWebView2.CreateFromComICoreWebView2(pairedHandle.CoreWebView2), server.ComposerPage(), server.PairedPage());
 
             phase = "detach-with-behavior-preserved";
             foreach (var adapter in sharedAdapters) await adapter.DisposeAsync();
@@ -242,6 +306,17 @@ internal sealed class ProbeApp : Application
                 fixture_behavior_preserved = true,
                 progressive_stream_acknowledged = true,
                 shared_trace_schema = "suprachat-trace/v1",
+                attempt_bound_trace = pairedAttempt,
+                webui_draft = browserDraft,
+                paired_local_trace = new
+                {
+                    browser_loopback_and_terminal_observed = true,
+                    same_recorder_session_and_run = true,
+                    distinct_operation_ids = true,
+                    foreign_session_isolated = true,
+                    terminal_content_exported = false,
+                    causality_established = false
+                },
                 typed_events = sharedAdapters.Select(a => a.ObservedEvents).ToArray(),
                 typed_loss = sharedAdapters.Sum(a => a.DroppedObservations),
                 scope_exit_detached = replacement.IsStopped,
@@ -257,7 +332,19 @@ internal sealed class ProbeApp : Application
             };
         }
         catch (ProbeAssertionException ex) { failedCheck = ex.Check; }
-        catch { /* Fixed phase receipts only: no COM/URL/provider error details. */ }
+        catch (Exception ex)
+        {
+            failedCheck = ex switch
+            {
+                TimeoutException => "timeout",
+                OperationCanceledException => "cancelled",
+                IOException => "io",
+                UnauthorizedAccessException => "access-denied",
+                NullReferenceException => "missing-value",
+                InvalidOperationException => "invalid-state",
+                _ => "unexpected"
+            };
+        }
         finally
         {
             foreach (var adapter in sharedAdapters) { try { await adapter.DisposeAsync(); } catch { } }
@@ -267,6 +354,7 @@ internal sealed class ProbeApp : Application
             {
                 schema = "suprachat-webview-probe/v1", evidence = "WEBVIEW_NATIVE_OBSERVED",
                 fixture = "SYNTHETIC_LOOPBACK_ONLY", passed, phase, failed_check = failedCheck, details,
+                webui_draft_phase = WebUiDraftChecks.Phase,
                 native_review_phase = NativeReviewUiChecks.Phase,
                 qualification_scope = "NATIVE_SHARED_TRACE_SYNTHETIC_ONLY",
                 completeness = "UNKNOWN", production_admitted = false,
@@ -303,7 +391,7 @@ internal sealed class ProbeApp : Application
         if (!condition) throw new ProbeAssertionException(check);
     }
 
-    private sealed class ProbeAssertionException(string check) : Exception
+    internal sealed class ProbeAssertionException(string check) : Exception
     {
         public string Check { get; } = check;
     }

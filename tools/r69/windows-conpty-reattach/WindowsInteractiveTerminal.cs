@@ -1,26 +1,36 @@
 using System.Collections;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading.Channels;
 using Microsoft.Win32.SafeHandles;
 
 namespace SupraChat.Core;
 
+internal enum ConPtyOutputState { Pending, Eof, ReadFailed, ReceiverFailed }
+
 internal sealed class WindowsInteractiveTerminal
 {
     private const uint ExtendedStartup = 0x00080000;
     private const uint UnicodeEnvironment = 0x00000400;
     private const uint UseStandardHandles = 0x00000100;
+    private const uint CreateSuspended = 0x00000004;
     private static readonly IntPtr ConsoleStandardHandle = new(-1);
     private static readonly IntPtr PseudoConsoleAttribute = new(0x00020016);
     private readonly object _consoleGate = new();
+    private readonly object _scopeGate = new();
+    private WindowsOwnedProcessScope? _scope;
     private readonly Channel<string> _input = Channel.CreateBounded<string>(128);
     private IntPtr _console;
 
     internal Task<int> Completion { get; }
+    internal bool ScopeEmptyObserved { get; private set; }
+    internal ConPtyOutputState OutputState { get; private set; }
+    [SupportedOSPlatformGuard("windows")]
     internal static bool IsSupported => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763);
 
+    [SupportedOSPlatform("windows")]
     internal WindowsInteractiveTerminal(string executable, string arguments, string directory,
         IReadOnlyDictionary<string, string?>? environment, int columns, int rows, Action<string> output)
     {
@@ -43,12 +53,16 @@ internal sealed class WindowsInteractiveTerminal
         var result = CreatePseudoConsole(Size(columns, rows), consoleInput, consoleOutput, 0, out _console);
         Marshal.ThrowExceptionForHR(result);
         SafeFileHandle process;
+        WindowsOwnedProcessScope? scope = null;
         try
         {
-            process = StartProcess(executable, arguments, directory, environment, _console);
+            scope = new WindowsOwnedProcessScope();
+            process = StartProcess(executable, arguments, directory, environment, _console, scope);
+            _scope = scope;
         }
         catch
         {
+            scope?.Dispose();
             CloseConsole();
             throw;
         }
@@ -61,19 +75,33 @@ internal sealed class WindowsInteractiveTerminal
         var write = Task.Run(() => WriteInputAsync(inputPipe));
         Completion = Task.Run(async () =>
         {
-            using (process)
+            try
             {
-                try
+                using (process)
                 {
                     if (WaitForSingleObject(process, uint.MaxValue) != 0 || !GetExitCodeProcess(process, out var code))
                         throw new Win32Exception();
                     return unchecked((int)code);
                 }
+            }
+            finally
+            {
+                _input.Writer.TryComplete();
+                CloseConsole();
+                try
+                {
+                    await Task.WhenAll(read, write);
+                    OutputState = await read;
+                    await ObserveEmptyScopeAsync(scope);
+                    ScopeEmptyObserved = true;
+                }
                 finally
                 {
-                    _input.Writer.TryComplete();
-                    CloseConsole();
-                    await Task.WhenAll(read, write);
+                    lock (_scopeGate)
+                    {
+                        _scope = null;
+                        scope.Dispose();
+                    }
                 }
             }
         });
@@ -91,7 +119,17 @@ internal sealed class WindowsInteractiveTerminal
     internal void Stop()
     {
         _input.Writer.TryComplete();
-        _ = Task.Run(CloseConsole);
+        if (!IsSupported) return;
+        try { lock (_scopeGate) _scope?.RequestStop(); }
+        finally { _ = Task.Run(CloseConsole); }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task ObserveEmptyScopeAsync(WindowsOwnedProcessScope scope)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (scope.ReadActiveProcessCount() != 0)
+            await Task.Delay(50, deadline.Token);
     }
 
     private void CloseConsole()
@@ -106,21 +144,37 @@ internal sealed class WindowsInteractiveTerminal
             ClosePseudoConsole(console);
     }
 
-    private static void DrainOutput(SafeFileHandle pipe, Action<string> output)
+    private static ConPtyOutputState DrainOutput(SafeFileHandle pipe, Action<string> output)
     {
         using (pipe)
         using (var reader = new StreamReader(new FileStream(pipe, FileAccess.Read), new UTF8Encoding(false)))
+            return DrainOutput(reader, output);
+    }
+
+    internal static ConPtyOutputState DrainOutput(TextReader reader, Action<string> output)
+    {
+        const int brokenPipe = unchecked((int)0x8007006D);
+        var buffer = new char[4096];
+        var state = ConPtyOutputState.Eof;
+        while (true)
         {
-            var buffer = new char[4096];
+            int count;
             try
             {
-                int count;
-                while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
-                    output(new string(buffer, 0, count));
+                count = reader.Read(buffer, 0, buffer.Length);
             }
-            catch (IOException)
+            catch (IOException ex) when (ex.HResult == brokenPipe) { return state; }
+            catch (IOException) { return ConPtyOutputState.ReadFailed; }
+            if (count == 0) return state;
+
+            if (state == ConPtyOutputState.Eof)
             {
-                // The output pipe closes when the pseudoconsole exits.
+                try { output(new string(buffer, 0, count)); }
+                catch (Exception)
+                {
+                    // Keep the pipe draining for console teardown even if the receiver fails.
+                    state = ConPtyOutputState.ReceiverFailed;
+                }
             }
         }
     }
@@ -146,8 +200,9 @@ internal sealed class WindowsInteractiveTerminal
         }
     }
 
+    [SupportedOSPlatform("windows")]
     private static SafeFileHandle StartProcess(string executable, string arguments, string directory,
-        IReadOnlyDictionary<string, string?>? overrides, IntPtr console)
+        IReadOnlyDictionary<string, string?>? overrides, IntPtr console, WindowsOwnedProcessScope scope)
     {
         nuint size = 0;
         _ = InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
@@ -188,10 +243,22 @@ internal sealed class WindowsInteractiveTerminal
             };
             var command = new StringBuilder($"\"{executable}\" {arguments}");
             if (!CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, false,
-                    ExtendedStartup | UnicodeEnvironment, environment, directory, ref startup, out var info))
+                    ExtendedStartup | UnicodeEnvironment | CreateSuspended, environment, directory, ref startup, out var info))
                 throw new Win32Exception();
             using var thread = new SafeFileHandle(info.Thread, ownsHandle: true);
-            return new SafeFileHandle(info.Process, ownsHandle: true);
+            var process = new SafeFileHandle(info.Process, ownsHandle: true);
+            try
+            {
+                scope.AttachSuspendedRoot(process);
+                if (ResumeThread(thread) != 1) throw new Win32Exception();
+                return process;
+            }
+            catch
+            {
+                TerminateProcess(process, 1);
+                process.Dispose();
+                throw;
+            }
         }
         finally
         {
@@ -255,4 +322,8 @@ internal sealed class WindowsInteractiveTerminal
     private static extern uint WaitForSingleObject(SafeFileHandle handle, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(SafeFileHandle thread);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(SafeFileHandle process, uint exitCode);
 }

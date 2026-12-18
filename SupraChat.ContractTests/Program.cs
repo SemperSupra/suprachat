@@ -5,6 +5,24 @@ using Avalonia.Automation.Provider;
 using SupraChat;
 using SupraChat.Core;
 
+if (args is ["--synthetic-terminal-detached-child"])
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+    WindowsOwnedProcessScopeChecks.LaunchDetachedFixtureChild();
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--synthetic-mission-process-fixture")
+{
+    MissionEffectFenceChecks.RunProcessFixture();
+    return;
+}
+if (args.Length == 1 && args[0] == "--synthetic-mission-validator-fixture")
+{
+    MissionEffectFenceChecks.RunValidatorFixture();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--synthetic-jsonrpc-control-fixture")
 {
     await GovernedControlChecks.RunRpcFixtureAsync();
@@ -84,6 +102,11 @@ finally
 Console.WriteLine("Startup lifecycle diagnostic producer checks PASS (bounded categorical evidence only)");
 
 BrokerContractTests.Run();
+MissionUnderstandingChecks.Run();
+MissionEffectFenceChecks.Run();
+await MissionEffectFenceChecks.RunProcessChecksAsync();
+RuntimeCapacityProjectionChecks.Run();
+ConvergenceCrossProjectionChecks.Run();
 SupraChat.ContractTests.SharedSessionAdversarialChecks.Run();
 
 var attempt = SiwcProtocol.CreateAuthorization(
@@ -761,6 +784,13 @@ var appXamlPath = Path.Combine("SupraChat", "App.axaml");
 Require(File.ReadAllText(appXamlPath).Contains("RequestedThemeVariant=\"Default\"", StringComparison.Ordinal),
     "application must follow the platform theme/high-contrast preference");
 
+ConversationLifecycleChecks.Run();
+InteractionCorrelationChecks.Run();
+ConversationInteractionJoinChecks.Run();
+TurnScopedTraceCorrelationChecks.Run();
+PairedAttemptEvidenceChecks.Run();
+UsageCorrelationChecks.Run();
+BlackBoxBehaviorChecks.Run();
 await TrafficTraceChecks.RunAsync();
 await OwnedTransportTraceChecks.RunAsync();
 await GovernedControlChecks.RunAsync();
@@ -778,4 +808,6 @@ await SupraChat.ContractTests.ManagedUserscriptLifecycleTests.RunAsync();
 await SupraChat.ContractTests.CodexEgressFlowOracleTests.RunAsync();
 await SupraChat.ContractTests.FirstPartyHilAndParityDriftTests.RunAsync();
 await SupraChat.ContractTests.CockpitBridgeAndEntitlementTests.RunAsync();
+await LocalInteractionLogChecks.RunAsync();
+if (OperatingSystem.IsWindows()) await WindowsOwnedProcessScopeChecks.RunAsync();
 Console.WriteLine("SupraChat contract checks PASS");

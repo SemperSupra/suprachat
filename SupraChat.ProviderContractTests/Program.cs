@@ -53,6 +53,47 @@ Assert(!ProviderAdmission.Evaluate(a, Caps("mock-a") with { Revision = "old" }, 
 Assert(ProviderAdmission.CompareReplay(opA, opA with { }) == "IDENTICAL_REPLAY", "identical replay recognized");
 Assert(ProviderAdmission.CompareReplay(opA, opA with { RequestDigest = new string('b', 64) }) == "REPLAY_CONFLICT", "changed payload refused");
 Assert(ProviderAdmission.CompareReplay(opA, opB) == "DISTINCT_OPERATION", "distinct operations");
+var webV2 = a with
+{
+    Schema = ProviderAdmission.BindingSchemaV2,
+    Surface = ProviderSurface.Web,
+    WebProfileRef = "local-profile"
+};
+var webOpV2 = Operation(webV2, "web-op") with
+{
+    Schema = ProviderAdmission.OperationSchemaV2,
+    IntendedSurface = ProviderSurface.Web,
+    WebProfileRef = "local-profile"
+};
+string EvaluateV2(ProviderBinding binding, ProviderOperation operation) =>
+    ProviderAdmission.Evaluate(binding, Caps(binding.ProviderId), operation).Code;
+Assert(EvaluateV2(webV2, webOpV2) == "ADMITTED", "v2 exact Web intent and profile admitted");
+Assert(EvaluateV2(webV2, webOpV2 with { IntendedSurface = ProviderSurface.Api }) == "SURFACE_MISMATCH", "Web binding refuses API intent");
+Assert(EvaluateV2(webV2 with { Surface = ProviderSurface.Api }, webOpV2) == "SURFACE_MISMATCH", "API binding refuses Web intent");
+Assert(EvaluateV2(webV2, webOpV2 with { IntendedSurface = null }) == "INVALID_OPERATION_SURFACE", "omitted surface refused");
+Assert(EvaluateV2(webV2, webOpV2 with { IntendedSurface = (ProviderSurface)99 }) == "INVALID_OPERATION_SURFACE", "unknown surface refused");
+Assert(EvaluateV2(webV2, webOpV2 with { WebProfileRef = "other-profile" }) == "WEB_PROFILE_MISMATCH", "different Web profile refused");
+Assert(EvaluateV2(webV2, webOpV2 with { WebProfileRef = null }) == "INVALID_WEB_PROFILE", "omitted operation profile refused");
+Assert(EvaluateV2(webV2 with { WebProfileRef = null }, webOpV2) == "INVALID_WEB_PROFILE", "omitted binding profile refused");
+Assert(EvaluateV2(webV2, webOpV2 with { WebProfileRef = "https://example.test/" }) == "INVALID_WEB_PROFILE", "URL is not a profile alias");
+Assert(EvaluateV2(webV2, webOpV2 with { BindingRevision = 2 }) == "STALE_GENERATION", "schema v2 preserves revision fence");
+Assert(EvaluateV2(webV2, webOpV2 with { Schema = ProviderAdmission.OperationSchema }) == "SCHEMA_UNSUPPORTED", "v1 operation cannot downgrade v2 binding");
+Assert(EvaluateV2(a, webOpV2) == "SCHEMA_UNSUPPORTED", "v2 operation cannot use a v1 binding");
+Assert(EvaluateV2(a, opA with { IntendedSurface = ProviderSurface.Web }) == "SCHEMA_FIELD_MISMATCH", "v1 cannot carry v2 intent");
+Assert(EvaluateV2(a with { WebProfileRef = "local-profile" }, opA) == "SCHEMA_FIELD_MISMATCH", "v1 cannot carry v2 binding profile");
+var apiV2 = a with { Schema = ProviderAdmission.BindingSchemaV2 };
+var apiOpV2 = opA with { Schema = ProviderAdmission.OperationSchemaV2, IntendedSurface = ProviderSurface.Api };
+Assert(EvaluateV2(apiV2, apiOpV2) == "ADMITTED", "v2 API intent needs no browser profile");
+Assert(EvaluateV2(apiV2, apiOpV2 with { WebProfileRef = "local-profile" }) == "WEB_PROFILE_NOT_APPLICABLE", "API operation refuses Web profile");
+Assert(EvaluateV2(apiV2 with { WebProfileRef = "local-profile" }, apiOpV2) == "WEB_PROFILE_NOT_APPLICABLE", "API binding refuses Web profile");
+Assert(ProviderAdmission.CompareReplay(webOpV2, webOpV2 with { }) == "IDENTICAL_REPLAY", "exact v2 replay recognized");
+Assert(ProviderAdmission.CompareReplay(webOpV2, webOpV2 with { IntendedSurface = ProviderSurface.Api }) == "REPLAY_CONFLICT", "intent changes immutable replay");
+Assert(ProviderAdmission.CompareReplay(webOpV2, webOpV2 with { WebProfileRef = "other-profile" }) == "REPLAY_CONFLICT", "profile changes immutable replay");
+var legacyJson = System.Text.Json.JsonSerializer.Serialize(opA);
+Assert(!legacyJson.Contains("IntendedSurface") && !legacyJson.Contains("WebProfileRef"), "v1 wire shape unchanged");
+var v2Json = System.Text.Json.JsonSerializer.Serialize(webOpV2);
+Assert(System.Text.Json.JsonSerializer.Deserialize<ProviderOperation>(v2Json) == webOpV2, "v2 operation round trips");
+
 var events = new[]
 {
     new ProviderEvent("op-1", 0, ProviderEventKind.Delta),

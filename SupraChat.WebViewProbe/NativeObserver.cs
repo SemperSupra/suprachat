@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
+using SupraChat.Core;
 
 namespace SupraChat.WebViewProbe;
 
@@ -11,6 +12,7 @@ internal sealed class NativeObserver : IDisposable
     private readonly Uri _origin;
     private readonly string _pathPrefix;
     private readonly Dictionary<string, string> _requests = new();
+    private readonly List<string> _pairedActions = new();
     private readonly List<(CoreWebView2DevToolsProtocolEventReceiver Receiver,
         EventHandler<CoreWebView2DevToolsProtocolEventReceivedEventArgs> Handler)> _subscriptions = new();
     private bool _disposed;
@@ -24,6 +26,8 @@ internal sealed class NativeObserver : IDisposable
     public bool FixtureFailed => _core.DocumentTitle == "fixture-failed";
     public string RuntimeVersion => _core.Environment.BrowserVersionString;
     public bool CompareResources { get; }
+    internal string ReadPairedActionStreamAlias(TraceNormalizer trace, LocalTraceSession session, int occurrence = 0) =>
+        trace.StreamAlias(session, _pairedActions[occurrence]);
     private readonly bool _ownsNetworkDomain;
 
     public NativeObserver(IntPtr handle, Uri origin, string nonce, string session, bool compareResources = true, bool ownsNetworkDomain = false)
@@ -60,7 +64,7 @@ internal sealed class NativeObserver : IDisposable
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Host != _origin.Host || uri.Port != _origin.Port ||
             uri.Scheme is not ("http" or "ws") || !uri.AbsolutePath.StartsWith(_pathPrefix, StringComparison.Ordinal)) return null;
         var route = uri.AbsolutePath[_pathPrefix.Length..];
-        return route is "page" or "stream" or "events" or "cancel" or "socket" or "ack" ? route : null;
+        return route is "page" or "stream" or "events" or "cancel" or "socket" or "ack" or "paired-action" ? route : null;
     }
 
     private void Count(string key) => Counts[key] = Counts.GetValueOrDefault(key) + 1;
@@ -81,6 +85,7 @@ internal sealed class NativeObserver : IDisposable
                 var route = Route(url);
                 if (route is null) return;
                 if (_requests.Count >= 64 && !_requests.ContainsKey(id)) { CallbackFailed = true; return; }
+                if (route == "paired-action" && !_requests.ContainsKey(id)) _pairedActions.Add(id);
                 _requests[id] = route;
                 // Synthetic-only, run-local identifiers; receipts export only alias counts.
                 RequestAliases.Add(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_pathPrefix + id))));

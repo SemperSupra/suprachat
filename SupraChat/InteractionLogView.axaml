@@ -1,0 +1,90 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="SupraChat.InteractionLogView"
+             AutomationProperties.Name="SupraChat interaction log"
+             AutomationProperties.AutomationId="InteractionLog.View">
+  <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10">
+    <WrapPanel ItemSpacing="8">
+      <Button x:Name="ShowLibrary" Content="Saved exchanges" Click="ShowLibrary_Click"
+              AutomationProperties.AutomationId="InteractionLog.ShowSaved" />
+      <Button x:Name="ShowEditor" Content="Add exchange" Click="ShowEditor_Click"
+              AutomationProperties.AutomationId="InteractionLog.ShowEditor" />
+    </WrapPanel>
+    <Grid Grid.Row="1" x:Name="LogContent">
+        <Grid x:Name="Library" RowDefinitions="Auto,125,Auto,*,Auto,*" RowSpacing="6">
+          <WrapPanel ItemSpacing="8">
+            <ComboBox x:Name="PurposeFilter" SelectedIndex="0"
+                      AutomationProperties.Name="Filter exchanges by purpose">
+              <ComboBoxItem Content="All exchanges" />
+              <ComboBoxItem Content="Coworking" />
+              <ComboBoxItem Content="Other" />
+              <ComboBoxItem Content="Unclassified" />
+            </ComboBox>
+            <TextBox x:Name="LogSearch" MinWidth="170" PlaceholderText="Work item or session"
+                     AutomationProperties.Name="Filter by work item or session" />
+            <Button Content="Refresh" Click="Refresh_Click" />
+          </WrapPanel>
+          <ListBox x:Name="SavedExchanges" Grid.Row="1"
+                   AutomationProperties.Name="Saved exchanges"
+                   AutomationProperties.AutomationId="InteractionLog.Exchanges">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding Display}" TextTrimming="CharacterEllipsis" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+            <ComboBox x:Name="SavedPurpose" AutomationProperties.Name="Saved exchange purpose" />
+            <TextBox x:Name="SavedWorkItem" Grid.Column="1" PlaceholderText="Work item (optional)" MaxLength="160"
+                     AutomationProperties.Name="Saved exchange work item" />
+            <Button x:Name="UpdateClassification" Grid.Column="2" Content="Update grouping"
+                    Click="UpdateClassification_Click" />
+          </Grid>
+          <TextBox x:Name="SavedPrompt" Grid.Row="3" AcceptsReturn="True" IsReadOnly="True" TextWrapping="Wrap"
+                   PlaceholderText="Prompt or command"
+                   AutomationProperties.AutomationId="InteractionLog.SavedPrompt"
+                   AutomationProperties.Name="Saved prompt or command" />
+          <TextBlock x:Name="SavedDetails" Grid.Row="4" TextWrapping="Wrap" />
+          <TextBox x:Name="SavedResponse" Grid.Row="5" AcceptsReturn="True" IsReadOnly="True" TextWrapping="Wrap"
+                   PlaceholderText="Response or output"
+                   AutomationProperties.AutomationId="InteractionLog.SavedResponse"
+                   AutomationProperties.Name="Saved response or output" />
+        </Grid>
+        <Grid x:Name="Editor" IsVisible="False" RowDefinitions="Auto,Auto,Auto,*,Auto,*,Auto" RowSpacing="6">
+          <TextBlock x:Name="EntrySession" TextWrapping="Wrap" />
+          <WrapPanel Grid.Row="1" ItemSpacing="8">
+            <Button Content="Load last terminal exchange" x:Name="LoadTerminal"
+                    Click="LoadTerminal_Click" AutomationProperties.AutomationId="InteractionLog.LoadTerminal" />
+            <Button Content="New WebUI entry" Click="StartWebEntry_Click"
+                    AutomationProperties.AutomationId="InteractionLog.NewWebUi" />
+          </WrapPanel>
+          <Grid Grid.Row="2" ColumnDefinitions="Auto,*" ColumnSpacing="8">
+            <ComboBox x:Name="NewPurpose" SelectedIndex="0"
+                      AutomationProperties.AutomationId="InteractionLog.Purpose"
+                      AutomationProperties.Name="Exchange purpose" />
+            <TextBox x:Name="NewWorkItem" Grid.Column="1" PlaceholderText="Work item (optional)" MaxLength="160"
+                     AutomationProperties.AutomationId="InteractionLog.WorkItem"
+                     AutomationProperties.Name="Exchange work item" />
+          </Grid>
+          <TextBox x:Name="NewPrompt" Grid.Row="3" AcceptsReturn="True" TextWrapping="Wrap"
+                   PlaceholderText="Prompt or command" MaxLength="262144"
+                   AutomationProperties.AutomationId="InteractionLog.Prompt"
+                   AutomationProperties.Name="Prompt or command to save" />
+          <TextBlock x:Name="NewDetails" Grid.Row="4" TextWrapping="Wrap" />
+          <TextBox x:Name="NewResponse" Grid.Row="5" AcceptsReturn="True" TextWrapping="Wrap"
+                   PlaceholderText="Response or output" MaxLength="262144"
+                   AutomationProperties.AutomationId="InteractionLog.Response"
+                   AutomationProperties.Name="Response or output to save" />
+          <Button Grid.Row="6" Content="Save on this device" Click="Save_Click"
+                  AutomationProperties.AutomationId="InteractionLog.Save" />
+        </Grid>
+    </Grid>
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+      <TextBlock x:Name="LogStatus" TextWrapping="Wrap" VerticalAlignment="Center"
+                 AutomationProperties.AutomationId="InteractionLog.Status"
+                 AutomationProperties.LiveSetting="Polite" />
+      <Button x:Name="CloseLog" Grid.Column="1" Content="Back to workbench" Click="Close_Click"
+              AutomationProperties.AutomationId="InteractionLog.Close" />
+    </Grid>
+  </Grid>
+</UserControl>

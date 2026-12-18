@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace SupraChat.Core;
 
-/// <summary>Explicit local-session binding. Recorder failure never changes a provider operation.</summary>
+/// <summary>Explicit local-session binding. Recorder failure never changes the observed operation.</summary>
 public sealed class OwnedTransportTrace
 {
     private readonly TraceNormalizer _normalizer;
@@ -26,7 +26,7 @@ public sealed class OwnedTransportTrace
         {
             if (!_normalizer.IsCapturing(_session)) return;
             _normalizer.TryObserve(_session, new TraceObservation(surface, adapter, direction, kind,
-                Origin: surface == TraceSurface.CodexJsonRpc ? null : "https://api.openai.com/",
+                Origin: surface is TraceSurface.CodexJsonRpc or TraceSurface.SessionTerminal ? null : "https://api.openai.com/",
                 RequestId: requestId ?? correlationId, StreamId: correlationId, ByteCount: byteCount, Status: status, Outcome: outcome));
         }
         catch { Interlocked.Increment(ref _recorderFailures); }

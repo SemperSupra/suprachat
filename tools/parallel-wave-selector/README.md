@@ -4,11 +4,16 @@ A pure Go 1.23 standard-library command for picking the **maximum number of comp
 
 ## Local use
 
-From a trusted local workspace where the public `suprachat/` and private `suprachat-private/` checkouts are sibling directories:
+For live work, follow the [verified private workset procedure](../../docs/PARALLEL_WORKING.md#verified-private-workset-pointer). Use the exact private checkout selected by the latest reconciled DLE checkpoint. If the optional pointer is unavailable, hold manifest-dependent packages and continue separately authorized READY work from the DLE.
+
+From the public repository root, exercise the critic and selector with the public synthetic fixture:
 
 ```powershell
-python tools/qualification/validate_parallel_workset.py ../suprachat-private/worksets/parallel-batches-r48.json
-go run ./tools/parallel-wave-selector -manifest ../suprachat-private/worksets/parallel-batches-r48.json -public-slots 2 -local-slots 0
+$fixture = (Resolve-Path -LiteralPath 'tools/qualification/fixtures/parallel_workset_synthetic.json').Path
+python tools/qualification/validate_parallel_workset.py $fixture
+if ($LASTEXITCODE -ne 0) { throw 'WORKSET_CRITIC_FAILED' }
+go -C tools/parallel-wave-selector run . -manifest $fixture -public-slots 2 -local-slots 0
+if ($LASTEXITCODE -ne 0) { throw 'READY_WAVE_SELECTION_FAILED' }
 ```
 
 The first command is the **separate R48 fail-closed schema/authority critic**; do not skip it. The second selects a deterministic maximal safe wave with an admitted concurrency limit and returns task cards, ready/deferred/held IDs, and explicit zero-authority flags. `-local-slots 0` is the intended behavior when the local actor is out of quota. The manifest is private; **never upload the private file, credentials, raw workcell information, or actor context to public GHA.** Only in-memory synthetic test data is used in public CI.

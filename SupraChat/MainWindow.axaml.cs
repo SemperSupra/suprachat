@@ -1,9 +1,12 @@
 using System.Diagnostics;
+using Avalonia;
 using System.Text.Json;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using SupraChat.Core;
@@ -36,6 +39,12 @@ public partial class MainWindow : Window
     private NativeReviewOwnerLifetime? _nativeMetadataOwnerLifetime;
     private SharedSessionLedger? _nativeMetadataLedger;
     private int _chatWebViewMountEpoch;
+    private bool _focusChatWhenVisible;
+    private WindowsChatFocusHandoff? _chatFocusHandoff;
+    private WindowsWebUiDocument? _chatDraftDocument;
+    private readonly DesktopLivenessObservation? _desktopLiveness;
+    private IWindowsWebView2PlatformHandle? _chatDraftAdapter;
+    private IntPtr _chatDraftHandle;
     private string _nativeMetadataOutputDirectory = Path.Combine(AppState.DirectoryPath, "metadata-experiments");
 
     public MainWindow()
@@ -43,10 +52,67 @@ public partial class MainWindow : Window
         _responses = new ResponsesClient(_trace.Binding, _trace.Controls);
         _core = new SupraChatCore(responses: _responses);
         InitializeComponent();
+        // Observation only. Hooks installed after XAML loading; absence of an
+        // earlier event is not evidence that the event did not occur.
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.HookInstalled);
+        ChatView.AdapterCreated += (_, _) => StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.AdapterCreated);
+        ChatView.AttachedToVisualTree += (_, _) => StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.VisualAttached);
+        ChatView.DetachedFromVisualTree += (_, _) => StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.VisualDetached);
+        RootTabs.SelectionChanged += (_, e) =>
+        {
+            if (ReferenceEquals(e.Source, RootTabs))
+                StartupLifecycleObservation.WriteWebViewStage(RootTabs.SelectedIndex == 0
+                    ? WebViewLifetimeStage.ChatTabSelected : WebViewLifetimeStage.OtherTabSelected);
+        };
+        Closed += (_, _) => StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.WindowClosed);
+        SessionsWorkbench.TerminalTrace = _trace.Binding;
+        SessionsWorkbench.ReadPairedWebUi = () => (
+            OperatingSystem.IsWindows() && ChatView.TryGetPlatformHandle() is IWindowsWebView2PlatformHandle
+                { CoreWebView2: var handle } && handle != IntPtr.Zero,
+            ChatView.IsVisible && ReferenceEquals(RootTabs.SelectedItem, SessionsTab));
+        SessionsWorkbench.RequestPairedWebUiText = RequestPairedWebUiTextAsync;
         ChatView.AttachedToVisualTree += (_, _) =>
             StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, ++_chatWebViewMountEpoch);
         ChatView.DetachedFromVisualTree += (_, _) =>
             StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Detached, _chatWebViewMountEpoch);
+        ChatView.AdapterCreated += (_, e) =>
+        {
+            if (e.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle adapter) return;
+            ResetChatDraftDocument();
+            var handle = adapter.CoreWebView2;
+            if (handle != IntPtr.Zero)
+            {
+                try { AttachChatDraftDocument(adapter, handle); }
+                catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
+                {
+                    // Retry attachment when the desktop has a usable native handle.
+                }
+            }
+            _chatFocusHandoff?.Dispose();
+            _chatFocusHandoff = WindowsChatFocusHandoff.TryAttach(adapter, FocusFromPairedChat);
+        };
+        ChatView.AdapterDestroyed += (_, e) =>
+        {
+            if (ReferenceEquals(_chatDraftAdapter, e.TryGetPlatformHandle())) ResetChatDraftDocument();
+            if (_chatFocusHandoff is not { } handoff ||
+                !ReferenceEquals(handoff.Adapter, e.TryGetPlatformHandle())) return;
+            _chatFocusHandoff = null;
+            handoff.Dispose();
+        };
+        RootTabs.SelectionChanged += (_, e) =>
+        {
+            if (!ReferenceEquals(e.Source, RootTabs)) return;
+            if (!ReferenceEquals(RootTabs.SelectedItem, SessionsTab)) SessionsWorkbench.EndLocalControl();
+            UpdateChatViewport();
+        };
+        SessionsWorkbench.PairedChatLayoutChanged += (_, _) => UpdateChatViewport();
+        SessionsWorkbench.PairedChatFocusRequested += (_, _) =>
+        {
+            if (!ReferenceEquals(RootTabs.SelectedItem, SessionsTab)) return;
+            _focusChatWhenVisible = true;
+            UpdateChatViewport();
+        };
+        LayoutUpdated += (_, _) => UpdateChatViewport();
         if (OperatingSystem.IsWindows())
             _nativeMetadataOwnerLifetime = NativeReviewOwnerLifetime.Attach(this, () => _nativeMetadataWindow as NativeMetadataReviewWindow);
         ShowTrace("status");
@@ -55,7 +121,7 @@ public partial class MainWindow : Window
         if (string.Equals(initialTab, "Sessions", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(initialTab, "3", StringComparison.OrdinalIgnoreCase))
         {
-            RootTabs.SelectedIndex = 3;
+            RootTabs.SelectedItem = SessionsTab;
         }
         Opened += async (_, _) =>
         {
@@ -77,7 +143,108 @@ public partial class MainWindow : Window
                 });
         };
         ScalingChanged += (_, _) => RefreshAccessibilityStatus();
+        _desktopLiveness = DesktopLivenessObservation.TryStart(
+            Environment.GetEnvironmentVariable("SUPRACHAT_DESKTOP_LIVENESS_FILE"), Dispatcher,
+            () => _chatDraftDocument?.LastRendererObservation ?? DesktopRendererObservation.Unobserved);
         _ = InitializeAgentLabAsync();
+    }
+
+    private async Task<WindowsWebUiDraft.Result> RequestPairedWebUiTextAsync(string? conversationUrl, string scope,
+        string? revision, string? draft, CancellationToken token, bool diagnosticOnly)
+    {
+        if (!ReferenceEquals(RootTabs.SelectedItem, SessionsTab) || !ChatView.IsVisible ||
+            ChatView.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle { CoreWebView2: var handle } adapter ||
+            handle == IntPtr.Zero)
+            return new("WEBUI_NOT_VISIBLE");
+        var binding = ChatGptControlContract.Inspect(conversationUrl);
+        if (!binding.Recognized) return new("CONVERSATION_BINDING_REQUIRED");
+        try
+        {
+            var document = AttachChatDraftDocument(adapter, handle);
+            var source = document.Core.Source;
+            var actual = ChatGptControlContract.Inspect(source);
+            if (!actual.Recognized || actual.CanonicalUrl != binding.CanonicalUrl)
+                return new("CONVERSATION_CHANGED");
+            return await WindowsWebUiDraft.RequestAsync(document, source, scope, revision, draft, token, diagnosticOnly);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
+        {
+            return new(draft is null ? "WEBUI_UNAVAILABLE" : "DRAFT_STATE_UNKNOWN");
+        }
+    }
+
+    private WindowsWebUiDocument AttachChatDraftDocument(IWindowsWebView2PlatformHandle adapter, IntPtr handle)
+    {
+        if (_chatDraftDocument is { } document && ReferenceEquals(_chatDraftAdapter, adapter) && _chatDraftHandle == handle)
+            return document;
+        ResetChatDraftDocument();
+        _chatDraftDocument = new(Microsoft.Web.WebView2.Core.CoreWebView2.CreateFromComICoreWebView2(handle));
+        _chatDraftAdapter = adapter;
+        _chatDraftHandle = handle;
+        return _chatDraftDocument;
+    }
+
+    private void ResetChatDraftDocument()
+    {
+        _chatDraftDocument?.Dispose();
+        _chatDraftDocument = null;
+        _chatDraftAdapter = null;
+        _chatDraftHandle = IntPtr.Zero;
+    }
+
+    // Both ChatGPT and the paired Sessions layout can present the same native child.
+    // Its visual parent stays attached when either viewport changes or is hidden.
+    // LayoutUpdated also handles resize, scaling, and template layout changes.
+    private void UpdateChatViewport()
+    {
+        var viewport = RootTabs.SelectedIndex == 0
+            ? ChatViewportSlot
+            : ReferenceEquals(RootTabs.SelectedItem, SessionsTab) ? SessionsWorkbench.PairedChatViewport : null;
+        if (viewport is null)
+        {
+            _focusChatWhenVisible = false;
+            ChatView.IsVisible = false;
+            ChatViewportLayer.IsHitTestVisible = false;
+            return;
+        }
+
+        var position = viewport.TranslatePoint(new Point(0, 0), ChatViewportLayer);
+        var bounds = viewport.Bounds;
+        if (position is not { } origin || bounds.Width <= 0 || bounds.Height <= 0 ||
+            !double.IsFinite(origin.X) || !double.IsFinite(origin.Y))
+        {
+            ChatView.IsVisible = false;
+            ChatViewportLayer.IsHitTestVisible = false;
+            return;
+        }
+
+        if (Canvas.GetLeft(ChatView) != origin.X) Canvas.SetLeft(ChatView, origin.X);
+        if (Canvas.GetTop(ChatView) != origin.Y) Canvas.SetTop(ChatView, origin.Y);
+        if (ChatView.Width != bounds.Width) ChatView.Width = bounds.Width;
+        if (ChatView.Height != bounds.Height) ChatView.Height = bounds.Height;
+        ChatViewportLayer.IsHitTestVisible = true;
+        ChatView.IsVisible = true;
+        if (_focusChatWhenVisible)
+        {
+            _focusChatWhenVisible = false;
+            ChatView.Focus();
+        }
+    }
+
+    private bool FocusFromPairedChat(bool reverse)
+    {
+        if (!IsActive || !ChatView.IsVisible || !ReferenceEquals(RootTabs.SelectedItem, SessionsTab) ||
+            SessionsWorkbench.PairedChatExitFocusTarget is not
+                { IsEffectivelyVisible: true, IsEffectivelyEnabled: true, Focusable: true } target ||
+            TryGetPlatformHandle() is not { Handle: var window } ||
+            !WindowsChatFocusHandoff.IsActiveHost(window))
+            return false;
+
+        if (!target.Focus(NavigationMethod.Tab, reverse ? KeyModifiers.Shift : KeyModifiers.None))
+            return false;
+
+        // Avalonia can change logical focus while WebView2's child HWND still has native focus.
+        return WindowsChatFocusHandoff.TryFocusHost(window) && target.IsFocused;
     }
 
     private void MainWindow_KeyDown(object? sender, KeyEventArgs e)
@@ -92,8 +259,9 @@ public partial class MainWindow : Window
         switch (e.Key)
         {
             case Key.D1:
+                _focusChatWhenVisible = true;
                 RootTabs.SelectedIndex = 0;
-                ChatView.Focus();
+                UpdateChatViewport();
                 e.Handled = true;
                 break;
             case Key.D2:
@@ -106,7 +274,7 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 break;
             case Key.D4:
-                RootTabs.SelectedIndex = 3;
+                RootTabs.SelectedItem = SessionsTab;
                 e.Handled = true;
                 break;
             case Key.L:
@@ -152,6 +320,7 @@ public partial class MainWindow : Window
             $"Interface scale {_accessibilityPreferences.InterfaceScale * 100:0}% · " +
             $"reduced motion {(_accessibilityPreferences.ReducedMotion ? "on" : "off")} · " +
             $"keyboard {AccessibilityContract.PrimaryModifierName}++/-/0";
+        AutomationProperties.SetName(AccessibilityPreferencesStatus, AccessibilityPreferencesStatus.Text);
         RefreshAccessibilityStatus();
     }
 
@@ -391,13 +560,30 @@ public partial class MainWindow : Window
         }
     }
 
-    private void Back_Click(object? sender, RoutedEventArgs e) => ChatView.GoBack();
-    private void Forward_Click(object? sender, RoutedEventArgs e) => ChatView.GoForward();
-    private void Reload_Click(object? sender, RoutedEventArgs e) => ChatView.Refresh();
-    private void Home_Click(object? sender, RoutedEventArgs e) => ChatView.Navigate(new Uri("https://chatgpt.com/"));
+    private void Back_Click(object? sender, RoutedEventArgs e)
+    {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.BackRequested);
+        ChatView.GoBack();
+    }
+    private void Forward_Click(object? sender, RoutedEventArgs e)
+    {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.ForwardRequested);
+        ChatView.GoForward();
+    }
+    private void Reload_Click(object? sender, RoutedEventArgs e)
+    {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.ReloadRequested);
+        ChatView.Refresh();
+    }
+    private void Home_Click(object? sender, RoutedEventArgs e)
+    {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.HomeRequested);
+        ChatView.Navigate(new Uri("https://chatgpt.com/"));
+    }
 
     private void ChatView_EnvironmentRequested(object? sender, WebViewEnvironmentRequestedEventArgs e)
     {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.EnvironmentRequested);
         StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.EnvironmentRequested, _chatWebViewMountEpoch);
         var webRoot = Path.Combine(AppState.DirectoryPath, "webview");
         Directory.CreateDirectory(webRoot);
@@ -421,14 +607,17 @@ public partial class MainWindow : Window
             gtk.BaseDataDirectory = Path.Combine(webRoot, "linux", "data");
             gtk.BaseCacheDirectory = Path.Combine(webRoot, "linux", "cache");
         }
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.EnvironmentReturned);
         StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.EnvironmentConfigured, _chatWebViewMountEpoch);
     }
 
     private void ChatView_NavigationCompleted(object? sender, WebViewNavigationCompletedEventArgs e)
     {
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.NavigationCompletedEntered);
         StartupLifecycleObservation.WriteChatWebViewStage(
             e.IsSuccess ? ChatWebViewStage.NavigationSucceeded : ChatWebViewStage.NavigationFailed, _chatWebViewMountEpoch);
         UpdatePlanIndicatorFromUri(ChatView.Source);
+        StartupLifecycleObservation.WriteWebViewStage(WebViewLifetimeStage.NavigationCompletedReturned);
     }
 
     private bool _isExplicitWorkPlanSelected;
@@ -1954,7 +2143,12 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _desktopLiveness?.Dispose();
         StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.WindowClosed, _chatWebViewMountEpoch);
+        SessionsWorkbench.EndLocalControl();
+        ResetChatDraftDocument();
+        _chatFocusHandoff?.Dispose();
+        _chatFocusHandoff = null;
         _nativeMetadataWindow?.Close();
         _trace.Dispose();
         try

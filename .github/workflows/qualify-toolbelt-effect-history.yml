@@ -1,0 +1,51 @@
+name: Qualify synthetic effect history after authority change
+on:
+  pull_request:
+    paths:
+      - 'tools/qualification/toolbelt-effect-history/**'
+      - '.github/workflows/qualify-toolbelt-effect-history.yml'
+permissions:
+  contents: read
+jobs:
+  effect-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: ba582f4c233b994fad616bf5d789b5e57d968454
+          path: _replay_donor
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: afce4f136219c2570f193136b1ea84a8ea1ab7a7
+          path: _race_donor
+          persist-credentials: false
+      - name: Characterize owned resource history
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          replay="$GITHUB_WORKSPACE/_replay_donor"
+          race="$GITHUB_WORKSPACE/_race_donor"
+          test "$(git -C "$replay" rev-parse HEAD)" = ba582f4c233b994fad616bf5d789b5e57d968454
+          test "$(git -C "$race" rev-parse HEAD)" = afce4f136219c2570f193136b1ea84a8ea1ab7a7
+          test "$(git -C "$replay" hash-object experiments/mcp-durable-replay/fixture.py)" = 59010c780fad20da64675000c1f217e4d4fc9eda
+          test "$(git -C "$race" hash-object experiments/mcp-revocation-race/fixture.py)" = b1f73b7099744c744ab407f2a0105c8ffe699cd7
+          python3 tools/qualification/toolbelt-effect-history/probe.py \
+            "$replay/experiments/mcp-durable-replay/fixture.py" \
+            "$race/experiments/mcp-revocation-race/fixture.py" \
+            "$RUNNER_TEMP/r13-effect-history.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r13-effect-history
+          path: ${{ runner.temp }}/r13-effect-history.json
+          retention-days: 7
+          if-no-files-found: warn

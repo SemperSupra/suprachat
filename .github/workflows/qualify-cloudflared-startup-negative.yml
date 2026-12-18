@@ -1,0 +1,33 @@
+name: Qualify native cloudflared pre-URL negative controls
+on:
+  pull_request:
+    paths:
+      - 'tools/qualification/cloudflared-startup/**'
+      - '.github/workflows/qualify-cloudflared-startup-negative.yml'
+permissions:
+  contents: read
+jobs:
+  native-startup-negative:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run source-category offline controls
+        run: python3 -m unittest discover -s tools/qualification/cloudflared-startup -p 'test_*.py' -v
+      - name: Fetch and verify exact native binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --connect-timeout 10 --max-time 120 'https://github.com/cloudflare/cloudflared/releases/download/2026.10.1/cloudflared-linux-amd64' -o "$RUNNER_TEMP/r4c-cloudflared"
+          echo "3bfc539f45d2620c71debb7a86be0efa737ed5ccbad9eb85c787116900e5c586  $RUNNER_TEMP/r4c-cloudflared" | sha256sum -c -
+          chmod 700 "$RUNNER_TEMP/r4c-cloudflared"
+      - name: Exercise local deliberately unsuccessful provisioning responses
+        run: python3 tools/qualification/cloudflared-startup/native_screen.py --binary "$RUNNER_TEMP/r4c-cloudflared" --receipt "$RUNNER_TEMP/r4c-native-negative.json"
+      - name: Retain sanitized result only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r4c-native-negative
+          path: ${{ runner.temp }}/r4c-native-negative.json
+          if-no-files-found: ignore
+          retention-days: 7

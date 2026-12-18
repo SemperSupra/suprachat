@@ -1,0 +1,30 @@
+name: Qualify R75 guarded MCP dispatch
+on:
+  pull_request:
+    paths:
+      - 'tools/r75/mcp-guarded-dispatch/**'
+      - 'tools/r68/mcp-catalog/**'
+      - '.github/workflows/qualify-r75-mcp-guarded-dispatch.yml'
+permissions:
+  contents: read
+jobs:
+  guarded-dispatch:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run fixed operation and verify refusals over real stdio
+        shell: bash
+        run: python tools/r75/mcp-guarded-dispatch/test_guarded_dispatch.py -v > guarded-dispatch.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guarded-mcp-dispatch-${{ matrix.os }}
+          path: guarded-dispatch.json
+          if-no-files-found: error
