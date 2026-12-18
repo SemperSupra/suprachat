@@ -21,6 +21,7 @@ public sealed class SessionTerminalHost : IDisposable
     private bool _disposed;
     private readonly StringBuilder _consoleBuffer = new();
     private readonly StringBuilder _lastCommandOutput = new();
+    private long _outputStartCursor;
     private const int MaxBufferLength = 256 * 1024; // 256 KiB console scrollback limit
     private static readonly TimeSpan StopObservationGrace = TimeSpan.FromSeconds(3);
 
@@ -88,6 +89,26 @@ public sealed class SessionTerminalHost : IDisposable
         }
     }
 
+    internal (TerminalStatus Status, LocalTerminalOutput? Output) ReadOutput(long cursor)
+    {
+        lock (_lock)
+        {
+            var start = Math.Max(cursor, _outputStartCursor);
+            var end = _outputStartCursor + _lastCommandOutput.Length;
+            if (cursor < 0 || start > end) return (_status, null);
+            var index = (int)(start - _outputStartCursor);
+            if (index > 0 && index < _lastCommandOutput.Length &&
+                char.IsHighSurrogate(_lastCommandOutput[index - 1]) && char.IsLowSurrogate(_lastCommandOutput[index]))
+                return (_status, null);
+            var count = Math.Min(LocalSessionsControl.OutputLimit, _lastCommandOutput.Length - index);
+            if (index + count < _lastCommandOutput.Length && count > 0 &&
+                char.IsHighSurrogate(_lastCommandOutput[index + count - 1]))
+                count--;
+            var next = start + count;
+            return (_status, new(start, next, cursor < start, next < end, _lastCommandOutput.ToString(index, count)));
+        }
+    }
+
     public string WorkingDirectory { get; set; } = Directory.GetCurrentDirectory();
 
     public Task<int> ExecuteCommandAsync(string command, CancellationToken externalCt = default) =>
@@ -111,6 +132,7 @@ public sealed class SessionTerminalHost : IDisposable
 
             LastCommand = command;
             _lastCommandOutput.Clear();
+            _outputStartCursor = 0;
             AppendToBuffer($"\n> {command}\n");
 
             var isWindows = OperatingSystem.IsWindows();
@@ -287,6 +309,7 @@ public sealed class SessionTerminalHost : IDisposable
         lock (_lock)
         {
             _consoleBuffer.Clear();
+            _outputStartCursor += _lastCommandOutput.Length;
             _lastCommandOutput.Clear();
         }
         OutputReceived?.Invoke("\x1Bc"); // ANSI terminal clear signal

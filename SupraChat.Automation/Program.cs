@@ -112,6 +112,8 @@ internal static class Program
                 "sessions-local-webui-stage" => WriteSuccess(await LocalPaneCliAsync(args[1..], "webui/stage")),
                 "sessions-local-terminal-read" => WriteSuccess(await LocalPaneCliAsync(args[1..], "terminal/read")),
                 "sessions-local-terminal-stage" => WriteSuccess(await LocalPaneCliAsync(args[1..], "terminal/stage")),
+                "sessions-local-terminal-output" => WriteSuccess(await LocalPaneCliAsync(args[1..], "terminal/output")),
+                "sessions-local-panes-read" => WriteSuccess(await LocalPaneCliAsync(args[1..], "panes/read")),
                 "session-ledger-host" => await RunSessionLedgerHostAsync(args[1..]),
                 "session-ledger-list" => WriteSuccess(await SessionLedgerClient.RequestAsync(
                     ParseLedgerPort(Option(args[1..], "--port")), "list")),
@@ -225,6 +227,8 @@ internal static class Program
             new { name = "sessions-local-webui-stage", description = "Stage text from stdin in an empty WebUI draft.", syntax = "sessions-local-webui-stage --endpoint <name> --session <id> --revision <id>" },
             new { name = "sessions-local-terminal-read", description = "Read the session's terminal draft and last captured output.", syntax = "sessions-local-terminal-read --endpoint <name> --session <id>" },
             new { name = "sessions-local-terminal-stage", description = "Stage a terminal draft from stdin for local review.", syntax = "sessions-local-terminal-stage --endpoint <name> --session <id> --revision <id>" },
+            new { name = "sessions-local-terminal-output", description = "Read a command-scoped page of Terminal output.", syntax = "sessions-local-terminal-output --endpoint <name> --session <id> --command <id> --cursor <offset>" },
+            new { name = "sessions-local-panes-read", description = "Observe the bound WebUI and Terminal together.", syntax = "sessions-local-panes-read --endpoint <name> --session <id>" },
             new { name = "session-status", description = "Update parallel session indicator state (idle, running, waiting, error).", syntax = "session-status --session <id> --status <idle|running|waiting|error> [--port <port>]" },
             new { name = "session-close", description = "Archive and close an active session, isolating draft buffers.", syntax = "session-close --session <id> [--port <port>]" },
             new { name = "session-restore", description = "Restore an archived session back to the active list.", syntax = "session-restore --session <id> [--port <port>]" },
@@ -261,6 +265,8 @@ internal static class Program
             "sessions/local/webui/stage",
             "sessions/local/terminal/read",
             "sessions/local/terminal/stage",
+            "sessions/local/terminal/output",
+            "sessions/local/panes/read",
             "session/ledger/list",
             "session/ledger/open",
             "session/ledger/change",
@@ -1501,6 +1507,8 @@ internal static class Program
             "sessions/local/webui/stage" => await LocalPaneRpcAsync(RequireObject(parameters), "webui/stage"),
             "sessions/local/terminal/read" => await LocalPaneRpcAsync(RequireObject(parameters), "terminal/read"),
             "sessions/local/terminal/stage" => await LocalPaneRpcAsync(RequireObject(parameters), "terminal/stage"),
+            "sessions/local/terminal/output" => await LocalPaneRpcAsync(RequireObject(parameters), "terminal/output"),
+            "sessions/local/panes/read" => await LocalPaneRpcAsync(RequireObject(parameters), "panes/read"),
             "session/ledger/list" => await RpcLedgerAsync(parameters, "list"),
             "session/ledger/open" => await RpcLedgerAsync(parameters, "open"),
             "session/ledger/change" => await RpcLedgerAsync(parameters, "change"),
@@ -2467,13 +2475,20 @@ internal static class Program
     {
         var endpoint = RequiredOption(args, "--endpoint");
         var session = RequiredOption(args, "--session");
+        if (operation == "terminal/output")
+        {
+            if (!long.TryParse(RequiredOption(args, "--cursor"), NumberStyles.None, CultureInfo.InvariantCulture, out var cursor))
+                throw new MachineException(2, "INVALID_OUTPUT_REQUEST", "Supply a nonnegative Terminal output cursor.");
+            return await LocalSessionsAsync(endpoint,
+                new(operation, session, CommandId: RequiredOption(args, "--command"), Cursor: cursor));
+        }
         if (!operation.EndsWith("/stage", StringComparison.Ordinal))
             return await LocalSessionsAsync(endpoint, new(operation, session));
         var revision = RequiredOption(args, "--revision");
         if (!Console.IsInputRedirected)
             throw new MachineException(2, "DRAFT_STDIN_REQUIRED", "Supply the draft through redirected stdin.");
-        // One extra CR/LF pair allows a terminal command piped as a single line.
-        var buffer = new char[LocalSessionsControl.DraftLimit + 3];
+        // Allow a terminal stdin BOM and CR/LF, with one extra character to detect overflow.
+        var buffer = new char[LocalSessionsControl.DraftLimit + 4];
         var length = 0;
         while (length < buffer.Length)
         {
@@ -2483,8 +2498,11 @@ internal static class Program
         }
         var text = new string(buffer, 0, length);
         if (operation == "terminal/stage")
+        {
+            if (text.StartsWith('\uFEFF')) text = text[1..];
             text = text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2] :
                 text.EndsWith('\n') ? text[..^1] : text;
+        }
         if (text.Length > LocalSessionsControl.DraftLimit)
             throw new MachineException(2, "INVALID_DRAFT_REQUEST", "Draft exceeds the local text limit.");
         return await LocalSessionsAsync(endpoint, new(operation, session, Revision: revision, Text: text));
@@ -2492,9 +2510,19 @@ internal static class Program
 
     private static Task<LocalSessionsResponse> LocalPaneRpcAsync(JsonElement parameters, string operation)
     {
+        var endpoint = RequiredProperty(parameters, "endpoint");
+        var session = RequiredProperty(parameters, "session");
+        if (operation == "terminal/output")
+        {
+            if (!parameters.TryGetProperty("cursor", out var value) || value.ValueKind != JsonValueKind.Number ||
+                !value.TryGetInt64(out var cursor) || cursor < 0)
+                throw new MachineException(2, "INVALID_OUTPUT_REQUEST", "Supply a nonnegative Terminal output cursor.");
+            return LocalSessionsAsync(endpoint,
+                new(operation, session, CommandId: RequiredProperty(parameters, "command_id"), Cursor: cursor));
+        }
         var stage = operation.EndsWith("/stage", StringComparison.Ordinal);
-        return LocalSessionsAsync(RequiredProperty(parameters, "endpoint"),
-            new(operation, RequiredProperty(parameters, "session"),
+        return LocalSessionsAsync(endpoint,
+            new(operation, session,
                 Revision: stage ? RequiredProperty(parameters, "revision") : null,
                 Text: stage ? RequiredProperty(parameters, "text") : null));
     }

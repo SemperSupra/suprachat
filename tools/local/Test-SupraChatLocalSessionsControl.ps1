@@ -137,6 +137,9 @@ try {
     $receipt.checks += 'disabled_by_default','explicit_enable','cli_live_session'
     $session = $first.state.session
     Invoke-Cli @('sessions-local-terminal-read','--endpoint',$endpoint,'--session',$session) 'TEXT_ACCESS_REQUIRED'
+    Invoke-Cli @('sessions-local-panes-read','--endpoint',$endpoint,'--session',$session) 'TEXT_ACCESS_REQUIRED'
+    Invoke-Cli @('sessions-local-terminal-output','--endpoint',$endpoint,'--session',$session,
+        '--command',[guid]::NewGuid().ToString('N'),'--cursor','0') 'TEXT_ACCESS_REQUIRED'
     Invoke-DesktopControl 'Sessions.LocalControl'
     $consent = Wait-DesktopControl 'Sessions.LocalControl.TextAccess' -Enabled
     $consent.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
@@ -179,7 +182,16 @@ try {
     if ($split.state.pane -ne 'split' -or !$split.state.web_ui_visible -or !$split.state.terminal_visible) {
         throw 'SPLIT_PROJECTION_MISMATCH'
     }
+    $snapshot = Invoke-Agent @{jsonrpc='2.0'; id=9; method='sessions/local/panes/read'; params=@{
+        endpoint=$endpoint; session=$session
+    }}
+    if ($snapshot.result.status -ne 'OBSERVED' -or $snapshot.result.state.session -ne $session -or
+        $snapshot.result.state.pane -ne 'split' -or $snapshot.result.web_ui_status -ne 'CONVERSATION_BINDING_REQUIRED' -or
+        $snapshot.result.web_ui -or !$snapshot.result.terminal.draft.can_stage) {
+        throw 'PAIRED_PARTIAL_PROJECTION_MISMATCH'
+    }
     $receipt.checks += 'rpc_webui_visible','native_webview_attached','webui_requires_bound_conversation','both_panes_visible'
+    $receipt.checks += 'paired_snapshot_returns_terminal_and_webui_status'
 
     $receipt.phase = 'terminal-observation'
     $textRead = @('sessions-local-terminal-read','--endpoint',$endpoint,'--session',$session)
@@ -191,14 +203,15 @@ try {
     $stage = @{jsonrpc='2.0'; id=8; method='sessions/local/terminal/stage'; params=@{
         endpoint=$endpoint; session=$session; revision=$before.terminal.draft.revision; text=$command
     }}
-    $staged = Invoke-Agent $stage
-    if ($staged.result.status -ne 'STAGED' -or $staged.result.terminal.draft.content.text -ne $command -or
-        $staged.result.state.terminal_phase -ne 'Ready' -or $staged.result.terminal.last_output) {
+    $staged = ([string][char]0xFEFF + $command) | & $runtime $AutomationDll sessions-local-terminal-stage `
+        --endpoint $endpoint --session $session --revision $before.terminal.draft.revision | ConvertFrom-Json
+    if (!$staged.ok -or $staged.value.status -ne 'STAGED' -or $staged.value.terminal.draft.content.text -cne $command -or
+        $staged.value.state.terminal_phase -ne 'Ready' -or $staged.value.terminal.last_output) {
         throw 'TERMINAL_DRAFT_STAGING_MISMATCH'
     }
     $replay = Invoke-Agent $stage
     if ($replay.error.data.type -ne 'STALE_DRAFT') { throw 'TERMINAL_DRAFT_REPLAY_NOT_REFUSED' }
-    $receipt.checks += 'rpc_terminal_stages_without_running','stale_draft_refused'
+    $receipt.checks += 'cli_terminal_stages_without_running_or_bom','rpc_stale_draft_refused'
     Invoke-DesktopControl 'Terminal.PasteDraft'
     $input = Wait-DesktopControl 'Terminal.CommandInput'
     if ($input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne $command) {
@@ -221,6 +234,44 @@ try {
         throw 'TERMINAL_OUTPUT_MISMATCH'
     }
     $receipt.checks += 'human_terminal_exit_observed_by_cli','terminal_output_available_to_client'
+
+    $receipt.phase = 'terminal-cursor'
+    $previousCommand = $status.state.terminal_command_id
+    $input = Wait-DesktopControl 'Terminal.CommandInput' -Enabled
+    $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("Write-Output ('A' * 9000)")
+    Invoke-DesktopControl 'Terminal.Run'
+    $deadline.Restart()
+    do {
+        $status = Invoke-Cli $read
+        if ($status.state.terminal_command_id -ne $previousCommand -and $status.state.terminal_phase -eq 'Exited') { break }
+        Start-Sleep -Milliseconds 150
+    } while ($deadline.Elapsed.TotalSeconds -lt 20)
+    if ($status.state.terminal_command_id -eq $previousCommand -or $status.state.terminal_phase -ne 'Exited' -or
+        $status.state.terminal_exit_code -ne 0) { throw 'CURSOR_COMMAND_EXIT_UNVERIFIED' }
+    $commandId = $status.state.terminal_command_id
+    $outputArgs = @('sessions-local-terminal-output','--endpoint',$endpoint,'--session',$session,'--command')
+    Invoke-Cli ($outputArgs + @($previousCommand,'--cursor','0')) 'COMMAND_MISMATCH'
+    $firstPage = Invoke-Cli ($outputArgs + @($commandId,'--cursor','0'))
+    $next = $firstPage.terminal_output.next_cursor
+    $secondPage = Invoke-Agent @{jsonrpc='2.0'; id=10; method='sessions/local/terminal/output'; params=@{
+        endpoint=$endpoint; session=$session; command_id=$commandId; cursor=$next
+    }}
+    $chunk = $secondPage.result.terminal_output
+    if ($firstPage.state.terminal_phase -ne 'Exited' -or $firstPage.terminal_output.from_cursor -ne 0 -or
+        !$firstPage.terminal_output.more -or $firstPage.terminal_output.gap -or $next -ne 8192 -or
+        $secondPage.result.state.terminal_command_id -ne $commandId -or $chunk.from_cursor -ne $next -or
+        $chunk.more -or $chunk.gap -or
+        ($firstPage.terminal_output.text + $chunk.text) -cne (('A' * 9000) + [Environment]::NewLine)) {
+        throw 'COMMAND_OUTPUT_PAGING_MISMATCH'
+    }
+    Invoke-Cli ($outputArgs + @($commandId,'--cursor',($chunk.next_cursor + 1).ToString())) 'INVALID_OUTPUT_CURSOR'
+    Invoke-DesktopControl 'Terminal.Clear'
+    $cleared = Invoke-Cli ($outputArgs + @($commandId,'--cursor','0'))
+    if (!$cleared.terminal_output.gap -or $cleared.terminal_output.from_cursor -ne $chunk.next_cursor -or
+        $cleared.terminal_output.next_cursor -ne $chunk.next_cursor -or $cleared.terminal_output.text) {
+        throw 'CLEARED_OUTPUT_GAP_NOT_REPORTED'
+    }
+    $receipt.checks += 'cli_rpc_command_output_pages','old_command_and_future_cursor_refused','clear_reports_cursor_gap'
 
     $receipt.phase = 'revocation'
     Invoke-DesktopControl 'Sessions.LocalControl'

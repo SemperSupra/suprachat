@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 namespace SupraChat.Core;
 
 public sealed record LocalSessionsRequest(string Operation, string? Session = null, string? Pane = null,
-    string? Revision = null, string? Text = null);
+    string? Revision = null, string? Text = null, string? CommandId = null, long? Cursor = null);
 
 public sealed record LocalSessionsState(string Session, string Pane, bool WebUiReady, bool WebUiVisible,
     bool TerminalVisible, string TerminalPhase, int? TerminalExitCode, bool TextAccess = false,
@@ -24,8 +24,11 @@ public sealed record LocalWebUiDiagnostic(string Adapter, string Layout, string 
 
 public sealed record LocalTerminalText(LocalPaneDraft Draft, LocalPaneText? LastOutput);
 
+public sealed record LocalTerminalOutput(long FromCursor, long NextCursor, bool Gap, bool More, string Text);
+
 public sealed record LocalSessionsResponse(string Status, LocalSessionsState? State = null,
-    LocalWebUiText? WebUi = null, LocalTerminalText? Terminal = null, LocalWebUiDiagnostic? WebUiDiagnostic = null)
+    LocalWebUiText? WebUi = null, LocalTerminalText? Terminal = null, LocalWebUiDiagnostic? WebUiDiagnostic = null,
+    string? WebUiStatus = null, LocalTerminalOutput? TerminalOutput = null)
 {
     public string Schema => "suprachat-local-sessions-control/v1";
 }

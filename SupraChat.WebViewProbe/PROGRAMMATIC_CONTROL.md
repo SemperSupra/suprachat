@@ -97,3 +97,34 @@ live-layout review before release. Gemini can review the same incident
 and adapter source as an independent reviewer. The probe's synthetic
 missing-composer receipt can be passed as `-ProbeReceipt` in place of
 the three live endpoint arguments.
+
+## Observe both desktop panes and follow Terminal output
+
+With local Sessions controls and pane text access enabled, call
+`sessions/local/panes/read` with `endpoint` and `session`. Its CLI
+equivalent is `sessions-local-panes-read --endpoint <name> --session <id>`.
+The result includes the selected session, the Terminal draft and output
+tail, and the WebUI draft and latest visible reply when available.
+`web_ui_status` explains a WebUI observation failure, such as a missing
+conversation binding. The Terminal result remains available in that case.
+This is one selected-session response with sequential observations of
+the two panes. The visible reply does not carry a completion guarantee.
+
+Use the returned `state.terminal_command_id` to read incremental output:
+
+```text
+sessions-local-terminal-output --endpoint <name> --session <id> --command <id> --cursor 0
+```
+
+The JSON-RPC method `sessions/local/terminal/output` takes `endpoint`,
+`session`, `command_id` and a numeric `cursor`. Start at zero and pass
+`terminal_output.next_cursor` to resume. Cursors count UTF-16 code units.
+`more` reports buffered data beyond this page. The command phase and page
+are sampled together, so a client can finish once it reaches a settled
+phase with no buffered data remaining. `gap` reports a cursor before
+retained output after a user clears the buffer. A replacement command
+invalidates the previous command ID.
+
+These observation methods leave both drafts and the execution controls
+untouched. The existing stage commands continue to prepare local review
+buffers.
