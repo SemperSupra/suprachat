@@ -60,21 +60,28 @@ public static class LocalSessionsControl
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         using var pipe = new NamedPipeClientStream(".", endpoint, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
-        var stageMayHaveReachedHost = false;
+        string? unconfirmedEffect = null;
         try
         {
             await pipe.ConnectAsync(deadline.Token).ConfigureAwait(false);
-            stageMayHaveReachedHost = request.Operation == "webui/stage";
+            unconfirmedEffect = request.Operation switch
+            {
+                "webui/stage" or "terminal/stage" => "DRAFT_STATE_UNKNOWN",
+                "show" => "PANE_STATE_UNKNOWN",
+                _ => null
+            };
             await WriteAsync(pipe, request, deadline.Token).ConfigureAwait(false);
-            return await ReadAsync<LocalSessionsResponse>(pipe, deadline.Token).ConfigureAwait(false);
+            var response = await ReadAsync<LocalSessionsResponse>(pipe, deadline.Token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(response.Status)) throw new JsonException();
+            return response;
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
         {
-            return new(stageMayHaveReachedHost ? "DRAFT_STATE_UNKNOWN" : "ENDPOINT_UNAVAILABLE");
+            return new(unconfirmedEffect ?? "ENDPOINT_UNAVAILABLE");
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException)
         {
-            return new(stageMayHaveReachedHost ? "DRAFT_STATE_UNKNOWN" : "INVALID_REPLY");
+            return new(unconfirmedEffect ?? "INVALID_REPLY");
         }
     }
 

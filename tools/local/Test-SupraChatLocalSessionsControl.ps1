@@ -108,9 +108,86 @@ function Invoke-Agent($Request) {
     }
 }
 
+function Assert-LostMutationReply([switch]$Rpc) {
+    $endpoint = 'suprachat-sessions-' + [guid]::NewGuid().ToString('N')
+    $session = [guid]::NewGuid().ToString('N')
+    $server = [IO.Pipes.NamedPipeServerStream]::new($endpoint, [IO.Pipes.PipeDirection]::InOut, 1,
+        [IO.Pipes.PipeTransmissionMode]::Byte,
+        ([IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::CurrentUserOnly))
+    $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(5))
+    $probe = $null
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new($runtime)
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+        $start.ArgumentList.Add($AutomationDll)
+        if ($Rpc) {
+            $start.ArgumentList.Add('stdio')
+            $operation = 'terminal/stage'
+            $expected = 'DRAFT_STATE_UNKNOWN'
+        } else {
+            foreach ($argument in @('sessions-local-show', '--endpoint', $endpoint, '--session', $session, '--pane', 'split')) {
+                $start.ArgumentList.Add($argument)
+            }
+            $operation = 'show'
+            $expected = 'PANE_STATE_UNKNOWN'
+        }
+        $probe = [Diagnostics.Process]::Start($start)
+        $stdout = $probe.StandardOutput.ReadToEndAsync()
+        $stderr = $probe.StandardError.ReadToEndAsync()
+        if ($Rpc) {
+            $request = @{jsonrpc='2.0'; id=42; method='sessions/local/terminal/stage'; params=@{
+                endpoint=$endpoint; session=$session; revision=[guid]::NewGuid().ToString('N'); text='disposable fixture'
+            }}
+            $probe.StandardInput.WriteLine(($request | ConvertTo-Json -Compress))
+        }
+        $probe.StandardInput.Close()
+        $server.WaitForConnectionAsync($deadline.Token).GetAwaiter().GetResult()
+        $header = [byte[]]::new(4)
+        $server.ReadExactlyAsync($header, 0, $header.Length, $deadline.Token).AsTask().GetAwaiter().GetResult()
+        $length = [BitConverter]::ToInt32($header, 0)
+        if ($length -lt 1 -or $length -gt 1024) { throw 'LOST_REPLY_INVALID_FRAME' }
+        $frame = [byte[]]::new($length)
+        $server.ReadExactlyAsync($frame, 0, $frame.Length, $deadline.Token).AsTask().GetAwaiter().GetResult()
+        $received = [Text.Encoding]::UTF8.GetString($frame) | ConvertFrom-Json
+        if ($received.operation -ne $operation -or $received.session -ne $session) { throw 'LOST_REPLY_WRONG_REQUEST' }
+        $server.Disconnect()
+        if (!$probe.WaitForExit(6000)) { throw 'LOST_REPLY_CLIENT_TIMEOUT' }
+        $reply = $stdout.GetAwaiter().GetResult() | ConvertFrom-Json
+        $null = $stderr.GetAwaiter().GetResult()
+        if ($Rpc) {
+            if ($probe.ExitCode -ne 0 -or $reply.id -ne 42 -or $reply.error.data.type -ne $expected) {
+                throw 'LOST_REPLY_RPC_CLASSIFICATION'
+            }
+        } elseif ($probe.ExitCode -ne 4 -or $reply.ok -or $reply.error.code -ne $expected) {
+            throw 'LOST_REPLY_CLI_CLASSIFICATION'
+        }
+        if ($reply.error.message -notmatch 'may have changed' -or $reply.error.message -notmatch 'Read the affected surface') {
+            throw 'LOST_REPLY_UNSAFE_OUTCOME_MESSAGE'
+        }
+    } finally {
+        $server.Dispose()
+        $deadline.Dispose()
+        if ($probe) {
+            if (!$probe.HasExited) { $probe.Kill(); $null = $probe.WaitForExit(4000) }
+            $probe.Dispose()
+        }
+    }
+}
+
 $desktop = $null
 $ledger = $null
 try {
+    if (!$SharedArchiveProbe) {
+        $receipt.phase = 'lost-reply-outcome'
+        Assert-LostMutationReply
+        Assert-LostMutationReply -Rpc
+        $receipt.checks += 'lost_mutation_reply_preserves_unknown_cli_and_rpc'
+    }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $DesktopExe
     $start.UseShellExecute = $false
