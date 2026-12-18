@@ -178,9 +178,18 @@ public sealed partial class SharedSessionLedger
         var result = HumanInterventionPolicy.Apply(current.Policy,
             new(request.SessionId, request.ExpectedEpoch, request.OperationId.ToString("N"), intent), owner);
         if (result.State.Epoch == current.Policy.Epoch) return Refuse(result.Status);
-        if (request.Kind == SyntheticOwnerOperationKind.Resume && checkpoint.Binding.RequireWebUiRecovery &&
-            !current.SyntheticWebUiRecoveryVerified)
-            return Refuse("SYNTHETIC_WEBUI_RECOVERY_REQUIRED");
+        if (request.Kind == SyntheticOwnerOperationKind.Resume && checkpoint.Binding.RequireWebUiRecovery)
+        {
+            if (!current.SyntheticWebUiRecoveryVerified)
+                return Refuse("SYNTHETIC_WEBUI_RECOVERY_REQUIRED");
+            var recovery = checkpoint.Journal.LastOrDefault(entry => entry.Outcome.Applied &&
+                entry.Request.WebUiRecovery is { } evidence && evidence.AttemptId == request.AttemptId &&
+                evidence.ControlEpoch == request.ExpectedEpoch)?.Request.WebUiRecovery;
+            // The durable receipt preserves what the witness observed earlier.
+            // Recheck the latest proof against the host's current witness before rearm.
+            if (recovery is null || verifyWebUiRecovery?.Invoke(recovery) != true)
+                return Refuse("SYNTHETIC_WEBUI_RECOVERY_NO_LONGER_VERIFIED");
+        }
         var updated = request.Kind == SyntheticOwnerOperationKind.Resume
             ? new SyntheticOwnerControlView(result.State, Guid.Empty)
             : current with { Policy = result.State, SyntheticDrainVerified = false, SyntheticWebUiRecoveryVerified = false };
