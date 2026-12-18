@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(ParameterSetName = 'Live')][ValidateRange(2, 100000)][int]$Samples = 120,
     [Parameter(ParameterSetName = 'Live')][ValidateRange(2, 600)][int]$IntervalSeconds = 15,
+    [Parameter(ParameterSetName = 'Live')][ValidateRange(1, 120)][int]$SampleTimeoutSeconds = 10,
     [string]$Dotnet = 'dotnet',
     [switch]$SubmitToChatGPT
 )
@@ -46,6 +47,41 @@ function Get-StructuralDiagnostic($Value) {
     if ($modal -isnot [bool]) { throw 'Invalid composer diagnostic modal state.' }
     $diagnostic.modal_open = $modal
     return $diagnostic
+}
+
+function Invoke-DiagnosticSample([string]$Executable, [string]$Dll) {
+    # Bound CLI startup, pipe work and output closure independently of the client's own deadline.
+    $start = [Diagnostics.ProcessStartInfo]::new($Executable)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    foreach ($argument in @($Dll, 'sessions-local-webui-diagnose', '--endpoint', $Endpoint, '--session', $Session)) {
+        $start.ArgumentList.Add($argument)
+    }
+    $process = [Diagnostics.Process]::Start($start)
+    $deadline = [Threading.CancellationTokenSource]::new()
+    try {
+        $buffer = [char[]]::new(16KB + 1)
+        $stdout = $process.StandardOutput.ReadBlockAsync([Memory[char]]::new($buffer), $deadline.Token).AsTask()
+        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, $deadline.Token)
+        $exit = $process.WaitForExitAsync($deadline.Token)
+        if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr, $exit), $SampleTimeoutSeconds * 1000)) {
+            return @{ TimedOut = $true }
+        }
+        $length = $stdout.GetAwaiter().GetResult()
+        if ($length -eq $buffer.Length) { throw 'Diagnostic reply exceeded the limit.' }
+        return @{ ExitCode = $process.ExitCode; Text = [string]::new($buffer, 0, $length) }
+    } finally {
+        $deadline.Cancel()
+        if (!$process.HasExited) {
+            try { $process.Kill($true) }
+            catch [InvalidOperationException] { if (!$process.HasExited) { throw } }
+            $null = $process.WaitForExit(1000)
+        }
+        $deadline.Dispose()
+        $process.Dispose()
+    }
 }
 
 function Invoke-ChatGPTReview([string]$Prompt, [string]$Destination) {
@@ -177,6 +213,7 @@ $coverage = [ordered]@{
     attempted_samples = 0
     not_visible_samples = 0
     sample_failures = 0
+    sample_timeouts = 0
     incidents_reported = 0
     composer_samples = [ordered]@{ ready = 0; blocked = 0; missing = 0; ambiguous = 0; unavailable = 0 }
     watch_completed = $false
@@ -185,13 +222,20 @@ $coverage = [ordered]@{
 $previous = $null
 $reported = $null
 try {
+    $driver = (Get-Command -Name $Dotnet -CommandType Application | Select-Object -First 1).Source
     for ($sample = 0; $sample -lt $Samples; $sample++) {
         if ($sample -gt 0) { Start-Sleep -Seconds $IntervalSeconds }
         $coverage.attempted_samples++
         try {
-            $raw = & $Dotnet $dll sessions-local-webui-diagnose --endpoint $Endpoint --session $Session
-            $result = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
-            if ($result.ok -isnot [bool]) { throw 'The Sessions diagnostic envelope is invalid.' }
+            $reply = Invoke-DiagnosticSample $driver $dll
+            if ($reply.TimedOut) {
+                $coverage.sample_timeouts++
+                throw 'Diagnostic deadline expired.'
+            }
+            $result = $reply.Text | ConvertFrom-Json
+            if ($result.ok -isnot [bool] -or $result.ok -ne ($reply.ExitCode -eq 0)) {
+                throw 'The Sessions diagnostic envelope is invalid.'
+            }
             if (!$result.ok) {
                 if ($result.error.code -cne 'WEBUI_NOT_VISIBLE') { throw 'The bound Sessions diagnostic is unavailable.' }
                 $coverage.not_visible_samples++
