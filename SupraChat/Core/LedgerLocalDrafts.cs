@@ -36,6 +36,7 @@ public sealed class LedgerLocalDrafts : IDisposable
     }
 
     public string? SelectedId => _selectedId;
+    internal long TerminalDraftVersion { get; private set; }
 
     public void Select(string? sessionId)
     {
@@ -128,6 +129,7 @@ public sealed class LedgerLocalDrafts : IDisposable
         _drafts[pending.SessionId] = pending.Direction == "chat-to-terminal"
             ? old with { TerminalInput = pending.Text }
             : old with { ChatInput = pending.Text };
+        if (pending.Direction == "chat-to-terminal") TerminalDraftVersion++;
         return new(Schema, pending.SessionId, pending.Direction,
             "LOCAL_DRAFT_ONLY", Staged: true, ChatSubmitted: false,
             CommandExecuted: false, RemoteRequestCreated: false);
@@ -154,6 +156,7 @@ public sealed class LedgerLocalDrafts : IDisposable
         _drafts[pending.SessionId] = pending.Direction == "chat-to-terminal"
             ? old with { TerminalInput = pending.Text }
             : old with { ChatInput = pending.Text };
+        if (pending.Direction == "chat-to-terminal") TerminalDraftVersion++;
         return new(Schema, pending.SessionId, pending.Direction,
             "LOCAL_DRAFT_ONLY", Staged: true, ChatSubmitted: false,
             CommandExecuted: false, RemoteRequestCreated: false);
@@ -167,6 +170,19 @@ public sealed class LedgerLocalDrafts : IDisposable
         return _drafts.TryGetValue(_selectedId, out var buffers)
             ? buffers : new(string.Empty, string.Empty);
     }
+
+    internal bool TryStageEmptyTerminalDraft(string sessionId, string text)
+    {
+        ThrowIfDisposed();
+        if (_selectedId != sessionId || _pending is not null) return false;
+        var old = ReadSelected();
+        if (old.TerminalInput.Length != 0) return false;
+        _drafts[sessionId] = old with { TerminalInput = text };
+        TerminalDraftVersion++;
+        return true;
+    }
+
+    internal bool HasPendingReview => _pending is not null;
 
     public LedgerDraftSnapshot ExportSnapshot()
     {
@@ -182,6 +198,7 @@ public sealed class LedgerLocalDrafts : IDisposable
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(snapshot);
         _drafts.Clear();
+        TerminalDraftVersion++;
         if (snapshot.Buffers is not null)
         {
             foreach (var (k, v) in snapshot.Buffers)
@@ -234,7 +251,7 @@ public sealed class LedgerLocalDrafts : IDisposable
     {
         ThrowIfDisposed();
         if (_selectedId == sessionId) Select(null);
-        _drafts.Remove(sessionId);
+        if (_drafts.Remove(sessionId)) TerminalDraftVersion++;
         if (_pending?.SessionId == sessionId) _pending = null;
     }
 

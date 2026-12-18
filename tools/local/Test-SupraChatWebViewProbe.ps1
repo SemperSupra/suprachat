@@ -80,6 +80,11 @@ try {
         $probeReceipt.details.attempt_bound_trace.foreign_session_refused -ne $true -or
         $probeReceipt.details.attempt_bound_trace.missing_witness_unresolved -ne $true -or
         $probeReceipt.details.attempt_bound_trace.production_admitted -ne $false -or
+        $probeReceipt.details.webui_draft.latest_visible_reply -ne $true -or
+        $probeReceipt.details.webui_draft.intervening_edit_refused -ne $true -or
+        $probeReceipt.details.webui_draft.existing_draft_preserved -ne $true -or
+        $probeReceipt.details.webui_draft.foreign_document_refused -ne $true -or
+        $probeReceipt.details.webui_draft.staged_without_send -ne $true -or
         $probeReceipt.details.attempt_bound_trace.browser_completion_sequence -le 0 -or
         $probeReceipt.details.attempt_bound_trace.terminal_launch_sequence -le $probeReceipt.details.attempt_bound_trace.browser_completion_sequence -or
         $probeReceipt.details.attempt_bound_trace.terminal_completion_sequence -le $probeReceipt.details.attempt_bound_trace.terminal_launch_sequence) {

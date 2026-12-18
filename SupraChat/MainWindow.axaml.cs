@@ -52,6 +52,7 @@ public partial class MainWindow : Window
             OperatingSystem.IsWindows() && ChatView.TryGetPlatformHandle() is IWindowsWebView2PlatformHandle
                 { CoreWebView2: var handle } && handle != IntPtr.Zero,
             ChatView.IsVisible && ReferenceEquals(RootTabs.SelectedItem, SessionsTab));
+        SessionsWorkbench.RequestPairedWebUiText = RequestPairedWebUiTextAsync;
         ChatView.AttachedToVisualTree += (_, _) =>
             StartupLifecycleObservation.WriteChatWebViewStage(ChatWebViewStage.Attached, ++_chatWebViewMountEpoch);
         ChatView.DetachedFromVisualTree += (_, _) =>
@@ -114,6 +115,30 @@ public partial class MainWindow : Window
         };
         ScalingChanged += (_, _) => RefreshAccessibilityStatus();
         _ = InitializeAgentLabAsync();
+    }
+
+    private async Task<WindowsWebUiDraft.Result> RequestPairedWebUiTextAsync(string? conversationUrl, string scope,
+        string? revision, string? draft, CancellationToken token)
+    {
+        if (!ReferenceEquals(RootTabs.SelectedItem, SessionsTab) || !ChatView.IsVisible ||
+            ChatView.TryGetPlatformHandle() is not IWindowsWebView2PlatformHandle { CoreWebView2: var handle } ||
+            handle == IntPtr.Zero)
+            return new("WEBUI_NOT_VISIBLE");
+        var binding = ChatGptControlContract.Inspect(conversationUrl);
+        if (!binding.Recognized) return new("CONVERSATION_BINDING_REQUIRED");
+        try
+        {
+            var core = Microsoft.Web.WebView2.Core.CoreWebView2.CreateFromComICoreWebView2(handle);
+            var source = core.Source;
+            var actual = ChatGptControlContract.Inspect(source);
+            if (!actual.Recognized || actual.CanonicalUrl != binding.CanonicalUrl)
+                return new("CONVERSATION_CHANGED");
+            return await WindowsWebUiDraft.RequestAsync(core, source, scope, revision, draft, token);
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            return new(draft is null ? "WEBUI_UNAVAILABLE" : "DRAFT_STATE_UNKNOWN");
+        }
     }
 
     // Both ChatGPT and the paired Sessions layout can present the same native child.

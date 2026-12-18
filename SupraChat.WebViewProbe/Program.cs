@@ -210,6 +210,9 @@ internal sealed class ProbeApp : Application
                 throw new InvalidOperationException("Paired fixture handle unavailable.");
             var pairedAttempt = await PairedAttemptChecks.RunAsync(CoreWebView2.CreateFromComICoreWebView2(pairedHandle.CoreWebView2),
                 server, observers[0], sharedTrace, traceSessions[0], traceSessions[1]);
+            phase = "webui-draft";
+            var browserDraft = await WebUiDraftChecks.RunAsync(
+                CoreWebView2.CreateFromComICoreWebView2(pairedHandle.CoreWebView2), server.ComposerPage(), server.PairedPage());
 
             phase = "detach-with-behavior-preserved";
             foreach (var adapter in sharedAdapters) await adapter.DisposeAsync();
@@ -302,6 +305,7 @@ internal sealed class ProbeApp : Application
                 progressive_stream_acknowledged = true,
                 shared_trace_schema = "suprachat-trace/v1",
                 attempt_bound_trace = pairedAttempt,
+                webui_draft = browserDraft,
                 paired_local_trace = new
                 {
                     browser_loopback_and_terminal_observed = true,
