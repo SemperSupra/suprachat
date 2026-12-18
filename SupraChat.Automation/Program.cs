@@ -104,6 +104,9 @@ internal static class Program
                 "responses-raw" => WriteSuccess(await RawResponsesAsync(args[1..])),
                 "codex-rpc" => WriteSuccess(await CodexRpcAsync(args[1..])),
                 "session-ledger-contract" => WriteSuccess(SharedSessionLedger.DescribeContract()),
+                "sessions-local-read" => WriteSuccess(await ReadLocalSessionsAsync(RequiredOption(args[1..], "--endpoint"))),
+                "sessions-local-show" => WriteSuccess(await LocalSessionsAsync(RequiredOption(args[1..], "--endpoint"),
+                    new("show", RequiredOption(args[1..], "--session"), RequiredOption(args[1..], "--pane")))),
                 "session-ledger-host" => await RunSessionLedgerHostAsync(args[1..]),
                 "session-ledger-list" => WriteSuccess(await SessionLedgerClient.RequestAsync(
                     ParseLedgerPort(Option(args[1..], "--port")), "list")),
@@ -210,6 +213,8 @@ internal static class Program
             new { name = "session-draft-read", description = "Read local staged draft buffers for the specified session.", syntax = "session-draft-read --session <id> [--port <port>]" },
             new { name = "session-draft-discard", description = "Discard local draft buffers and pending reviews.", syntax = "session-draft-discard [--session <id>] [--port <port>]" },
             new { name = "session-export", description = "Export metadata-only session representation in JSON or Markdown.", syntax = "session-export --format <json|markdown> [--output <path>] [--session <id>] [--port <port>]" },
+            new { name = "sessions-local-read", description = "Read the opted-in Windows desktop Sessions panes.", syntax = "sessions-local-read --endpoint <name>" },
+            new { name = "sessions-local-show", description = "Change the pane shown in the opted-in Windows desktop Sessions window.", syntax = "sessions-local-show --endpoint <name> --session <id> --pane <ledger|split|webui|terminal>" },
             new { name = "session-status", description = "Update parallel session indicator state (idle, running, waiting, error).", syntax = "session-status --session <id> --status <idle|running|waiting|error> [--port <port>]" },
             new { name = "session-close", description = "Archive and close an active session, isolating draft buffers.", syntax = "session-close --session <id> [--port <port>]" },
             new { name = "session-restore", description = "Restore an archived session back to the active list.", syntax = "session-restore --session <id> [--port <port>]" },
@@ -239,6 +244,8 @@ internal static class Program
         machine_methods = new[]
         {
             "session/ledger/read",
+            "sessions/local/read",
+            "sessions/local/show",
             "session/ledger/list",
             "session/ledger/open",
             "session/ledger/change",
@@ -1472,6 +1479,8 @@ internal static class Program
         return method switch
         {
             "session/ledger/read" => SharedSessionLedger.DescribeContract(),
+            "sessions/local/read" => await ReadLocalSessionsAsync(RequiredProperty(RequireObject(parameters), "endpoint")),
+            "sessions/local/show" => await ShowLocalSessionsAsync(RequireObject(parameters)),
             "session/ledger/list" => await RpcLedgerAsync(parameters, "list"),
             "session/ledger/open" => await RpcLedgerAsync(parameters, "open"),
             "session/ledger/change" => await RpcLedgerAsync(parameters, "change"),
@@ -2426,6 +2435,21 @@ internal static class Program
     private static string RequiredOption(string[] args, string name) =>
         Option(args, name)
         ?? throw new MachineException(2, "USAGE", $"Missing required option {name}.");
+
+    private static Task<LocalSessionsResponse> ReadLocalSessionsAsync(string endpoint) =>
+        LocalSessionsAsync(endpoint, new("read"));
+
+    private static Task<LocalSessionsResponse> ShowLocalSessionsAsync(JsonElement parameters) =>
+        LocalSessionsAsync(RequiredProperty(parameters, "endpoint"),
+            new("show", RequiredProperty(parameters, "session"), RequiredProperty(parameters, "pane")));
+
+    private static async Task<LocalSessionsResponse> LocalSessionsAsync(string endpoint, LocalSessionsRequest request)
+    {
+        var result = await LocalSessionsControl.RequestAsync(endpoint, request);
+        if (result.State is null)
+            throw new MachineException(4, result.Status, "The desktop Sessions endpoint did not apply the request.");
+        return result;
+    }
 
     // Reused from the previously qualified W6 experiment. No automatic owner
     // startup, credential provider, browser interaction, or remote binding.
