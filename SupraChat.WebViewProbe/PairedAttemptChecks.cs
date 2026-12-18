@@ -118,14 +118,17 @@ internal static class PairedAttemptChecks
         };
     }
 
-    private static async Task ClickAsync(CoreWebView2 core, Uri exactPage)
+    internal static async Task ClickAsync(CoreWebView2 core, Uri exactPage)
     {
         Require(core.Source == exactPage.AbsoluteUri, "owned-action-page");
-        await core.ExecuteScriptAsync("document.querySelector('#paired-action').click(); void 0")
+        var clicked = await core.ExecuteScriptAsync(
+            $"(() => {{ if (location.href !== {JsonSerializer.Serialize(exactPage.AbsoluteUri)}) return false; " +
+            "document.querySelector('#paired-action').click(); return true; })()")
             .WaitAsync(TimeSpan.FromSeconds(4));
+        Require(clicked == "true", "owned-action-dispatch");
     }
 
-    private static async Task<Guid?> ReadEligibleAttemptAsync(CoreWebView2 core, Uri exactPage, FixtureServer server)
+    internal static async Task<Guid?> ReadEligibleAttemptAsync(CoreWebView2 core, Uri exactPage, FixtureServer server)
     {
         Require(core.Source == exactPage.AbsoluteUri, "owned-action-readback-page");
         if (core.DocumentTitle != "paired-accepted" || server.AcceptedPairedAttempt is not { } expected)
@@ -135,7 +138,7 @@ internal static class PairedAttemptChecks
         return visible == expected.ToString("N") ? expected : null;
     }
 
-    private static async Task WaitAsync(Func<bool> ready)
+    internal static async Task WaitAsync(Func<bool> ready)
     {
         var until = DateTime.UtcNow.AddSeconds(5);
         while (!ready())

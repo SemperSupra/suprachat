@@ -13,21 +13,36 @@ internal static class Program
 {
     internal static string ReceiptPath = "";
     internal static int Result = 1;
+    internal static bool StdioControl;
 
     [STAThread]
     public static int Main(string[] args)
     {
-        if (!OperatingSystem.IsWindows() || args.Length != 2 || args[0] != "--receipt") return 64;
-        ReceiptPath = Path.GetFullPath(args[1]);
+        if (!OperatingSystem.IsWindows()) return 64;
+        StdioControl = args is ["--stdio-control"];
+        if (StdioControl)
+        {
+            if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 64;
+        }
+        else
+        {
+            if (args is not ["--receipt", _]) return 64;
+            ReceiptPath = Path.GetFullPath(args[1]);
+        }
         if (new[] { "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
             "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER" }.Any(name =>
                 !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
         {
-            WriteReceipt(new { schema = "suprachat-webview-probe/v1", evidence = "SYNTHETIC", passed = false, phase = "environment-override-refused" });
+            if (!StdioControl)
+                WriteReceipt(new { schema = "suprachat-webview-probe/v1", evidence = "SYNTHETIC", passed = false, phase = "environment-override-refused" });
             return 64;
         }
         try { AppBuilder.Configure<ProbeApp>().UsePlatformDetect().StartWithClassicDesktopLifetime(args); }
-        catch { WriteReceipt(new { schema = "suprachat-webview-probe/v1", evidence = "SYNTHETIC", passed = false, phase = "startup" }); }
+        catch
+        {
+            if (StdioControl) Console.Error.WriteLine("CONTROL_STARTUP_FAILED");
+            else WriteReceipt(new { schema = "suprachat-webview-probe/v1", evidence = "SYNTHETIC", passed = false, phase = "startup" });
+        }
         return Result;
     }
 
@@ -46,14 +61,21 @@ internal sealed class ProbeApp : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var window = new Window { Title = "SupraChat synthetic native WebView probe", Width = 1000, Height = 600 };
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*") };
+            var window = new Window
+            {
+                Title = "SupraChat synthetic native WebView probe", Width = 1000, Height = 600,
+                ShowActivated = !Program.StdioControl
+            };
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(Program.StdioControl ? "*" : "*,*,*") };
             var profileRoot = Path.Combine(Path.GetTempPath(), "suprachat-webview-probe", Guid.NewGuid().ToString("N"));
-            var views = new[] { new NativeWebView(), new NativeWebView(), new NativeWebView() };
-            var created = new[] { new TaskCompletionSource(), new TaskCompletionSource(), new TaskCompletionSource() };
+            var viewCount = Program.StdioControl ? 1 : 3;
+            var views = new NativeWebView[viewCount];
+            var created = new TaskCompletionSource[viewCount];
             for (var i = 0; i < views.Length; i++)
             {
                 var index = i;
+                views[i] = new NativeWebView();
+                created[i] = new TaskCompletionSource();
                 views[i].EnvironmentRequested += (_, args) =>
                 {
                     args.EnableDevTools = false;
@@ -71,7 +93,15 @@ internal sealed class ProbeApp : Application
             }
             window.Content = grid;
             desktop.MainWindow = window;
-            window.Opened += async (_, _) => await RunAsync(desktop, views, created);
+            window.Opened += async (_, _) =>
+            {
+                if (Program.StdioControl)
+                {
+                    Program.Result = await ProgrammaticPairedControl.RunAsync(views[0], created[0].Task);
+                    desktop.Shutdown(Program.Result);
+                }
+                else await RunAsync(desktop, views, created);
+            };
         }
         base.OnFrameworkInitializationCompleted();
     }
