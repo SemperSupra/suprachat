@@ -81,7 +81,7 @@ function Test-ProtocolCapture([string]$Path, [string]$Mode, [string]$Session, [s
             $_.frame.params.session -eq $Session -and $_.frame.params.attempt -eq $Attempt }
         $stopReply = Find-OnlyObservation $rpc { $_.kind -eq 'rpc.reply' -and $_.frame.id -eq $stop.frame.id -and
             $_.frame.result.state -eq 'STOP_REQUESTED' }
-        if ($settled.data.phase -ne 'Stopped' -or $terminal.sequence -ge $stop.sequence -or
+        if ($settled.data.phase -ne 'LocalExitAfterStop' -or $terminal.sequence -ge $stop.sequence -or
             $stop.sequence -ge $stopReply.sequence -or $stopReply.sequence -ge $settled.sequence) {
             throw 'Stop request and verification were not linked.'
         }
@@ -183,10 +183,12 @@ function Invoke-PairedTrial([string]$Mode, [string]$PriorAttempt) {
                 $status = Invoke-PairedRequest $process (++$id) 'terminal/read' $target
                 $script:terminalPhase = $status.state
                 $script:terminalExitCode = $status.exit_code
-                if ($status.state -eq 'Stopped' -and $status.stop_verified) { break }
+                if ($status.state -eq 'LocalExitAfterStop' -and $status.local_exit_after_stop_observed) { break }
                 Start-Sleep -Milliseconds 250
             } while ($clock.ElapsedMilliseconds -lt 10000)
-            if (!$status.stop_verified -or !$status.effect_observed) { throw 'Terminal stop unverified.' }
+            if (!$status.local_exit_after_stop_observed -or $status.stop_verified -or !$status.effect_observed) {
+                throw 'Expected local shell exit and output drainage with unverified descendant shutdown.'
+            }
         } elseif ($status.state -ne 'Exited' -or $status.exit_code -ne 0 -or !$status.sequence_verified) {
             throw 'Terminal completion and cross-plane ordering unverified.'
         }
@@ -197,7 +199,8 @@ function Invoke-PairedTrial([string]$Mode, [string]$PriorAttempt) {
         $null = Invoke-PairedRequest $process (++$id) 'terminal/run' $run 'TERMINAL_ATTEMPT_USED'
         $after = Invoke-PairedRequest $process (++$id) 'terminal/read' $target
         if ($after.state -ne $status.state -or !$after.effect_observed -or
-            $after.sequence_verified -ne $status.sequence_verified -or $after.stop_verified -ne $status.stop_verified) {
+            $after.sequence_verified -ne $status.sequence_verified -or $after.stop_verified -ne $status.stop_verified -or
+            $after.local_exit_after_stop_observed -ne $status.local_exit_after_stop_observed) {
             throw 'Replay changed the terminal observation.'
         }
         $process.StandardInput.Close()
@@ -225,6 +228,7 @@ $receipt = [ordered]@{
     phase = $phase
     terminal_completion_verified = $false
     terminal_stop_verified = $false
+    terminal_local_exit_after_stop_observed = $false
     plaintext_protocol_verified = $false
 }
 $hostDiagnostic = $null
@@ -235,7 +239,7 @@ try {
     $firstAttempt = Invoke-PairedTrial 'complete'
     $receipt.terminal_completion_verified = $true
     $null = Invoke-PairedTrial 'hold' $firstAttempt
-    $receipt.terminal_stop_verified = $true
+    $receipt.terminal_local_exit_after_stop_observed = $true
     $receipt.plaintext_protocol_verified = [bool]$ProtocolCaptureDirectory
     $receipt.passed = $true
     $phase = 'verified'

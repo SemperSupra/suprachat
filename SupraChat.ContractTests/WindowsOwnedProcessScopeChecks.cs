@@ -9,6 +9,20 @@ using SupraChat.Core;
 [SupportedOSPlatform("windows")]
 internal static class WindowsOwnedProcessScopeChecks
 {
+    internal static void LaunchDetachedFixtureChild()
+    {
+        var shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+        var command = new StringBuilder($"\"{shell}\" -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 40\"");
+        var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
+        const uint createWithoutWindow = 0x08000000;
+        if (!CreateProcess(shell, command, IntPtr.Zero, IntPtr.Zero, false,
+                createWithoutWindow, IntPtr.Zero, null, ref startup, out var process))
+            throw new Win32Exception();
+        using var child = new SafeFileHandle(process.Process, ownsHandle: true);
+        using var thread = new SafeFileHandle(process.Thread, ownsHandle: true);
+        Console.WriteLine(process.ProcessId);
+    }
+
     internal static async Task RunAsync()
     {
         var scratch = Path.Combine(Path.GetTempPath(), "suprachat-job-fixture-" + Guid.NewGuid().ToString("N"));
