@@ -85,7 +85,49 @@ internal static class PairedAttemptEvidenceChecks
         Check(missingClock.Match == TurnTraceMatch.ExplicitReferenceClockUncalibrated &&
             uncertain.Match == TurnTraceMatch.ExplicitReferenceTimeUncertain &&
             !uncertain.CanAuthorizeEffects && !uncertain.CanAssertCausality, "uncertain-clocks-remain-unresolved");
+        VerifyTerminalStopEvidence(page, binding, reference);
         Console.WriteLine("PAIRED_ATTEMPT_REPLAY_PASS same_run_order=true missing_wrong_attempt_gap_retained=true uncertain_clock_unresolved=true");
+    }
+
+    private static void VerifyTerminalStopEvidence(TracePage page, ConversationTurnBinding binding,
+        PairedAttemptReference reference)
+    {
+        var requested = (TraceEventKind.Cancelled, TraceOutcome.Requested);
+        var timeout = (TraceEventKind.Cancelled, TraceOutcome.Unknown);
+        var completed = (TraceEventKind.Completed, TraceOutcome.Observed);
+        TracePage StopPage(params (TraceEventKind Kind, TraceOutcome Outcome)[] tail)
+        {
+            var terminalCompletion = page.Events[^1];
+            var events = page.Events.SkipLast(1).Concat(tail.Select((frame, index) => terminalCompletion with
+            {
+                EventId = Guid.NewGuid(), GlobalSequence = terminalCompletion.GlobalSequence + index,
+                MonotonicOffsetMilliseconds = terminalCompletion.MonotonicOffsetMilliseconds + index,
+                EventKind = frame.Kind, Outcome = frame.Outcome
+            })).ToArray();
+            return page with { Events = events, NextCursor = events[^1].GlobalSequence };
+        }
+
+        var promptStop = StopPage(requested, completed);
+        var lateStop = StopPage(requested, timeout, completed);
+        Check(PairedAttemptEvidence.AssessStop(promptStop, binding, reference) ==
+            PairedAttemptResult.FixtureSequenceObserved, "prompt-stop-evidence");
+        Check(PairedAttemptEvidence.AssessStop(lateStop, binding, reference) ==
+            PairedAttemptResult.FixtureSequenceObserved, "late-independent-completion-settles-stop");
+        Check(PairedAttemptEvidence.AssessStop(StopPage(requested, timeout), binding, reference) ==
+            PairedAttemptResult.ShapeMismatch, "timeout-alone-cannot-settle-stop");
+        Check(PairedAttemptEvidence.AssessStop(StopPage(timeout, requested, completed), binding, reference) ==
+            PairedAttemptResult.ShapeMismatch, "timeout-before-request-refused");
+        Check(PairedAttemptEvidence.AssessStop(StopPage(requested, timeout, timeout, completed), binding, reference) ==
+            PairedAttemptResult.ShapeMismatch, "duplicate-timeout-refused");
+        Check(PairedAttemptEvidence.AssessStop(lateStop with { CaptureGap = true }, binding, reference) ==
+            PairedAttemptResult.Incomplete, "late-stop-capture-gap-refused");
+        var foreignTerminal = lateStop.Events.ToArray();
+        foreignTerminal[^2] = foreignTerminal[^2] with { StreamId = new string('f', 64) };
+        Check(PairedAttemptEvidence.AssessStop(lateStop with { Events = foreignTerminal }, binding, reference) ==
+            PairedAttemptResult.ShapeMismatch, "foreign-timeout-not-joined");
+        Check(PairedAttemptEvidence.Assess(lateStop, binding, reference) ==
+            PairedAttemptResult.ShapeMismatch, "late-stop-not-natural-completion");
+        Console.WriteLine("PAIRED_TERMINAL_STOP_EVIDENCE_PASS prompt_and_late_completion=true timeout_and_foreign_refused=true");
     }
 
     private static void Check(bool condition, string check)
